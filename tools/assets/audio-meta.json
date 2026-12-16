@@ -1,0 +1,313 @@
+{
+ "sfx_shot_pipe_pistol": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 1.0
+ },
+ "sfx_shot_revolver": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 1.1
+ },
+ "sfx_shot_smg": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 0.6
+ },
+ "sfx_shot_shotgun": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 1.8
+ },
+ "sfx_shot_rifle": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 2.0
+ },
+ "sfx_shot_ar": {
+  "source": "oga-free-firearm-sound-library",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 0.6
+ },
+ "sfx_shot_harpoon": {
+  "source": "oga-free-firearm-sound-library+oga-75-breaking-falling-hit",
+  "volume": 0.9,
+  "loop": false,
+  "duration": 0.6
+ },
+ "sfx_reload_pistol": {
+  "source": "oga-gun-reload-sounds",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 1.58
+ },
+ "sfx_reload_rifle": {
+  "source": "oga-gun-reload-sounds",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 1.56
+ },
+ "sfx_reload_shotgun": {
+  "source": "oga-gun-reload-sounds",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 0.47
+ },
+ "sfx_reload_revolver": {
+  "source": "oga-2-gun-reloads",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 0.96
+ },
+ "sfx_dry_fire": {
+  "source": "oga-gun-reload-sounds",
+  "volume": 0.6,
+  "loop": false,
+  "duration": 0.09
+ },
+ "sfx_impact_wood": {
+  "source": "oga-35-wooden-cracks",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.3
+ },
+ "sfx_impact_metal": {
+  "source": "oga-qubodup-impact",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.5
+ },
+ "sfx_impact_flesh": {
+  "source": "oga-qubodup-impact",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.45
+ },
+ "sfx_impact_rock": {
+  "source": "oga-qubodup-impact",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.5
+ },
+ "sfx_impact_sand": {
+  "source": "oga-75-breaking-falling-hit",
+  "volume": 0.6,
+  "loop": false,
+  "duration": 0.4
+ },
+ "sfx_impact_water": {
+  "source": "oga-water-splash-sand-footsteps",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 0.7
+ },
+ "sfx_splash_big": {
+  "source": "oga-water-splash-sand-footsteps",
+  "volume": 0.9,
+  "loop": false,
+  "duration": 1.9
+ },
+ "sfx_paddle": {
+  "source": "oga-water-splash-sand-footsteps",
+  "volume": 0.6,
+  "loop": false,
+  "duration": 0.6
+ },
+ "sfx_step_sand_1": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.44
+ },
+ "sfx_step_rock_1": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.36
+ },
+ "sfx_step_wood_1": {
+  "source": "oga-footsteps-gboxmikefozzy",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.17
+ },
+ "sfx_step_sand_2": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.32
+ },
+ "sfx_step_rock_2": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.32
+ },
+ "sfx_step_wood_2": {
+  "source": "oga-footsteps-gboxmikefozzy",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.32
+ },
+ "sfx_step_sand_3": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.3
+ },
+ "sfx_step_rock_3": {
+  "source": "oga-fantozzi-footsteps",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.34
+ },
+ "sfx_step_wood_3": {
+  "source": "oga-footsteps-gboxmikefozzy",
+  "volume": 0.45,
+  "loop": false,
+  "duration": 0.33
+ },
+ "sfx_engine_outboard_loop": {
+  "source": "oga-racing-car-engine-loops",
+  "volume": 0.6,
+  "loop": true,
+  "duration": 1.52
+ },
+ "sfx_engine_diesel_loop": {
+  "source": "oga-racing-car-engine-loops",
+  "volume": 0.7,
+  "loop": true,
+  "duration": 1.75
+ },
+ "sfx_engine_runner_loop": {
+  "source": "oga-racing-car-engine-loops",
+  "volume": 0.6,
+  "loop": true,
+  "duration": 0.78
+ },
+ "amb_waves_loop": {
+  "source": "oga-vistula-waves",
+  "volume": 0.6,
+  "loop": true,
+  "positional": false,
+  "duration": 30.0
+ },
+ "amb_wave_crash": {
+  "source": "oga-beach-ocean-waves",
+  "volume": 0.6,
+  "loop": false,
+  "positional": true,
+  "duration": 4.0
+ },
+ "amb_wind_loop": {
+  "source": "oga-mild-wind",
+  "volume": 0.4,
+  "loop": true,
+  "positional": false,
+  "duration": 24.0
+ },
+ "amb_seagulls_1": {
+  "source": "oga-solo-seagull",
+  "volume": 0.5,
+  "loop": false,
+  "positional": true,
+  "duration": 3.89
+ },
+ "amb_seagulls_2": {
+  "source": "oga-solo-seagull",
+  "volume": 0.5,
+  "loop": false,
+  "positional": true,
+  "duration": 4.82
+ },
+ "sfx_ui_click": {
+  "source": "oga-qubodup-click",
+  "volume": 0.6,
+  "loop": false,
+  "positional": false,
+  "duration": 0.04
+ },
+ "sfx_ui_hover": {
+  "source": "oga-6-ui-ding-clicks",
+  "volume": 0.3,
+  "loop": false,
+  "positional": false,
+  "duration": 0.21
+ },
+ "sfx_ui_confirm": {
+  "source": "oga-6-ui-ding-clicks",
+  "volume": 0.6,
+  "loop": false,
+  "positional": false,
+  "duration": 0.61
+ },
+ "sfx_ui_error": {
+  "source": "oga-6-ui-ding-clicks",
+  "volume": 0.6,
+  "loop": false,
+  "positional": false,
+  "duration": 0.46
+ },
+ "sfx_pickup": {
+  "source": "oga-6-ui-ding-clicks",
+  "volume": 0.6,
+  "loop": false,
+  "positional": false,
+  "duration": 0.29
+ },
+ "sfx_ui_hitmarker": {
+  "source": "oga-metal-impact-sounds",
+  "volume": 0.7,
+  "loop": false,
+  "positional": false,
+  "duration": 0.15
+ },
+ "sfx_impact_hull_metal": {
+  "source": "oga-metal-impact-sounds",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 2.11
+ },
+ "sfx_wood_break": {
+  "source": "oga-75-breaking-falling-hit",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.3
+ },
+ "sfx_body_fall": {
+  "source": "oga-75-breaking-falling-hit",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 1.04
+ },
+ "sfx_explosion": {
+  "source": "oga-gunshots-kurt",
+  "volume": 1.0,
+  "loop": false,
+  "duration": 2.5
+ },
+ "sfx_glass_break": {
+  "source": "oga-75-breaking-falling-hit",
+  "volume": 0.7,
+  "loop": false,
+  "duration": 0.39
+ },
+ "sfx_crate_open": {
+  "source": "oga-35-wooden-cracks",
+  "volume": 0.6,
+  "loop": false,
+  "duration": 0.3
+ },
+ "sfx_melee_hit": {
+  "source": "oga-75-breaking-falling-hit",
+  "volume": 0.8,
+  "loop": false,
+  "duration": 0.41
+ }
+}
