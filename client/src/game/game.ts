@@ -310,6 +310,6 @@ export class Game {
     if (speed < 0.3 || s.grounded > 0.6) return;
     localToWorld(s, 0, 0, def.length * 0.42, tmp3);
     const dx = fwd >= 0 ? s.vx / speed : fx, dz = fwd >= 0 ? s.vz / speed : fz;
-    this.o.env.addWake(tmp3[0], tmp3[2], dx, dz, speed, def.beam);
+    this.o.env.addWake(tmp3[0], tmp3[2], dx, dz, speed, def.beam * 0.75);
   }
 }

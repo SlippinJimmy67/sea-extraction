@@ -117,8 +117,10 @@ export interface PostFx {
 }
 
 export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, atmo: AtmosphereUniforms, quality: Quality): PostFx {
-  const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
+  // stencil: boat hulls mask the ocean out of their interiors (see OCEAN_MASK_REF in ocean.ts)
+  const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0, stencilBuffer: true });
   const renderPass = new RenderPass(scene, camera);
+  renderPass.clearPass.stencil = true; // the hull water masks must not accumulate across frames
   const atmosphere = new AtmosphereEffect(atmo);
   const atmoPass = new EffectPass(camera, atmosphere);
   const bloom = new BloomEffect({ mipmapBlur: true, luminanceThreshold: 1.1, luminanceSmoothing: 0.35, intensity: 0.55, radius: 0.72, levels: 7 });

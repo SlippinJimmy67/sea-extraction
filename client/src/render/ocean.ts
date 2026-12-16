@@ -29,6 +29,14 @@ function shoalTexture(): THREE.DataTexture {
   return tex;
 }
 
+/**
+ * Stencil value written by "water excluder" meshes (boat hull openings, drawn before the ocean with colorWrite off).
+ * The ocean is not drawn where the stencil holds this value, so waves never show inside a hull.
+ */
+export const OCEAN_MASK_REF = 1;
+/** renderOrder for excluder meshes (the ocean draws at -10). */
+export const OCEAN_MASK_ORDER = -20;
+
 export interface OceanQuality { angular: number; rings: number }
 
 /** Polar grid in normalised radius (0..1). Inner ring spacing is ~0.012% of radius ≈ 0.35 m at 5.5 km. */
@@ -366,6 +374,8 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         #include <colorspace_fragment>
       }`,
   });
+  material.stencilWrite = true; material.stencilRef = OCEAN_MASK_REF; material.stencilFunc = THREE.NotEqualStencilFunc;
+  material.stencilFail = material.stencilZFail = material.stencilZPass = THREE.KeepStencilOp;
   const mesh = new THREE.Mesh(geo, material);
   mesh.frustumCulled = false; mesh.name = 'ocean';
   mesh.renderOrder = -10;

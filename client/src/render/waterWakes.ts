@@ -138,7 +138,7 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
       renderer.autoClear = false;
       // 1) scroll + spread + decay into rtB
       fadeMat.uniforms.uPrev.value = rtA.texture; fadeMat.uniforms.uShift.value.copy(shift);
-      fadeMat.uniforms.uDecay.value = Math.exp(-lastDt / 11.0);
+      fadeMat.uniforms.uDecay.value = Math.exp(-lastDt / 6.0); // integration: shorter trails (11 s left a wide sheet)
       fadeMat.uniforms.uSpread.value = Math.min(1, lastDt * 1.0); fadeMat.uniforms.uTexel.value = 1 / R;
       renderer.setRenderTarget(rtB); renderer.render(fadeScene, quadCam);
       // 2) stamps

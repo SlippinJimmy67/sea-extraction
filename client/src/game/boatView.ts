@@ -6,7 +6,8 @@
 import * as THREE from 'three';
 import { loadAsset } from '../assets/loader';
 import type { AssetKey } from '../assets/manifest';
-import { BOATS, deckHalfLength, deckHalfWidth, hullHalfBeam, type BoatDef, type BoatType } from '@shared/boats';
+import { OCEAN_MASK_ORDER, OCEAN_MASK_REF } from '../render/ocean';
+import { gunwaleY, BOATS, deckHalfLength, deckHalfWidth, hullHalfBeam, type BoatDef, type BoatType } from '@shared/boats';
 
 export interface BoatViewState { throttle: number; steer: number; speed: number; }
 export interface BoatView {
@@ -21,6 +22,33 @@ export function createBoatView(type: BoatType): BoatView {
   return new ModelBoat(type);
 }
 
+const maskMat = new THREE.MeshBasicMaterial({
+  colorWrite: false, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+  stencilWrite: true, stencilRef: OCEAN_MASK_REF, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
+});
+const maskGeos = new Map<BoatType, THREE.BufferGeometry>();
+/**
+ * Invisible cap over the hull opening at gunwale height (shared hull lines, 2 cm inside the planking). Drawn before
+ * the ocean, it stamps the stencil so the sea is not drawn through the boat: decks below a passing crest stay dry.
+ */
+function waterMask(def: BoatDef): THREE.Mesh | null {
+  if (!def.lines) return null; // log raft: open to the sea by design
+  let g = maskGeos.get(def.type);
+  if (!g) {
+    const N = 40; const pos: number[] = []; const idx: number[] = [];
+    for (let i = 0; i <= N; i++) {
+      const z = -def.length / 2 + (def.length * i) / N * 0.999;
+      const hb = Math.max(0, hullHalfBeam(def, z) - 0.02), y = gunwaleY(def, z);
+      pos.push(-hb, y, z, hb, y, z);
+      if (i < N) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+    }
+    g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+    maskGeos.set(def.type, g);
+  }
+  const m = new THREE.Mesh(g, maskMat); m.renderOrder = OCEAN_MASK_ORDER; m.frustumCulled = false; m.name = 'waterMask';
+  return m;
+}
+
 /**
  * boat_* models are authored with the origin on the design waterline and +Z bow, from the same hull lines as
  * shared/boats.ts, so they go in unscaled at the sim pose.
@@ -33,6 +61,7 @@ class ModelBoat implements BoatView {
   constructor(readonly type: BoatType) {
     this.placeholder = new ProceduralBoat(BOATS[type]);
     this.object3d.add(this.placeholder.object3d);
+    const mask = waterMask(BOATS[type]); if (mask) this.object3d.add(mask);
     loadAsset(`boat_${type}` as AssetKey).then((m) => {
       if (this.disposed) return;
       this.placeholder?.dispose(); this.placeholder = null;

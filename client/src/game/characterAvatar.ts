@@ -34,8 +34,9 @@ export interface Avatar {
   dispose(): void;
 }
 
-/** Height (m) the model root is raised while swimming, relative to the sim feet (sim floats feet 1.2 m under water). */
-const SWIM_LIFT = 1.0;
+/** The sim floats a swimmer's feet this far under the surface (PLAYER.swimFloat); the pelvis rides just below it. */
+const SWIM_FLOAT = 1.2;
+const PELVIS_BELOW_SURFACE = 0.12;
 /** Pelvis joint height above a seat surface when sitting. */
 const PELVIS_ABOVE_SEAT = 0.1;
 /** Sim feet are SIT_DROP below the seat surface (shared/sim/player.ts). */
@@ -162,7 +163,8 @@ class CharacterAvatar implements Avatar {
     this.airT += dt; this.landT = Math.max(0, this.landT - dt);
 
     // Root lift (swimming body at the surface) and seated pelvis offsets.
-    const liftT = p.mode === 'swim' ? SWIM_LIFT : 0;
+    const swimPelvis = this.calib?.pelvis[p.speed > 0.6 ? 'swim' : 'swimIdle']?.y ?? 0.2;
+    const liftT = p.mode === 'swim' ? SWIM_FLOAT - PELVIS_BELOW_SURFACE - swimPelvis : 0;
     this.lift += (liftT - this.lift) * Math.min(1, dt * 6);
     this.holder.position.set(0, this.lift, 0);
 
@@ -256,7 +258,7 @@ function calibrate(m: LoadedModel): Calib {
     calib.gripScale = 1 / Math.max(1e-6, hs.x);
   }
   const pelvis = root.getObjectByName('pelvis');
-  for (const name of ['sit', 'drive']) {
+  for (const name of ['sit', 'drive', 'swim', 'swimIdle']) {
     if (pelvis && evalClip(name)) calib.pelvis[name] = pelvis.getWorldPosition(new THREE.Vector3());
   }
   mixer.stopAllAction(); mixer.uncacheRoot(root);
