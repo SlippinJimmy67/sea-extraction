@@ -48,6 +48,8 @@ export interface PlayerState {
   crouch: boolean; sprint: boolean; aim: boolean;
   /** Buttons of the previous command, for edge detection. */
   btn: number;
+  /** Ticks of "coyote time" left: a jump is still allowed briefly after walking off a ledge. */
+  coyote: number;
   hp: number;
 }
 

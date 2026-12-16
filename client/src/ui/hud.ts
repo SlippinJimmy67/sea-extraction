@@ -74,6 +74,7 @@ export class Hud {
     this.cross.className = `hud-cross${s.crosshair === 'aim' ? ' aim' : s.crosshair === 'hidden' ? ' hidden' : ''}`;
     const p = s.prompt ?? '';
     if (p !== this.lastPrompt) { this.lastPrompt = p; if (p) this.promptText.textContent = p; this.prompt.classList.toggle('show', !!p); }
+    this.prompt.classList.toggle('low', s.crosshair === 'hidden');
     const hpF = Math.max(0, s.hp / s.hpMax);
     this.hpBar.style.width = `${hpF * 100}%`; this.hpVal.textContent = `${Math.ceil(s.hp)}`;
     this.hpBar.parentElement!.classList.toggle('low', hpF < 0.3);
@@ -122,14 +123,15 @@ export class Hud {
       .map((i) => ({ i, d: Math.hypot(i.x - s.px, i.z - s.pz), b: bearing(i.x - s.px, i.z - s.pz) }))
       .filter((m) => m.d > 25 && m.d < 1400)
       .sort((a, b) => a.d - b.d);
-    let labelled = 0;
+    let labelled = 0; const labelX: number[] = [];
     for (const m of marks) {
       const xx = x(m.b); if (xx < 30 || xx > W - 30) continue;
       const fade = 1 - Math.min(1, Math.abs(xx - W / 2) / (W / 2)) ** 2;
       const home = m.i.id === s.home;
       g.fillStyle = home ? `rgba(111,165,157,${fade})` : `rgba(236,230,214,${fade * 0.9})`;
       g.beginPath(); g.moveTo(xx, 74); g.lineTo(xx - 8, 86); g.lineTo(xx + 8, 86); g.closePath(); g.fill();
-      if (Math.abs(xx - W / 2) < W * 0.3 && labelled++ < 3) {
+      if (Math.abs(xx - W / 2) < W * 0.34 && labelled < 3 && labelX.every((lx) => Math.abs(lx - xx) > 190)) {
+        labelled++; labelX.push(xx);
         g.font = `600 25px 'Barlow Condensed', sans-serif`;
         g.fillText(`${home ? 'HOME' : m.i.name.toUpperCase()}  ${m.d >= 1000 ? (m.d / 1000).toFixed(1) + 'KM' : Math.round(m.d) + 'M'}`, xx, 106);
       }

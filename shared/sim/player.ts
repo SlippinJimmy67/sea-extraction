@@ -31,7 +31,7 @@ export interface PlayerWorld {
 export function createPlayer(id: number, x: number, z: number, face = 0): PlayerState {
   return {
     id, x, y: terrainHeight(x, z), z, vx: 0, vy: 0, vz: 0, face, yaw: face, pitch: 0,
-    mode: 'ground', boat: 0, seat: -1, crouch: false, sprint: false, aim: false, btn: 0, hp: PLAYER.hp,
+    mode: 'ground', boat: 0, seat: -1, crouch: false, sprint: false, aim: false, btn: 0, coyote: 0, hp: PLAYER.hp,
   };
 }
 
@@ -116,13 +116,15 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
 
   // Vertical
   if (p.mode === 'ground') {
-    if ((edge & BTN.JUMP) && !p.crouch) { p.vy = PLAYER.jumpVel; p.mode = 'air'; p.y += p.vy * dt; }
+    if ((edge & BTN.JUMP) && !p.crouch) { p.vy = PLAYER.jumpVel; p.mode = 'air'; p.y += p.vy * dt; p.coyote = 0; }
     else if (gh >= p.y - PLAYER.stepDown) { p.y = gh; p.vy = 0; }
     else { p.mode = 'air'; p.vy = 0; }
   } else if (p.mode === 'air') {
+    if ((edge & BTN.JUMP) && p.coyote > 0 && !p.crouch) { p.vy = PLAYER.jumpVel; p.coyote = 0; }
     p.vy -= PLAYER.gravity * dt; p.y += p.vy * dt;
     if (p.y <= gh) { p.y = gh; p.vy = 0; p.mode = 'ground'; }
   }
+  p.coyote = p.mode === 'ground' ? 7 : Math.max(0, p.coyote - 1);
   if (p.mode === 'swim') {
     const target = water - PLAYER.swimFloat;
     p.vy += ((target - p.y) * 9 - p.vy * 5) * dt;
