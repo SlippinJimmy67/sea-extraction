@@ -5,7 +5,7 @@
  *   (none)                 main menu
  *   ?offline=1             start a solo game immediately (server sim runs in-browser)
  *   ?server=ws://host:port connect to a dedicated server immediately
- *   ?autotest=walk|aim|boat|board|deck|swim [&boat=raft|skiff|trawler|runner|tug]
+ *   ?autotest=walk|wade|crouch|aim|boat|board|deck|swim [&boat=raft|skiff|trawler|runner|tug]
  *                          offline game driven by a scripted input; sets window.__ready when done
  *   ?debugcam=1            free orbit camera while the game runs (offline unless ?server)
  *   ?cx&cy&cz&tx&ty&tz     camera pose. Alone (no game params) = environment-only view, as before.

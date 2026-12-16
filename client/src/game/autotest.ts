@@ -1,4 +1,4 @@
-/** OWNER: gameplay worker. Scripted input runs for headless screenshots: ?autotest=walk|boat|board|aim|swim. */
+/** OWNER: gameplay worker. Scripted input runs for headless screenshots: ?autotest=walk|wade|crouch|boat|board|deck|aim|swim. */
 import { BTN } from '@shared/sim/types';
 import type { DebugJoin } from '@shared/protocol';
 import type { BoatType } from '@shared/boats';
@@ -34,6 +34,14 @@ export function autotestPlan(name: string, boat: BoatType | null): AutotestPlan 
     case 'deck': return {
       debug: { start: 'deck', boat: boat ?? 'trawler' },
       steps: [{ dur: 0.6 }, { dur: 1.0, mz: -0.6, look: [300, 0] }, { dur: 1.0 }],
+    };
+    case 'wade': return { // walk from the beach spawn into the surf (spawn faces the sea), stop knee-deep, look back
+      debug: {},
+      steps: [{ dur: 0.6 }, { dur: 2.6, mz: 1 }, { dur: 0.8 }, { dur: 1.0, look: [500, 60] }],
+    };
+    case 'crouch': return {
+      debug: {},
+      steps: [{ dur: 0.6 }, { dur: 1.0, look: [1430, 0] }, { dur: 1.6, mz: 1, btn: BTN.CROUCH }, { dur: 0.6, btn: BTN.CROUCH, look: [300, 0] }],
     };
     case 'swim': return {
       debug: { start: 'water', boat: boat ?? 'raft' },

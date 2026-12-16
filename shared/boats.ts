@@ -31,7 +31,7 @@ export interface BoatDef {
   type: BoatType; name: string; tier: number;
   /** Hull dimensions (m): length overall, moulded beam (gunwale beam before flare), draft, freeboard (midships). */
   length: number; beam: number; draft: number; freeboard: number;
-  /** Walkable deck height above waterline (local y) = the model's deck marker. */
+  /** Walkable deck height above waterline (local y) = the model's deck marker (raft: top of the cross-beams the feet rest on). */
   deckY: number;
   /** Bulwark/rail height above the deck (m). Rails >= RAIL_BLOCK keep you aboard unless you jump over them. */
   rail: number;
@@ -63,11 +63,11 @@ export const RAIL_BLOCK = 0.65;
 export const BOATS: Record<BoatType, BoatDef> = {
   raft: {
     type: 'raft', name: 'Driftwood Raft', tier: 0,
-    length: 3.4, beam: 2.1, draft: 0.14, freeboard: 0.3, deckY: 0.22, rail: 0, lines: null, deckZ0: -1.6, deckZ1: 1.6,
+    length: 3.4, beam: 2.1, draft: 0.14, freeboard: 0.3, deckY: 0.27, rail: 0, lines: null, deckZ0: -1.6, deckZ1: 1.6,
     mass: 320, maxSpeed: 4.4, reverseSpeed: 1.6, accel: 1.5,
     turnRate: 0.7, turnAccel: 1.6, minTurn: 0.6, latDrag: 1.6, spool: 1.2,
     lean: 0.05, bowLift: 0.0, hull: 120, hold: 6, motor: false,
-    seats: [{ x: 0.25, y: 0.22, z: -1.25, driver: true, pose: 'stand', exit: [-0.4, -0.6] }],
+    seats: [{ x: 0.25, y: 0.27, z: -1.25, driver: true, pose: 'stand', exit: [-0.4, -0.6] }],
     obstacles: [{ x: 0, z: 0.55, hx: 0.07, hz: 0.07 }, { x: -0.55, z: -1.15, hx: 0.27, hz: 0.22 }],
   },
   skiff: {
