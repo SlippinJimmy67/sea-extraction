@@ -9,7 +9,7 @@ import type { Transport } from '../net/transport';
 import type { DebugJoin } from '@shared/protocol';
 import { SIM_DT, type BoatState, type PlayerState, type Pose } from '@shared/sim/types';
 import { BOATS } from '@shared/boats';
-import { waveHeight } from '@shared/waves';
+import { waveHeight, gerstner } from '@shared/waves';
 import { islandAt } from '@shared/world';
 import { localToWorld, type Vec3 } from '@shared/sim/math';
 import { findInteraction } from '@shared/sim/interact';
@@ -42,6 +42,7 @@ interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; }
 interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; }
 
 const tmp3: Vec3 = [0, 0, 0];
+const gd: [number, number, number] = [0, 0, 0];
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
 const euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const qBoat = new THREE.Quaternion(), qFace = new THREE.Quaternion();
@@ -309,7 +310,11 @@ export class Game {
     const speed = Math.hypot(s.vx, s.vz);
     if (speed < 0.3 || s.grounded > 0.6) return;
     localToWorld(s, 0, 0, def.length * 0.42, tmp3);
+    // The ocean shades wakes at each vertex's undisplaced (Lagrangian) position, so stamp at the water particle that
+    // is under the bow right now: invert the horizontal Gerstner displacement (else the trail smears ±2 m sideways).
+    let bx = tmp3[0], bz = tmp3[2];
+    for (let i = 0; i < 3; i++) { const d = gerstner(bx, bz, this.displayT, gd); bx = tmp3[0] - d[0]; bz = tmp3[2] - d[2]; }
     const dx = fwd >= 0 ? s.vx / speed : fx, dz = fwd >= 0 ? s.vz / speed : fz;
-    this.o.env.addWake(tmp3[0], tmp3[2], dx, dz, speed, def.beam * 0.75);
+    this.o.env.addWake(bx, bz, dx, dz, speed, def.beam * 0.75);
   }
 }
