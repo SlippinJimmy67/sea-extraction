@@ -42,6 +42,10 @@ export const MATS = {
   glass_dark: { color: [0.05, 0.07, 0.08], rough: 0.12, metal: 0.2 },
   brass: { color: [0.72, 0.52, 0.25], rough: 0.4, metal: 1.0 },
   fuel: { color: [0.55, 0.33, 0.08], rough: 0.2, alpha: 0.85 },
+  paint_white: { tex: 'white_rough_plaster', rep: 4.0, tint: [0.92, 0.9, 0.84], rough: 0.8 },
+  paint_yellow: { tex: 'rusty_painted_metal', rep: 3.0, tint: [1.0, 0.78, 0.25], metal: 0.2 },
+  stone_dark: { tex: 'old_stone_wall', rep: 2.0, tint: [0.62, 0.6, 0.56] },
+  cave_dark: { color: [0.025, 0.022, 0.02], rough: 1.0 },
   lamp_glow: { color: [1.0, 0.78, 0.45], emissive: [1.0, 0.7, 0.35], rough: 0.5 },
 };
 
