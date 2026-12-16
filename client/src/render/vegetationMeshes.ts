@@ -56,7 +56,7 @@ function tube(b: Build, pts: THREE.Vector3[], rad: number[], radial: number, vPe
   }
   for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < radial; k++) {
     const a = base + i * (radial + 1) + k, c = a + radial + 1;
-    b.idx.push(a, c, a + 1, a + 1, c, c + 1);
+    b.idx.push(a, a + 1, c, a + 1, c + 1, c); // CCW seen from outside
   }
 }
 
@@ -163,9 +163,18 @@ function driftTex(): THREE.Texture {
 export interface VegUniforms { uTime: { value: number }; uWind: { value: number }; }
 export const vegUniforms: VegUniforms = { uTime: { value: 0 }, uWind: { value: 1 } };
 
+/** Foliage keeps its authored (canopy-outward) normals on both faces: leaves read as lit from above, not flipped dark/bright. */
+const NO_FLIP_NORMALS = THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '');
+
 /** Patch a standard material with instanced wind sway (uses aWind) and optional distance fade-out. */
 function windify(m: THREE.MeshStandardMaterial, key: string, sway: number, flutter: number, fade?: [number, number]): THREE.MeshStandardMaterial {
   m.onBeforeCompile = (sh) => {
+    if (m.side === THREE.DoubleSide) {
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <normal_fragment_begin>', NO_FLIP_NORMALS)
+        // thin foliage: mostly diffuse; damp sky/sun-disc reflections that wash leaves out when back-lit
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= 0.2; reflectedLight.directSpecular *= 0.35;');
+    }
     sh.uniforms.uTime = vegUniforms.uTime; sh.uniforms.uWind = vegUniforms.uWind;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uWind; attribute vec2 aWind;')

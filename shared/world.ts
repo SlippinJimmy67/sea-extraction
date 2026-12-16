@@ -393,7 +393,8 @@ function hollowHeight(sh: Shape, lx: number, lz: number, s: number, x: number, z
   const t = clamp01(1 - rr / 235);
   const sang = Math.atan2(sz, sx);
   const radial = noise.ridged(Math.cos(sang) * 1.9 + rr * 0.005 + 11, Math.sin(sang) * 1.9 - rr * 0.003, 2); // spurs (high) & gullies (low)
-  const ridges = noise.ridged(wx * 0.012, wz * 0.012, 3);
+  // broad rounded ridges (2 octaves, softened) — avoids small conical 'anthill' crests
+  const ridges = Math.pow(noise.ridged(wx * 0.011, wz * 0.011, 2) / 0.75, 1.6) * 0.75 * 0.7 + (noise.fbm(wx * 0.02, wz * 0.02, 2) * 0.5 + 0.5) * 0.3;
   let massif = 96 * (0.55 * Math.pow(t, 2.1) + 0.45 * Math.pow(t, 1.1));
   massif *= 1 - (1 - radial) * 0.3 * smoothstep(0.15, 0.5, t) * (1 - smoothstep(0.7, 0.92, t)) * smoothstep(20, 60, rr);
   massif += ridges * 9 * smoothstep(0.1, 0.5, t);
@@ -535,11 +536,20 @@ export function terrainHeight(x: number, z: number): number {
   return h;
 }
 
+/**
+ * Island at (x,z): the island whose coastline is closest/inland, if the point lies on it or within
+ * (margin-1)*radius metres offshore (default: 40% of the island radius out to sea).
+ */
 export function islandAt(x: number, z: number, margin = 1.4): IslandDef | undefined {
-  for (const isl of ISLANDS) {
-    if (isl.radius > 0 && Math.hypot(x - isl.x, z - isl.z) < isl.radius * isl.stretch * margin) return isl;
+  let best: IslandDef | undefined, bestS = -Infinity;
+  for (const rt of RT) {
+    const dx = x - rt.def.x, dz = z - rt.def.z; const e = extentOf(rt);
+    if (dx * dx + dz * dz > e * e) continue;
+    const [lx, lz] = toLocal(rt.def, x, z);
+    const s = -islandSdf(rt, lx, lz, x, z);
+    if (s > -(margin - 1) * rt.def.radius && s > bestS) { bestS = s; best = rt.def; }
   }
-  return undefined;
+  return best;
 }
 
 // ───────────────────────── surface info (shared by terrain splat + scatter) ─────────────────────────

@@ -82,11 +82,11 @@ const SPLAT_FRAG = /* glsl */`
 
   // ---- layer samples (top projection)
   vec2 uvS = P.xz / 5.5, uvG = P.xz / 4.0, uvJ = P.xz / 3.2, uvD = P.xz / 3.0;
-  vec3 cSand = atD(tSandD, uvS, atm).rgb * vec3(1.45, 1.2, 0.72);
+  vec3 cSand = atD(tSandD, uvS, atm).rgb * vec3(1.5, 1.2, 0.68);
   vec3 cWet = atD(tWetD, uvS * 0.9, atm).rgb * vec3(1.15, 1.0, 0.78);
   vec3 cGrass = atD(tGrassD, uvG, atm).rgb;
   vec3 cJung = atD(tJungD, uvJ, atm).rgb * vec3(0.8, 0.72, 0.58);
-  vec3 cDirt = atD(tDirtD, uvD, atm).rgb * vec3(0.62, 0.5, 0.4);
+  vec3 cDirt = mix(atD(tDirtD, uvD, atm).rgb * vec3(1.05, 0.95, 0.85), cJung, 0.25 * vSplat.x);
   vec2 nSand = atN(tSandN, uvS, atm), nGrass = atN(tGrassN, uvG, atm), nJung = atN(tJungN, uvJ, atm);
 
   // ---- triplanar rock (two scales)
@@ -102,7 +102,7 @@ const SPLAT_FRAG = /* glsl */`
   tnZ = vec3(tnZ.xy + N.xy, abs(tnZ.z) * N.z);
   vec3 nRock = normalize(tnX.zyx * tw.x + tnY.xzy * tw.y + tnZ.xyz * tw.z);
   // weathered warm-grey rock (desaturate the sandstone a bit, darker low down)
-  cRock = mix(vec3(lum(cRock)), cRock, 0.62) * vec3(1.02, 0.97, 0.9);
+  cRock = mix(vec3(lum(cRock)), cRock, 0.62) * vec3(0.92, 0.86, 0.78) * mix(0.75, 1.05, mac2.r);
 
   // ---- weights
   float sandLine = 1.55 + (mac.g - 0.5) * 1.6 + (mac2.b - 0.5) * 0.5 + vSplat.y * 0.3;
@@ -116,7 +116,7 @@ const SPLAT_FRAG = /* glsl */`
   float wGrass = veg * (1.0 - jung);
   float wDirt = veg * vSplat.y;
   wJung *= (1.0 - vSplat.y); wGrass *= (1.0 - vSplat.y);
-  float rockSlope = 0.30 - vSplat.z * 0.16 + (mac2.g - 0.5) * 0.12 - smoothstep(-1.0, -6.0, h) * 0.1;
+  float rockSlope = 0.30 + vSplat.x * 0.14 - vSplat.z * 0.16 + (mac2.g - 0.5) * 0.12 - smoothstep(-1.0, -6.0, h) * 0.1;
   float wRock = smoothstep(rockSlope, rockSlope + 0.12, slope) + vSplat.z * smoothstep(0.05, 0.15, slope) * 0.5 * veg;
   wRock = clamp(wRock, 0.0, 1.0);
   // sharpen using texture "height" (luminance)
@@ -189,7 +189,9 @@ export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.Mes
       .replace('#include <common>', '#include <common>\n' + SPLAT_PARS + '\nvec3 gSplatN; float gSplatRough;')
       .replace('#include <map_fragment>', SPLAT_FRAG + '\n gSplatN = nW; gSplatRough = rough;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gSplatRough;')
-      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gSplatN, 0.0)).xyz);');
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gSplatN, 0.0)).xyz);')
+      // dry ground is matte: damp sky/sun-disc reflections except on wet sand and underwater
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= mix(0.3, 0.6, wet);');
   };
   mat.customProgramCacheKey = () => 'saltwake-terrain-v1';
   return mat;

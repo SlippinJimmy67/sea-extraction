@@ -42,7 +42,7 @@ function slopeAt(x: number, z: number): [number, number, number] {
 
 function blocked(x: number, z: number, pad: number): boolean {
   for (const p of POI_PADS) { const d = Math.hypot(x - p.x, z - p.z); if (d < p.radius + pad) return true; }
-  for (const e of HOLLOW_ENTRANCES) { if (Math.hypot(x - e.x, z - e.z) < 9 + pad) return true; }
+  for (const e of HOLLOW_ENTRANCES) { if (Math.hypot(x - e.x, z - e.z) < (e.id === 'sinkhole' ? 22 : 9) + pad) return true; }
   return false;
 }
 
@@ -99,7 +99,7 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
       const [sl] = slopeAt(x, z); if (sl > 0.95) return;
       const forest = n.fbm(x * 0.012 + seed, z * 0.012 - seed, 3);
       let p = 0;
-      if (kind === 'hollow') p = (0.5 + 0.8 * s.jungle) * smoothstep(-0.55, 0.0, forest) * smoothstep(8, 22, s.shore) * (1 - smoothstep(0.55, 0.85, sl)) * (1 - smoothstep(60, 80, h) * 0.6);
+      if (kind === 'hollow') p = (0.5 + 0.8 * s.jungle) * smoothstep(-0.55, 0.0, forest) * smoothstep(8, 22, s.shore) * (1 - smoothstep(0.6, 0.9, sl));
       else if (kind === 'fort') p = 0.5 * smoothstep(0.05, 0.35, forest) * smoothstep(12, 30, s.shore);
       else if (kind === 'village') p = 0.4 * smoothstep(0.1, 0.4, forest) * smoothstep(8, 20, s.shore);
       else if (kind === 'homestead') p = 0.6 * smoothstep(0.15, 0.45, forest) * smoothstep(10, 18, s.shore);
@@ -125,7 +125,7 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
   walk(isl, kind === 'hollow' ? 5 : 6, seed + 4, (x, z, r) => {
     const h = sampleHeight(x, z); if (h < 1.7) return;
     const s = surfaceAt(x, z); if (s.island?.id !== isl.id || s.path > 0.25) return;
-    const [sl] = slopeAt(x, z); if (sl > 0.8) return;
+    const [sl] = slopeAt(x, z); if (sl > (kind === 'hollow' ? 1.1 : 0.8)) return;
     let p = 0.22 + s.jungle * 0.45 + s.marsh * 0.2 + (kind === 'hollow' ? 0.15 * smoothstep(8, 20, s.shore) : 0);
     if (kind === 'lighthouse') p = 0.25; if (kind === 'wrecks') p = 0.1;
     p *= smoothstep(-0.5, 0.3, n.fbm(x * 0.03 - seed, z * 0.03, 2));
