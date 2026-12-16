@@ -1,0 +1,36 @@
+{
+  "name": "sea-extraction",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Saltwake - a sea extraction game",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:client": "vite --config client/vite.config.ts",
+    "dev:server": "tsx watch server/src/index.ts",
+    "build": "vite build --config client/vite.config.ts && esbuild server/src/index.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "shot": "node tools/screenshot.mjs",
+    "electron": "electron .",
+    "dist:win": "npm run build && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "postprocessing": "^6.39.6",
+    "three": "^0.187.0",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "concurrently": "^10.1.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "puppeteer-core": "^26.2.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}
