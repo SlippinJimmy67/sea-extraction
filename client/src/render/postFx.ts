@@ -38,6 +38,9 @@ class AtmosphereEffect extends Effect {
           uv += vec2(sin(uv.y*22.0 + uTimeU*1.7), cos(uv.x*17.0 + uTimeU*1.3))*0.0025;
         }
       }
+      // NaN/Inf test on the bit pattern: isnan() and NaN comparisons get folded away by fast-math GLSL compilers.
+      float scrub1(float v){ return (floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u ? 0.0 : clamp(v, 0.0, 512.0); }
+      vec3 scrubHdr(vec3 c){ return vec3(scrub1(c.r), scrub1(c.g), scrub1(c.b)); }
       void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor){
         vec4 clip = vec4(uv*2.0 - 1.0, depth*2.0 - 1.0, 1.0);
         vec4 vp = uInvProj * clip; vp /= vp.w;
@@ -45,6 +48,9 @@ class AtmosphereEffect extends Effect {
         vec3 rd = wp - uCamPos; float dist = length(rd); rd /= max(dist, 1e-4);
         bool isSky = depth >= 0.999999;
         vec3 col = inputColor.rgb;
+        // integration: a sun glint near the half-float limit overflows to Inf in the bloom downsample chain and the
+        // resulting NaN is smeared over the whole frame (black screen). Scrub and cap HDR here, before bloom.
+        col = scrubHdr(col);
         if(uUnderwater > 0.5){
           float d = isSky ? 1e4 : dist;
           float camDepth = max(-uCamPos.y, 0.0);
@@ -54,7 +60,7 @@ class AtmosphereEffect extends Effect {
           // light shafts from above (cheap: modulate with view angle and time)
           float shafts = pow(max(rd.y, 0.0), 3.0) * (0.6 + 0.4*sin(rd.x*40.0 + uTimeU*0.6)*sin(rd.z*33.0 - uTimeU*0.4));
           col += uSunColor * shafts * 0.03;
-          outputColor = vec4(col*uExposure, inputColor.a);
+          outputColor = vec4(col*uExposure, 1.0);
           return;
         }
         if(!isSky){
@@ -74,8 +80,9 @@ class AtmosphereEffect extends Effect {
           fc += uSkyGlow * pow(cs, 8.0) * 0.6;
           col = mix(col, fc, clamp(fog, 0.0, 1.0));
         }
-        outputColor = vec4(col*uExposure, inputColor.a);
-      }`, { attributes: EffectAttribute.DEPTH, uniforms: u });
+        col *= uExposure;
+        outputColor = vec4(scrubHdr(col), 1.0);
+      }`, { attributes: EffectAttribute.DEPTH, uniforms: u, blendFunction: BlendFunction.SRC }); // SRC: a NaN input pixel must not leak through blending
   }
 }
 
