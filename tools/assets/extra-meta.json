@@ -35,7 +35,7 @@
    "beam": 2.069,
    "deckHeight": -0.06,
    "waterline": 0,
-   "draft": 0.84,
+   "draft": 0.24,
    "driver": {
     "pos": [
      0,
@@ -121,7 +121,7 @@
    "beam": 2.475,
    "deckHeight": 0.12,
    "waterline": 0,
-   "draft": 1.28,
+   "draft": 0.38,
    "driver": {
     "pos": [
      0.35,
@@ -160,7 +160,7 @@
    "beam": 5.524,
    "deckHeight": 0.55,
    "waterline": 0,
-   "draft": 1.55,
+   "draft": 1.25,
    "driver": {
     "pos": [
      0,

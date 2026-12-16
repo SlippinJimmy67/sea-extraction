@@ -169,7 +169,7 @@ export function skiff() {
   const passengers = [{ pos: [0, 0.33, 0.35], pose: 'sit' }];
   seatMarkers(m, driver, passengers);
   m.marker('engine', prop).marker('hold', [0, floorY + 0.1, 1.3]).marker('deck', [0, floorY, 0]);
-  return { m, boat: { length: L, beam: B, deckHeight: floorY, waterline: 0, draft: Tk + 0.6, driver, passengers, engine: prop, hold: [0, floorY + 0.1, 1.3] } };
+  return { m, boat: { length: L, beam: B, deckHeight: floorY, waterline: 0, draft: Tk, driver, passengers, engine: prop, hold: [0, floorY + 0.1, 1.3] } };
 }
 
 export function trawler() {
@@ -244,7 +244,7 @@ export function runner() {
   seatMarkers(m, driver, passengers);
   const eng = [0, p1[1], p1[2]];
   m.marker('engine', eng).marker('hold', [0, floorY + 0.4, -2.6]).marker('deck', [0, floorY, 0]);
-  return { m, boat: { length: L, beam: B, deckHeight: floorY, waterline: 0, draft: Tk + 0.9, driver, passengers, engine: eng, hold: [0, floorY + 0.4, -2.6] } };
+  return { m, boat: { length: L, beam: B, deckHeight: floorY, waterline: 0, draft: Tk, driver, passengers, engine: eng, hold: [0, floorY + 0.4, -2.6] } };
 }
 
 export function tug() {
@@ -288,5 +288,5 @@ export function tug() {
   // interior floor of upper wheelhouse for the driver
   m.add(box(2.4, 0.05, 2.2), 'planks_dark', T([0, deckY + 1.9, wz + 0.3]));
   m.marker('engine', prop).marker('hold', [0, deckY + 0.1, -2.0]).marker('deck', [0, deckY, 0]);
-  return { m, boat: { length: L, beam: B, deckHeight: deckY, waterline: 0, draft: Tk + 0.3, driver, passengers, engine: prop, hold: [0, deckY + 0.1, -2.0] } };
+  return { m, boat: { length: L, beam: B, deckHeight: deckY, waterline: 0, draft: Tk, driver, passengers, engine: prop, hold: [0, deckY + 0.1, -2.0] } };
 }
