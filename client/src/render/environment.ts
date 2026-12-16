@@ -1,34 +1,209 @@
 /**
  * OWNER: rendering worker (ocean/sky/lighting/post).
- * Sets up renderer settings, sky, sun, fog, ocean, post-processing.
+ * Sets up renderer settings, sky, sun, fog, ocean, wakes, post-processing.
  * main.ts calls createEnvironment once, then env.update(dt, t, camera) and env.render(camera) every frame.
+ *
+ * URL params: ?tod=0..1 (0.25 sunrise, 0.5 noon, 0.75 sunset; default 0.72 late afternoon),
+ *             ?quality=low|medium|high (default medium), ?wakedemo=1 (fake boat circling to show wakes).
  */
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { createOcean } from './ocean';
+import { waveHeight } from '@shared/waves';
+import { createAtmosphereUniforms, setAtmosphereForSun, createSkyMesh } from './sky';
+import { createOcean, type OceanQuality } from './ocean';
+import { bakeWaterDepth } from './waterDepth';
+import { createWakeSystem } from './waterWakes';
+import { makeFoamTexture, makeRippleNormalTexture } from './waterTextures';
+import { createPostFx, type Quality } from './postFx';
+
+export type { Quality } from './postFx';
 
 export interface Environment {
+  /** Normalised direction TOWARD the sun (updated in place when time of day changes). */
   sunDir: THREE.Vector3;
   update(dt: number, t: number, camera: THREE.Camera): void;
   render(camera: THREE.Camera): void;
   resize(w: number, h: number): void;
+  /** Register a moving boat for this frame (call every frame per boat). dir need not be normalised. width = hull beam (m). */
+  addWake(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number): void;
+  setQuality(q: Quality): void;
+  readonly quality: Quality;
+  /** 0..1 fraction of the day (0.25 sunrise, 0.5 noon, 0.75 sunset). */
+  setTimeOfDay(tod: number): void;
+  readonly timeOfDay: number;
+  /** True when the last update() found the camera below the wave surface. */
+  readonly underwater: boolean;
+  /** The key light, in case gameplay wants to tweak it. */
+  sun: THREE.DirectionalLight;
+}
+
+interface QualityPreset { shadowMap: number; shadowExtent: number; ocean: OceanQuality; wakeRes: number; wakeSize: number }
+const PRESETS: Record<Quality, QualityPreset> = {
+  low: { shadowMap: 1024, shadowExtent: 60, ocean: { angular: 160, rings: 170 }, wakeRes: 256, wakeSize: 256 },
+  medium: { shadowMap: 2048, shadowExtent: 95, ocean: { angular: 256, rings: 270 }, wakeRes: 512, wakeSize: 320 },
+  high: { shadowMap: 4096, shadowExtent: 130, ocean: { angular: 384, rings: 400 }, wakeRes: 1024, wakeSize: 400 },
+};
+
+function sunFromTod(tod: number, out: THREE.Vector3) {
+  const dayT = (tod - 0.25) / 0.5; // 0 sunrise .. 1 sunset
+  const elev = THREE.MathUtils.degToRad(62) * Math.sin(Math.PI * dayT);
+  const az = THREE.MathUtils.degToRad(40 + 200 * dayT);
+  return out.setFromSphericalCoords(1, Math.PI / 2 - elev, az).normalize();
 }
 
 export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Environment {
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.55;
-  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(74), THREE.MathUtils.degToRad(220));
-  const sky = new Sky(); sky.scale.setScalar(5000); scene.add(sky);
-  const su = sky.material.uniforms; su.turbidity.value = 4; su.rayleigh.value = 1.4; su.mieCoefficient.value = 0.004; su.mieDirectionalG.value = 0.85; su.sunPosition.value.copy(sunDir);
-  const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(sky as unknown as THREE.Scene).texture;
-  const sun = new THREE.DirectionalLight('#fff1d6', 3.2); sun.position.copy(sunDir).multiplyScalar(400); sun.castShadow = true; scene.add(sun);
-  scene.add(new THREE.HemisphereLight('#bcd6ea', '#4a3f2e', 0.6));
-  scene.fog = new THREE.FogExp2('#a9c4d4', 0.00045);
-  const ocean = createOcean(sunDir); scene.add(ocean.mesh);
-  return {
-    sunDir,
-    update(_dt, t, camera) { ocean.update(t, camera); },
-    render(camera) { renderer.render(scene, camera); },
-    resize() {},
+  const params = new URLSearchParams(location.search);
+  let quality: Quality = (['low', 'medium', 'high'] as const).find((q) => q === params.get('quality')) ?? 'medium';
+  let tod = params.has('tod') ? THREE.MathUtils.clamp(Number(params.get('tod')), 0, 1) : 0.72;
+  const preset = () => PRESETS[quality];
+
+  renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  // --- atmosphere / sky ---
+  const atmo = createAtmosphereUniforms();
+  const sunDir = new THREE.Vector3();
+  const sky = createSkyMesh(atmo); scene.add(sky);
+  scene.background = null;
+
+  // sky-only scene for reflection cube + PMREM environment lighting
+  const skyScene = new THREE.Scene(); const skyForCube = createSkyMesh(atmo); skyScene.add(skyForCube);
+  const cubeRT = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+  const cubeCam = new THREE.CubeCamera(0.1, 10, cubeRT);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  let envRT: THREE.WebGLRenderTarget | null = null;
+  const lastEnvSun = new THREE.Vector3();
+
+  // --- lights ---
+  const sun = new THREE.DirectionalLight(0xffffff, 3);
+  sun.castShadow = true; scene.add(sun); scene.add(sun.target);
+  sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04; sun.shadow.radius = 2.5;
+  const hemi = new THREE.HemisphereLight(0xbcd6ea, 0x2a3a3a, 0.35); scene.add(hemi);
+
+  // --- water ---
+  const depth = bakeWaterDepth(1024, 2600);
+  const wakes = createWakeSystem(preset().wakeRes, preset().wakeSize);
+  const ocean = createOcean({
+    atmosphere: atmo, depth, wakes,
+    rippleNormal: makeRippleNormalTexture(renderer), foam: makeFoamTexture(renderer), envMap: cubeRT.texture,
+  }, preset().ocean);
+  scene.add(ocean.mesh);
+
+  let currentCam: THREE.Camera | null = null;
+  const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, quality);
+
+  function applyTimeOfDay() {
+    sunFromTod(tod, sunDir);
+    setAtmosphereForSun(atmo, sunDir);
+    sun.color.copy(atmo.uSunColor.value).multiplyScalar(1 / Math.max(1e-3, Math.max(atmo.uSunColor.value.r, atmo.uSunColor.value.g, atmo.uSunColor.value.b)));
+    const day = 1 - atmo.uNight.value;
+    sun.intensity = 3.4 * day * THREE.MathUtils.smoothstep(sunDir.y, -0.02, 0.1) + 0.0;
+    hemi.color.copy(atmo.uSkyZenith.value).lerp(atmo.uSkyHorizon.value, 0.4).multiplyScalar(1.6);
+    hemi.groundColor.set(0x23343a).multiplyScalar(0.6 + 0.4 * day);
+    hemi.intensity = 0.25 + 0.2 * day;
+    // reflection cube + PMREM: only rebuilt when the sun moved noticeably (setTimeOfDay may be called every frame)
+    if (envRT && lastEnvSun.angleTo(sunDir) < 0.008) return;
+    lastEnvSun.copy(sunDir);
+    cubeCam.update(renderer, skyScene);
+    if (envRT) envRT.dispose();
+    envRT = pmrem.fromCubemap(cubeRT.texture);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.55 + 0.25 * day;
+  }
+
+  function applyQuality() {
+    const p = preset();
+    if (sun.shadow.mapSize.x !== p.shadowMap) {
+      sun.shadow.mapSize.set(p.shadowMap, p.shadowMap);
+      sun.shadow.map?.dispose(); sun.shadow.map = null;
+    }
+    const sc = sun.shadow.camera;
+    sc.left = -p.shadowExtent; sc.right = p.shadowExtent; sc.top = p.shadowExtent; sc.bottom = -p.shadowExtent;
+    sc.near = 1; sc.far = 900; sc.updateProjectionMatrix();
+    ocean.setQuality(p.ocean);
+    wakes.setResolution(p.wakeRes, p.wakeSize);
+    post.setQuality(quality);
+  }
+
+  applyTimeOfDay();
+  applyQuality();
+
+  // --- shadow frustum follows the view, snapped to shadow texels to avoid shimmering ---
+  const fwd = new THREE.Vector3(), ctr = new THREE.Vector3(), R = new THREE.Vector3(), U = new THREE.Vector3(), Fd = new THREE.Vector3();
+  function updateShadowFrustum(camera: THREE.Camera) {
+    const p = preset();
+    camera.getWorldDirection(fwd);
+    const fl = Math.hypot(fwd.x, fwd.z) || 1;
+    const lift = THREE.MathUtils.clamp(camera.position.y, 0, 200);
+    ctr.set(camera.position.x + (fwd.x / fl) * p.shadowExtent * 0.55, Math.max(0, lift * 0.3), camera.position.z + (fwd.z / fl) * p.shadowExtent * 0.55);
+    Fd.copy(sunDir).negate(); R.crossVectors(Fd, THREE.Object3D.DEFAULT_UP).normalize(); U.crossVectors(R, Fd).normalize();
+    const texel = (2 * p.shadowExtent) / p.shadowMap;
+    const cr = Math.round(ctr.dot(R) / texel) * texel, cu = Math.round(ctr.dot(U) / texel) * texel, cf = ctr.dot(Fd);
+    ctr.copy(R).multiplyScalar(cr).addScaledVector(U, cu).addScaledVector(Fd, cf);
+    sun.target.position.copy(ctr);
+    sun.position.copy(ctr).addScaledVector(sunDir, 450);
+    sun.target.updateMatrixWorld();
+  }
+
+  // --- wake demo: a fake boat circling ---
+  const wakeDemo = params.get('wakedemo') === '1';
+  let demoHull: THREE.Mesh | null = null;
+  const demo = { cx: Number(params.get('wdx') ?? 300), cz: Number(params.get('wdz') ?? 60), r: 50, speed: 9, width: 3.2 };
+  let demoPrewarmed = false;
+  if (wakeDemo) {
+    const g = new THREE.BoxGeometry(3.0, 1.2, 8); g.translate(0, 0.2, 0);
+    demoHull = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.8 }));
+    demoHull.castShadow = true; scene.add(demoHull);
+  }
+  function demoBoat(t: number) {
+    const a = (t * demo.speed) / demo.r;
+    const x = demo.cx + Math.cos(a) * demo.r, z = demo.cz + Math.sin(a) * demo.r;
+    const dx = -Math.sin(a), dz = Math.cos(a);
+    return { x, z, dx, dz };
+  }
+
+  let underwater = false;
+  let lastT = 0;
+
+  const env: Environment = {
+    sunDir, sun,
+    get quality() { return quality; },
+    get timeOfDay() { return tod; },
+    get underwater() { return underwater; },
+    update(dt, t, camera) {
+      // main.ts clamps dt; for wake trails use the real elapsed time so low frame rates don't leave gaps
+      const realDt = lastT > 0 ? THREE.MathUtils.clamp(t - lastT, 0, 0.5) : dt;
+      lastT = t;
+      atmo.uSkyTime.value = t;
+      if (wakeDemo && demoHull) {
+        if (!demoPrewarmed) {
+          demoPrewarmed = true;
+          const steps = 360; const h = 1 / 30;
+          for (let i = steps; i > 0; i--) {
+            const b = demoBoat(t - i * h); wakes.add(b.x + b.dx * 3, b.z + b.dz * 3, b.dx, b.dz, demo.speed, demo.width); wakes.update(h, renderer, camera); wakes.endFrame();
+          }
+        }
+        const b = demoBoat(t);
+        const y = waveHeight(b.x, b.z, t);
+        demoHull.position.set(b.x, y, b.z); demoHull.rotation.set(0, Math.atan2(b.dx, b.dz), 0);
+        env.addWake(b.x + b.dx * 3, b.z + b.dz * 3, b.dx, b.dz, demo.speed, demo.width);
+      }
+      wakes.update(realDt, renderer, camera);
+      ocean.update(t, camera);
+      updateShadowFrustum(camera);
+      underwater = camera.position.y < waveHeight(camera.position.x, camera.position.z, t) + 0.05;
+    },
+    render(camera) {
+      if (camera !== currentCam) { post.setCamera(camera); currentCam = camera; }
+      camera.updateMatrixWorld();
+      post.update(camera, lastT, underwater);
+      post.render(1 / 60);
+      wakes.endFrame();
+    },
+    resize(w, h) { post.resize(w, h); },
+    addWake(x, z, dirX, dirZ, speed, width) { wakes.add(x, z, dirX, dirZ, speed, width); },
+    setQuality(q) { if (q !== quality) { quality = q; applyQuality(); } },
+    setTimeOfDay(v) { tod = THREE.MathUtils.clamp(v, 0, 1); applyTimeOfDay(); },
   };
+  return env;
 }

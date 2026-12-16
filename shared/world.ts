@@ -67,7 +67,9 @@ function islandHeight(isl: IslandDef, x: number, z: number): number {
   const land = isl.peak * dome * (0.7 + detail);
   // Beach shelf: +1.2m plateau inland, gentle beach slope, then drop-off to seabed
   const shore = d < 1.25 ? 1.2 - (d - 0.88) * 14 : -4 - (d - 1.25) * 30;
-  return Math.max(land, Math.min(shore, 1.2));
+  // Outside the coastline (d >= 1) the dome is 0, so max(land, shore) used to clamp the sea floor to y=0 (flat
+  // terrain at sea level poking through wave troughs). Only let the land profile win inside the coastline.
+  return d < 1 ? Math.max(land, Math.min(shore, 1.2)) : Math.min(shore, 1.2);
 }
 
 /** Terrain height at world (x,z). Ocean floor where no island. */
