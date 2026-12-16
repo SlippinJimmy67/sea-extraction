@@ -6,7 +6,7 @@
  */
 import { BOATS, boatCircles, type BoatDef, type BoatType } from '../boats';
 import { waveHeight, GRAVITY } from '../waves';
-import { terrainHeight, BOUNDARY_RADIUS, HALF } from '../world';
+import { sampleHeight, BOUNDARY_RADIUS, HALF } from '../world';
 import { SIM_DT, type BoatState } from './types';
 import { approach, clamp, localToWorld, wrapAngle, type Vec3 } from './math';
 
@@ -39,7 +39,7 @@ const tmp: Vec3 = [0, 0, 0];
 
 function terrainGrad(x: number, z: number): [number, number] {
   const e = 0.75;
-  return [(terrainHeight(x + e, z) - terrainHeight(x - e, z)) / (2 * e), (terrainHeight(x, z + e) - terrainHeight(x, z - e)) / (2 * e)];
+  return [(sampleHeight(x + e, z) - sampleHeight(x - e, z)) / (2 * e), (sampleHeight(x, z + e) - sampleHeight(x, z - e)) / (2 * e)];
 }
 
 /** Advance one boat by SIM_DT. `t` = wave time at the start of the step. */
@@ -76,7 +76,7 @@ export function stepBoat(b: BoatState, t: number): void {
       f += kP * s - cP * vyp * Math.min(1, s / def.draft);
       wet++;
     }
-    const gh = terrainHeight(px, pz);
+    const gh = sampleHeight(px, pz);
     if (gh > py) {
       const pen = Math.min(gh - py, 1.5);
       f += kG * pen - cG * Math.min(vyp, 0) - cG * 0.3 * Math.max(vyp, 0);
@@ -144,7 +144,7 @@ export function stepBoat(b: BoatState, t: number): void {
   const probes: [number, number][] = [[0, hl], [hb * 0.8, hl * 0.4], [-hb * 0.8, hl * 0.4], [hb * 0.9, -hl * 0.5], [-hb * 0.9, -hl * 0.5], [0, -hl]];
   for (const [lx, lz] of probes) {
     localToWorld(b, lx, 0, lz, tmp);
-    const gh = terrainHeight(tmp[0], tmp[2]);
+    const gh = sampleHeight(tmp[0], tmp[2]);
     if (gh < b.y - def.draft * 0.5) continue;
     const [gx, gz] = terrainGrad(tmp[0], tmp[2]);
     const gl = Math.hypot(gx, gz);

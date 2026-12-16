@@ -1,5 +1,5 @@
 /** OWNER: gameplay worker. E-key interactions (board / helm / sit / leave). Used by sim AND HUD prompt. */
-import { BOATS, deckHalfLength, deckHalfWidth, onDeck } from '../boats';
+import { BOATS, deckHalfWidth, hullHalfBeam, onDeck, type BoatDef, type SeatDef } from '../boats';
 import type { BoatState, PlayerState } from './types';
 import { attachToBoat, playerWorldPos, seatPos, type PlayerWorld } from './player';
 import { clamp, worldToLocal, type Vec3 } from './math';
@@ -29,7 +29,9 @@ export function findInteraction(world: PlayerWorld, p: PlayerState): Interaction
     let best = -1, bestD = SEAT_REACH;
     def.seats.forEach((s, i) => {
       if (b.seats[i] !== 0) return;
-      const d = Math.hypot(s.x - p.x, s.z - p.z);
+      // Seats inside a cabin (helm in a wheelhouse) are reached from their exit point (the door).
+      const [ex, ez] = seatExit(def, s);
+      const d = Math.min(Math.hypot(s.x - p.x, s.z - p.z), Math.hypot(ex - p.x, ez - p.z));
       if (d < bestD) { bestD = d; best = i; }
     });
     if (best < 0) return null;
@@ -44,9 +46,9 @@ export function findInteraction(world: PlayerWorld, p: PlayerState): Interaction
     worldToLocal(b, wp[0], wp[1], wp[2], tmp);
     const ly = tmp[1];
     if (ly < -def.draft - 2.2 || ly > def.deckY + 2.2) continue;
-    const hl = deckHalfLength(def);
+    const hl = def.length / 2;
     const cz = clamp(tmp[2], -hl, hl);
-    const hw = deckHalfWidth(def, cz);
+    const hw = hullHalfBeam(def, cz);
     const dx = Math.max(0, Math.abs(tmp[0]) - hw), dz = Math.max(0, Math.abs(tmp[2]) - hl);
     const d = Math.hypot(dx, dz);
     if (d < bestD) { bestD = d; best = b; }
@@ -56,6 +58,11 @@ export function findInteraction(world: PlayerWorld, p: PlayerState): Interaction
   const seat = best.seats[0] === 0 ? 0 : freeSeat(best);
   const noun = def.name.split(' ').pop()!.toLowerCase();
   return { kind: 'board', boat: best.id, seat, label: `Board ${noun}` };
+}
+
+/** Where you stand when leaving a seat (boat-local x, z on the main deck). */
+export function seatExit(def: BoatDef, s: SeatDef): [number, number] {
+  return s.exit ? [s.exit[0], s.exit[1]] : [s.x + (s.x >= 0 ? -0.55 : 0.55), s.z];
 }
 
 export function sitInSeat(p: PlayerState, b: BoatState, seat: number): void {
@@ -72,9 +79,8 @@ export function leaveSeat(p: PlayerState, b: BoatState | undefined): void {
   }
   if (b) {
     const def = BOATS[b.type]; const s = def.seats[p.seat] ?? def.seats[0];
-    // Step out beside the seat, onto the deck.
-    let x = s.x + (s.x >= 0 ? -0.55 : 0.55), z = s.z;
-    if (!onDeck(def, x, z, -0.3)) { x = 0; z = clamp(z, -deckHalfLength(def) + 0.4, deckHalfLength(def) - 0.4); }
+    let [x, z] = seatExit(def, s);
+    if (!onDeck(def, x, z, -0.3)) { z = clamp(z, def.deckZ0 + 0.4, def.deckZ1 - 0.4); x = clamp(x, -deckHalfWidth(def, z) + 0.4, deckHalfWidth(def, z) - 0.4); }
     p.x = x; p.y = def.deckY; p.z = z;
   }
   p.seat = -1; p.mode = 'ground'; p.vx = p.vy = p.vz = 0;
@@ -97,7 +103,7 @@ export function doInteract(world: PlayerWorld, p: PlayerState): void {
     const wp = playerWorldPos(p, world.boats, [0, 0, 0]);
     worldToLocal(b, wp[0], wp[1], wp[2], tmp);
     const def = BOATS[b.type];
-    const z = clamp(tmp[2], -deckHalfLength(def) + 0.4, deckHalfLength(def) - 0.4);
+    const z = clamp(tmp[2], def.deckZ0 + 0.4, def.deckZ1 - 0.4);
     const x = clamp(tmp[0], -deckHalfWidth(def, z) + 0.4, deckHalfWidth(def, z) - 0.4);
     attachToBoat(p, b, x, def.deckY, z, 0, 0, 0);
   }

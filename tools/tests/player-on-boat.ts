@@ -3,9 +3,9 @@ import { SimWorld } from '../../shared/sim/world';
 import { createPlayer, attachToBoat, playerWorldPos } from '../../shared/sim/player';
 import { createBoat } from '../../shared/sim/boat';
 import { sitInSeat, findInteraction } from '../../shared/sim/interact';
-import { BOATS, BOAT_TYPES } from '../../shared/boats';
+import { BOATS, BOAT_TYPES, onDeck } from '../../shared/boats';
 import { BTN, type InputCmd } from '../../shared/sim/types';
-import { terrainHeight } from '../../shared/world';
+import { sampleHeight as terrainHeight } from '../../shared/world';
 import { homeSpawn } from '../../shared/sim/spawn';
 import { waveHeight } from '../../shared/waves';
 import { check, finish } from './_util';
@@ -20,7 +20,13 @@ for (const type of BOAT_TYPES) {
   const driver = createPlayer(1, 600, -600); w.players.set(1, driver);
   attachToBoat(driver, b, 0, def.deckY, 0, 0, 0, 0); sitInSeat(driver, b, 0);
   const rider = createPlayer(2, 600, -600); w.players.set(2, rider);
-  const sx = def.type === 'raft' ? 0.5 : 0, sz = def.type === 'raft' ? 0.3 : def.obstacles.length ? -def.length * 0.3 : 0;
+  // Rider stands on a free patch of deck (clear of cabins, winches, seats): scan from midships aft.
+  let sx = 0, sz = 0;
+  scan: for (let z = 0; z > def.deckZ0 + 0.6; z -= 0.1) for (const x of [0, 0.4, -0.4]) {
+    if (!onDeck(def, x, z, -0.6)) continue;
+    if (def.obstacles.some((o) => Math.abs(x - o.x) < o.hx + 0.6 && Math.abs(z - o.z) < o.hz + 0.6)) continue;
+    sx = x; sz = z; break scan;
+  }
   attachToBoat(rider, b, sx, def.deckY, sz, 0, 0, 0);
   let maxDrift = 0, detached = false, seq = 0, jumps = 0, landed = 0;
   // 60 s: driver full throttle with S-turns; rider stands still, sometimes jumps.

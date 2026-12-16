@@ -4,6 +4,7 @@
  */
 import { PROTOCOL_VERSION, type DebugJoin, type ProfileView, type RosterEntry, type ServerMsg } from '@shared/protocol';
 import { SIM_DT, type InputCmd } from '@shared/sim/types';
+import { setSeaState } from '@shared/waves';
 import { Predictor } from './prediction';
 import { SnapshotBuffer } from './interp';
 import type { Transport } from './transport';
@@ -55,6 +56,7 @@ export class NetClient {
     switch (m.t) {
       case 'welcome':
         this.myId = m.id; this.home = m.home; this.profile = m.profile;
+        if (Number.isFinite(m.seaState)) setSeaState(m.seaState); // prediction + ocean must use the server's sea
         this.status = 'connected'; this.statusText = 'Connected';
         this.predictor = new Predictor(m.id);
         this.clockOffset = m.tick * SIM_DT - this.now(); this.haveClock = true;

@@ -12,15 +12,22 @@
  *    boat wakes (foam accumulation target + analytic Kelvin arms), underside shading with Snell's window.
  */
 import * as THREE from 'three';
-import { WAVES, GRAVITY, seaState } from '@shared/waves';
+import { WAVES, GRAVITY, seaState, getShoalGrid, SHOAL_N, SHOAL_CELL, SHOAL_ORIGIN } from '@shared/waves';
 import type { AtmosphereUniforms } from './sky';
 import { SKY_GLSL } from './sky';
 import type { WaterDepthMap } from './waterDepth';
 import { MAX_WAKE_BOATS, type WakeSystem } from './waterWakes';
 
 const NW = WAVES.length;
-/** Rest water depth (m) below which the ocean visually flattens its waves (beaches only; boats float in deeper water). */
-export const SHOAL_DEPTH = 4.0;
+export { SHOAL_DEPTH } from '@shared/waves';
+
+/** The shared shoal grid (shared/waves.ts) as an exact float texture; sampled with texelFetch + manual bilinear. */
+function shoalTexture(): THREE.DataTexture {
+  const tex = new THREE.DataTexture(getShoalGrid(), SHOAL_N, SHOAL_N, THREE.RedFormat, THREE.FloatType);
+  tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping; tex.colorSpace = THREE.NoColorSpace; tex.needsUpdate = true;
+  return tex;
+}
 
 export interface OceanQuality { angular: number; rings: number }
 
@@ -102,6 +109,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
   const uniforms: Record<string, THREE.IUniform> = {
     ...(atmo as unknown as Record<string, THREE.IUniform>),
     uTime: { value: 0 }, uWaves: { value: waveVec }, uSeaState: { value: 1 },
+    uShoalTex: { value: shoalTexture() },
     uRadius: { value: 5000 }, uAngStep: { value: (Math.PI * 2) / quality.angular }, uCenter: { value: new THREE.Vector2() },
     uEnv: { value: opts.envMap },
     uRipple: { value: opts.rippleNormal }, uFoamTex: { value: opts.foam },
@@ -122,16 +130,23 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
     vertexShader: /* glsl */`
       ${GERSTNER_GLSL}
       uniform float uRadius; uniform float uAngStep; uniform vec2 uCenter;
-      uniform sampler2D uDepthTex; uniform vec2 uDepthOrigin; uniform float uDepthSize;
+      uniform sampler2D uShoalTex;
       varying vec3 vWorld; varying vec2 vBase; varying float vSpacing; varying float vShoal;
+      // Exactly shared/waves.ts shoalAt(): bilinear over the baked shoal grid, 1 outside it.
+      float shoalAt(vec2 p){
+        vec2 f = (p - vec2(${SHOAL_ORIGIN.toFixed(1)})) / ${SHOAL_CELL.toFixed(1)};
+        if(f.x < 0.0 || f.y < 0.0 || f.x >= ${(SHOAL_N - 1).toFixed(1)} || f.y >= ${(SHOAL_N - 1).toFixed(1)}) return 1.0;
+        ivec2 i = ivec2(floor(f)); vec2 t = f - vec2(i);
+        float a = texelFetch(uShoalTex, i, 0).r, b = texelFetch(uShoalTex, i + ivec2(1, 0), 0).r;
+        float c = texelFetch(uShoalTex, i + ivec2(0, 1), 0).r, d = texelFetch(uShoalTex, i + ivec2(1, 1), 0).r;
+        float ab = a + (b - a)*t.x; return ab + ((c + (d - c)*t.x) - ab)*t.y;
+      }
       void main(){
         vec2 base = uCenter + position.xz * uRadius;
         float r = length(position.xz) * uRadius;
         float spacing = max(r * uAngStep, 0.2);
-        // Visual-only shoaling: waves flatten where the rest depth is < ~4 m (beaches) so troughs don't expose
-        // the beach. Deeper than SHOAL_DEPTH the surface is exactly shared/waves.ts.
-        float restDepth = -texture2D(uDepthTex, (base - uDepthOrigin)/uDepthSize).r;
-        float shoal = mix(0.22, 1.0, smoothstep(-0.3, ${SHOAL_DEPTH.toFixed(1)}, restDepth));
+        // Shoaling (waves flatten over beaches) comes from the shared grid, so gameplay floats on this surface.
+        float shoal = shoalAt(base);
         vShoal = shoal;
         vec3 o = gerstnerDisp(base, spacing, shoal);
         vec3 p = vec3(base.x, 0.0, base.y) + o;

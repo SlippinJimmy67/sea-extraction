@@ -2,9 +2,10 @@
  * OWNER: gameplay worker. Deterministic player movement (capsule on terrainHeight, swimming, decks).
  * Same code runs on the server (authoritative) and in client prediction.
  */
-import { BOATS, deckHalfLength, deckHalfWidth, onDeck } from '../boats';
+import { BOATS, hullHalfBeam, onDeck, railHalfWidth, RAIL_BLOCK, type BoatDef } from '../boats';
 import { waveHeight } from '../waves';
-import { terrainHeight, HALF } from '../world';
+import { sampleHeight, HALF } from '../world';
+import { collidersNear, type Collider } from '../scatter';
 import { BTN, SIM_DT, type BoatState, type InputCmd, type PlayerState } from './types';
 import { approach, approachAngle, clamp, localToWorld, rotate, unrotate, worldToLocal, wrapAngle, type Vec3 } from './math';
 import { boatPointVelocity } from './boat';
@@ -17,8 +18,12 @@ export const PLAYER = {
   stepUp: 0.55, stepDown: 0.6,
   /** tan(52°): steeper ground is not walkable. */
   maxSlope: 1.28,
-  /** Water above feet at which the player starts swimming (chest), and stops (waist). */
-  swimEnter: 1.3, swimExit: 1.05, swimFloat: 1.2,
+  /**
+   * Swimming is decided by the still-water depth at the feet (sea level 0 minus ground), with hysteresis, so wading
+   * in the surf never flip-flops as waves pass: start swimming past swimEnter m, stand up again below swimExit m.
+   * Falling into deep water also needs swimEnterWet m of actual water above the feet.
+   */
+  swimEnter: 1.2, swimExit: 1.0, swimEnterWet: 1.0, swimFloat: 1.2,
   turnRate: 11,
   hp: 100,
 } as const;
@@ -30,7 +35,7 @@ export interface PlayerWorld {
 
 export function createPlayer(id: number, x: number, z: number, face = 0): PlayerState {
   return {
-    id, x, y: terrainHeight(x, z), z, vx: 0, vy: 0, vz: 0, face, yaw: face, pitch: 0,
+    id, x, y: sampleHeight(x, z), z, vx: 0, vy: 0, vz: 0, face, yaw: face, pitch: 0,
     mode: 'ground', boat: 0, seat: -1, crouch: false, sprint: false, aim: false, btn: 0, coyote: 0, hp: PLAYER.hp,
   };
 }
@@ -73,14 +78,30 @@ function updateFacing(p: PlayerState, cmd: InputCmd): void {
 
 function terrainGrad(x: number, z: number): [number, number] {
   const e = 0.3;
-  return [(terrainHeight(x + e, z) - terrainHeight(x - e, z)) / (2 * e), (terrainHeight(x, z + e) - terrainHeight(x, z - e)) / (2 * e)];
+  return [(sampleHeight(x + e, z) - sampleHeight(x - e, z)) / (2 * e), (sampleHeight(x, z + e) - sampleHeight(x, z - e)) / (2 * e)];
+}
+
+const near: Collider[] = [];
+/** Push the player's circle out of solid scatter (tree trunks, boulders) whose vertical span overlaps the body. */
+function collideScatter(p: PlayerState): void {
+  const r = PLAYER.radius * 0.75;
+  collidersNear(p.x, p.z, r + 0.1, near);
+  for (const c of near) {
+    if (p.y > c.y1 - 0.05 || p.y + PLAYER.height < c.y0) continue;
+    const dx = p.x - c.x, dz = p.z - c.z; const d = Math.hypot(dx, dz); const min = c.r + r;
+    if (d >= min) continue;
+    const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0;
+    p.x = c.x + ux * min; p.z = c.z + uz * min;
+    const vn = p.vx * ux + p.vz * uz;
+    if (vn < 0) { p.vx -= ux * vn; p.vz -= uz * vn; }
+  }
 }
 
 /** Player on foot / swimming in world space. */
 function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: number, t: number): void {
   const dt = SIM_DT;
   let water = waveHeight(p.x, p.z, t);
-  let gh = terrainHeight(p.x, p.z);
+  let gh = sampleHeight(p.x, p.z);
   const wade = clamp((water - p.y - 0.35) / 1.0, 0, 1);
   moveHorizontal(p, cmd, p.mode === 'swim' ? 1 : 1 - wade * 0.35);
 
@@ -97,7 +118,7 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
   // Horizontal move with slope limit (block walking up walls).
   let nx = p.x + p.vx * dt, nz = p.z + p.vz * dt;
   {
-    const ngh = terrainHeight(nx, nz);
+    const ngh = sampleHeight(nx, nz);
     const footY = p.mode === 'swim' ? p.y + 0.2 : p.y;
     const dist = Math.hypot(nx - p.x, nz - p.z);
     if (dist > 1e-6 && ngh > footY + PLAYER.stepUp * 0.25 && (ngh - gh) / dist > PLAYER.maxSlope) {
@@ -105,13 +126,14 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
       const ux = gx / gl, uz = gz / gl; const up = p.vx * ux + p.vz * uz;
       if (up > 0) { p.vx -= ux * up; p.vz -= uz * up; }
       nx = p.x + p.vx * dt; nz = p.z + p.vz * dt;
-      const ngh2 = terrainHeight(nx, nz);
+      const ngh2 = sampleHeight(nx, nz);
       const d2 = Math.hypot(nx - p.x, nz - p.z);
       if (d2 > 1e-6 && ngh2 > footY + PLAYER.stepUp * 0.25 && (ngh2 - gh) / d2 > PLAYER.maxSlope) { nx = p.x; nz = p.z; p.vx = 0; p.vz = 0; }
     }
   }
   p.x = clamp(nx, -HALF + 1, HALF - 1); p.z = clamp(nz, -HALF + 1, HALF - 1);
-  gh = terrainHeight(p.x, p.z);
+  collideScatter(p);
+  gh = sampleHeight(p.x, p.z);
   water = waveHeight(p.x, p.z, t);
 
   // Vertical
@@ -125,18 +147,26 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
     if (p.y <= gh) { p.y = gh; p.vy = 0; p.mode = 'ground'; }
   }
   p.coyote = p.mode === 'ground' ? 7 : Math.max(0, p.coyote - 1);
+  const restDepth = -gh;
   if (p.mode === 'swim') {
     const target = water - PLAYER.swimFloat;
     p.vy += ((target - p.y) * 9 - p.vy * 5) * dt;
     if (p.vy > 3) p.vy = 3;
     p.y += p.vy * dt;
     if (p.y < gh) { p.y = gh; if (p.vy < 0) p.vy = 0; }
-    if (gh > water - PLAYER.swimExit) { p.mode = 'ground'; p.y = gh; p.vy = 0; }
-  } else if (water - p.y > PLAYER.swimEnter && (p.mode === 'air' ? p.vy < 1 : true)) {
+    if (restDepth < PLAYER.swimExit) { p.mode = 'ground'; p.y = gh; p.vy = 0; }
+  } else if (restDepth > PLAYER.swimEnter && water - p.y > PLAYER.swimEnterWet && (p.mode === 'air' ? p.vy < 1 : true)) {
     p.mode = 'swim'; p.crouch = false; p.vy *= 0.3;
   }
 
   collideBoatsWorld(world, p);
+}
+
+/** True if boat-local (lx,lz) lies inside the hull's waterplane outline grown by `margin`. */
+function inHull(def: BoatDef, lx: number, lz: number, margin: number): boolean {
+  const hl = def.length / 2;
+  if (lz < -hl - margin || lz > hl + margin) return false;
+  return Math.abs(lx) <= hullHalfBeam(def, clamp(lz, -hl, hl)) + margin;
 }
 
 /** Push world-space players out of hulls, or land them onto decks (become platform-relative). */
@@ -148,19 +178,21 @@ function collideBoatsWorld(world: PlayerWorld, p: PlayerState): void {
     worldToLocal(b, p.x, p.y, p.z, tmp);
     const lx = tmp[0], ly = tmp[1], lz = tmp[2];
     if (ly < -def.draft - 2.2 || ly > def.deckY + 2.5) continue;
-    if (!onDeck(def, lx, lz, PLAYER.radius)) continue;
+    const R = PLAYER.radius;
+    if (!inHull(def, lx, lz, R) && !onDeck(def, lx, lz, R)) continue;
     const insideDeck = onDeck(def, lx, lz, 0.05);
     // Land on the deck from above (falling or walking up onto it).
-    if (insideDeck && ly >= def.deckY - 0.45 && (p.mode !== 'swim' || ly >= def.deckY - 0.2)) {
+    const above = ly >= def.deckY - 0.45 && (p.mode !== 'swim' || ly >= def.deckY - 0.2);
+    if (insideDeck && above && (def.rail < RAIL_BLOCK || ly >= def.deckY + def.rail - 0.3 || p.mode === 'air')) {
       const bv = boatPointVelocity(b, p.x, p.z);
       if (p.vy - bv[1] > 2) continue; // still rising
-      attachToBoat(p, b, lx, def.deckY, lz, p.vx - bv[0], 0, p.vz - bv[2]);
+      attachToBoat(p, b, clamp(lx, -railLimit(def, lz), railLimit(def, lz)), def.deckY, lz, p.vx - bv[0], 0, p.vz - bv[2]);
       return;
     }
-    if (ly >= def.deckY - 0.45) continue; // above the deck outside the footprint: nothing to hit
-    // Hull side: push out horizontally in boat-local space, to the nearest edge.
-    const hl = deckHalfLength(def) + PLAYER.radius + 0.15;
-    const hw = deckHalfWidth(def, clamp(lz, -deckHalfLength(def), deckHalfLength(def))) + PLAYER.radius + 0.15;
+    if (ly >= def.deckY + Math.max(def.rail, 0.2)) continue; // above the hull: nothing to hit
+    // Hull side: push out horizontally in boat-local space, to the nearest edge of the hull outline.
+    const hl = def.length / 2 + R + 0.1;
+    const hw = hullHalfBeam(def, clamp(lz, -def.length / 2, def.length / 2)) + R + 0.1;
     const dxSide = hw - Math.abs(lx), dzEnd = hl - Math.abs(lz);
     let ox = lx, oz = lz;
     if (dxSide < dzEnd) ox = Math.sign(lx || 1) * hw; else oz = Math.sign(lz || 1) * hl;
@@ -173,6 +205,11 @@ function collideBoatsWorld(world: PlayerWorld, p: PlayerState): void {
       if (rel < 0) { p.vx -= ux * rel; p.vz -= uz * rel; }
     }
   }
+}
+
+/** Half-width the player's centre may reach on deck at local z (inside tall bulwarks; the deck edge otherwise). */
+function railLimit(def: BoatDef, lz: number): number {
+  return def.rail >= RAIL_BLOCK ? railHalfWidth(def, lz, PLAYER.radius * 0.75) : Infinity;
 }
 
 /** Convert a world-space player to boat-local coordinates. Local velocity given in world axes (relative to the boat). */
@@ -194,7 +231,7 @@ export function detachFromBoat(p: PlayerState, b: BoatState | undefined): void {
     p.vx = tmp2[0] + bv[0]; p.vy = tmp2[1] + bv[1] * 0.5; p.vz = tmp2[2] + bv[2];
     p.face = wrapAngle(p.face + b.yaw); p.yaw = wrapAngle(p.yaw + b.yaw);
   } else {
-    p.y = Math.max(p.y, terrainHeight(p.x, p.z));
+    p.y = Math.max(p.y, sampleHeight(p.x, p.z));
   }
   p.boat = 0; p.seat = -1;
   p.mode = 'air';
@@ -215,6 +252,15 @@ function stepDeck(p: PlayerState, b: BoatState, cmd: InputCmd, edge: number): vo
       else { const sx = nx - o.x, sz = nz - o.z; if (o.hx - Math.abs(sx) < o.hz - Math.abs(sz)) nx = o.x + Math.sign(sx || 1) * (o.hx + PLAYER.radius); else nz = o.z + Math.sign(sz || 1) * (o.hz + PLAYER.radius); }
     }
   }
+  // Tall bulwarks keep you aboard unless your feet clear the rail (jumping over it).
+  if (def.rail >= RAIL_BLOCK && p.y < def.deckY + def.rail) {
+    const r = PLAYER.radius * 0.75;
+    const z0 = def.deckZ0 + r, z1 = def.deckZ1 - r;
+    if (nz < z0) { nz = z0; if (p.vz < 0) p.vz = 0; }
+    if (nz > z1) { nz = z1; if (p.vz > 0) p.vz = 0; }
+    const hw = railLimit(def, nz);
+    if (Math.abs(nx) > hw) { nx = Math.sign(nx) * hw; if (p.vx * nx > 0) p.vx = 0; }
+  }
   p.x = nx; p.z = nz;
   if (p.mode === 'ground') {
     if ((edge & BTN.JUMP) && !p.crouch) { p.vy = PLAYER.jumpVel; p.mode = 'air'; p.y += p.vy * dt; }
@@ -227,10 +273,12 @@ function stepDeck(p: PlayerState, b: BoatState, cmd: InputCmd, edge: number): vo
   if (!onDeck(def, p.x, p.z, 0.08) || p.y < def.deckY - 0.5) detachFromBoat(p, b);
 }
 
-/** Seat local position for a boat seat. Feet are placed at the seat height minus a sitting offset. */
+/** Height of the hips above the feet when sitting (the avatar's root sits this far below the seat surface). */
+export const SIT_DROP = 0.45;
+/** Player root (feet) for a boat seat: standing seats put the feet on the marker, sitting seats hang them below it. */
 export function seatPos(b: BoatState, seat: number): [number, number, number] {
   const s = BOATS[b.type].seats[seat];
-  return [s.x, s.y - 0.45, s.z];
+  return [s.x, s.pose === 'sit' ? s.y - SIT_DROP : s.y, s.z];
 }
 
 /**

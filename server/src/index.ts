@@ -7,8 +7,21 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { GameServer } from './game';
 import { FileStore } from './persist';
 import { decodeClient, encode, DEFAULT_SERVER_PORT } from '../../shared/protocol';
+import { getShoalGrid } from '../../shared/waves';
+import { warmHeightCache } from '../../shared/world';
+import { getColliders } from '../../shared/scatter';
+
+/** Bake the shared world caches up front (shoal grid, 1 m height blocks, scatter colliders) so ticks never hitch. */
+function warmWorld(): void {
+  const t0 = performance.now(); getShoalGrid();
+  const t1 = performance.now(); warmHeightCache();
+  const t2 = performance.now(); const n = getColliders().length;
+  const t3 = performance.now();
+  console.log(`[saltwake] world baked in ${((t3 - t0) / 1000).toFixed(1)} s (shoal ${(t1 - t0).toFixed(0)} ms, heights ${(t2 - t1).toFixed(0)} ms, scatter ${(t3 - t2).toFixed(0)} ms, ${n} colliders)`);
+}
 
 export function startServer(opts: { port: number; dataDir: string; debug?: boolean }) {
+  warmWorld();
   const store = new FileStore(opts.dataDir);
   const game = new GameServer({ store, allowDebug: opts.debug, log: (s) => console.log(`[game] ${s}`) });
   const wss = new WebSocketServer({ port: opts.port, maxPayload: 64 * 1024 });
