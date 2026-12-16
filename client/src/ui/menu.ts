@@ -6,7 +6,7 @@ export interface MenuActions {
   host(): void;
   join(address: string): void;
   quit(): void;
-  settingsChanged(s: CamSettings & { name: string }): void;
+  settingsChanged(s: CamSettings & { name: string; volume: number }): void;
 }
 
 /** Desktop bridge the Electron preload may expose as `window.saltwake` (lead/packaging). */
@@ -14,8 +14,8 @@ export interface DesktopBridge { hostServer?(port: number): Promise<{ port: numb
 export function desktopBridge(): DesktopBridge | undefined { return (window as unknown as { saltwake?: DesktopBridge }).saltwake; }
 
 const SETTINGS_KEY = 'saltwake.settings';
-export function loadSettings(): CamSettings & { name: string; lastServer: string } {
-  const d = { sensitivity: 1, fov: 72, invertY: false, name: `Sailor-${Math.floor(Math.random() * 900 + 100)}`, lastServer: 'localhost:7777' };
+export function loadSettings(): CamSettings & { name: string; lastServer: string; volume: number } {
+  const d = { volume: 0.8, sensitivity: 1, fov: 72, invertY: false, name: `Sailor-${Math.floor(Math.random() * 900 + 100)}`, lastServer: 'localhost:7777' };
   try { return { ...d, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as object) }; } catch { return d; }
 }
 export function saveSettings(s: Partial<ReturnType<typeof loadSettings>>): void {
@@ -57,15 +57,18 @@ export class Menu {
       <label>Name <input type="text" class="nm" maxlength="20" spellcheck="false"></label>
       <label>Mouse sensitivity <input type="range" class="sens" min="0.2" max="3" step="0.05"></label>
       <label>Field of view <input type="range" class="fov" min="60" max="95" step="1"></label>
-      <label>Invert Y <input type="checkbox" class="inv"></label>`);
+      <label>Invert Y <input type="checkbox" class="inv"></label>
+      <label>Master volume <input type="range" class="vol" min="0" max="1" step="0.05"></label>`);
     col.appendChild(sp);
     const nm = sp.querySelector('.nm') as HTMLInputElement, sens = sp.querySelector('.sens') as HTMLInputElement, fov = sp.querySelector('.fov') as HTMLInputElement, inv = sp.querySelector('.inv') as HTMLInputElement;
-    nm.value = s.name; sens.value = String(s.sensitivity); fov.value = String(s.fov); inv.checked = s.invertY;
+    const vol = sp.querySelector('.vol') as HTMLInputElement;
+    nm.value = s.name; sens.value = String(s.sensitivity); fov.value = String(s.fov); inv.checked = s.invertY; vol.value = String(s.volume);
     const changed = () => {
-      const v = { name: nm.value.trim() || s.name, sensitivity: +sens.value, fov: +fov.value, invertY: inv.checked };
+      const v = { name: nm.value.trim() || s.name, sensitivity: +sens.value, fov: +fov.value, invertY: inv.checked, volume: +vol.value };
       saveSettings(v); actions.settingsChanged(v);
     };
     for (const i of [nm, sens, fov, inv]) i.addEventListener('change', changed);
+    vol.addEventListener('input', changed);
     btn('Quit', '', () => actions.quit());
     this.err = document.createElement('div'); this.err.className = 'menu-err'; col.appendChild(this.err);
     const foot = document.createElement('div'); foot.className = 'menu-foot'; foot.textContent = 'Early build · round 1'; col.appendChild(foot);

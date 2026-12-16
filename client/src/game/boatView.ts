@@ -4,6 +4,8 @@
  * Placeholders are lofted hulls generated from the same hull profile the physics uses (shared/boats.ts).
  */
 import * as THREE from 'three';
+import { loadAsset } from '../assets/loader';
+import type { AssetKey } from '../assets/manifest';
 import { BOATS, deckHalfLength, deckHalfWidth, hullHalfBeam, type BoatDef, type BoatType } from '@shared/boats';
 
 export interface BoatViewState { throttle: number; steer: number; speed: number; }
@@ -14,9 +16,31 @@ export interface BoatView {
   dispose(): void;
 }
 
-/** The single swap point for boat models. */
+/** The single swap point for boat models: the real `boat_*` model, with the lofted placeholder until it loads. */
 export function createBoatView(type: BoatType): BoatView {
-  return new ProceduralBoat(BOATS[type]);
+  return new ModelBoat(type);
+}
+
+/**
+ * boat_* models are authored with the origin on the design waterline and +Z bow, from the same hull lines as
+ * shared/boats.ts, so they go in unscaled at the sim pose.
+ */
+class ModelBoat implements BoatView {
+  readonly object3d = new THREE.Group();
+  private placeholder: ProceduralBoat | null;
+  private disposed = false;
+  private model: THREE.Object3D | null = null;
+  constructor(readonly type: BoatType) {
+    this.placeholder = new ProceduralBoat(BOATS[type]);
+    this.object3d.add(this.placeholder.object3d);
+    loadAsset(`boat_${type}` as AssetKey).then((m) => {
+      if (this.disposed) return;
+      this.placeholder?.dispose(); this.placeholder = null;
+      this.model = m.root; this.object3d.add(m.root);
+    }, (e) => console.warn('[boat] model load failed', type, e));
+  }
+  update(dt: number, s: BoatViewState): void { this.placeholder?.update(dt, s); }
+  dispose(): void { this.disposed = true; this.placeholder?.dispose(); this.object3d.removeFromParent(); void this.model; }
 }
 
 // ---------- shared materials / textures ----------

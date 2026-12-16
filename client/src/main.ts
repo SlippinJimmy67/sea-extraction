@@ -24,6 +24,10 @@ import { LoopbackTransport, WsTransport, type Transport } from './net/transport'
 import { getOfflineServer, stopOfflineServer } from './net/offline';
 import { Hud } from './ui/hud';
 import { Menu, desktopBridge, loadSettings } from './ui/menu';
+import { LoadingScreen } from './ui/loading';
+import { preload } from './assets/loader';
+import { CRITICAL_ASSETS } from './game/assetsCritical';
+import { audio } from './audio/audio';
 import { BOAT_TYPES, type BoatType } from '@shared/boats';
 import type { DebugJoin } from '@shared/protocol';
 import { DEFAULT_SERVER_PORT } from '@shared/protocol';
@@ -44,10 +48,14 @@ const hasCamPose = ['cx', 'cy', 'cz', 'tx', 'ty', 'tz'].some((k) => params.has(k
 camera.position.set(num('cx', 260), num('cy', 70), num('cz', 260));
 
 const env = createEnvironment(renderer, scene);
-const world = createWorldVisuals(scene);
+const world = createWorldVisuals(scene, renderer);
 
 const settings = loadSettings();
 const hud = new Hud(uiRoot);
+audio.setVolume(settings.volume);
+// UI sounds for every menu / pause button.
+uiRoot.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) audio.ui('click'); });
+uiRoot.addEventListener('pointerover', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.contains(e.relatedTarget as Node)) audio.ui('hover'); });
 let game: Game | null = null;
 let input: InputSource | null = null;
 let controls: OrbitControls | null = null;
@@ -87,7 +95,7 @@ const menu = new Menu(uiRoot, {
   },
   join: (addr) => { if (!addr) return menu.setError('Enter an address, e.g. 192.168.1.20:7777'); startGame(new WsTransport(wsUrl(addr))); },
   quit: () => { const b = desktopBridge(); if (b?.quit) b.quit(); else { window.close(); menu.setError('Close this tab to quit.'); } },
-  settingsChanged: (s) => { Object.assign(settings, s); if (game) game.rig.settings = { ...s }; },
+  settingsChanged: (s) => { Object.assign(settings, s); audio.setVolume(s.volume); if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY }; },
 });
 menu.onResume = () => { menu.showPause(false); (input as KeyboardMouseInput | null)?.requestLock?.(); };
 menu.onLeave = () => leaveGame();
@@ -126,29 +134,51 @@ canvas.addEventListener('click', () => {
 
 // ---- Boot mode ----
 const gameParams = !!(autotest || offline || serverUrl || debugCam);
-if (hasCamPose && !gameParams) {
-  // Environment-only view for screenshots (other workers rely on this).
-  setupOrbit(); menuCam = false;
-} else if (autotest) {
-  const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null);
-  if (!plan) { console.error(`unknown autotest ${autotest}`); }
-  else {
-    const script = new ScriptedInput(plan.steps, () => { requestAnimationFrame(() => { window.__ready = true; }); });
-    const near = params.get('near');
-    if (near) plan.debug.near = near;
-    startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
-  }
-} else if (gameParams) {
-  const debug: DebugJoin = {
-    boat: boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : undefined,
-    start: (params.get('start') as DebugJoin['start']) ?? undefined,
-    near: params.get('near') ?? undefined,
-  };
-  startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
-  if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
-} else {
-  menu.show(true);
+const envOnly = hasCamPose && !gameParams;
+/** Loading screen until the world is built and the critical assets are in the cache (skipped for env-only views). */
+async function boot(): Promise<void> {
+  if (envOnly) return;
+  const ls = new LoadingScreen(uiRoot);
+  const ui = new URLSearchParams(location.search).get('shot') === 'loading';
+  ls.set('world', 0, 'Charting the islands'); ls.set('assets', 0);
+  let worldDone = false; let fake = 0;
+  const tick = setInterval(() => { if (!worldDone) { fake += (0.92 - fake) * 0.06; ls.set('world', fake); } }, 100);
+  const assets = preload(CRITICAL_ASSETS, (d, n) => ls.set('assets', d / n, worldDone ? 'Mustering the crew' : undefined));
+  await world.ready; worldDone = true; ls.set('world', 1, 'Mustering the crew');
+  await assets; clearInterval(tick);
+  ls.set('assets', 1, 'Casting off');
+  if (ui) return; // ?shot=loading: keep the screen up for screenshots
+  ls.hide();
 }
+
+function enterMode(): void {
+  if (envOnly) {
+    // Environment-only view for screenshots (other workers rely on this).
+    setupOrbit(); menuCam = false;
+  } else if (autotest) {
+    const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null);
+    if (!plan) { console.error(`unknown autotest ${autotest}`); }
+    else {
+      const script = new ScriptedInput(plan.steps, () => { requestAnimationFrame(() => { window.__ready = true; }); });
+      const near = params.get('near');
+      if (near) plan.debug.near = near;
+      startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
+    }
+  } else if (gameParams) {
+    const debug: DebugJoin = {
+      boat: boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : undefined,
+      start: (params.get('start') as DebugJoin['start']) ?? undefined,
+      near: params.get('near') ?? undefined,
+    };
+    startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
+    if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
+  } else {
+    menu.show(true);
+  }
+  booted = true;
+}
+let booted = false;
+boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
 
 // ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });
@@ -174,9 +204,10 @@ renderer.setAnimationLoop((now) => {
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera);
   env.render(camera);
-  if (firstFrame) {
+  audio.update(dt, camera, game);
+  if (firstFrame && booted) {
     firstFrame = false;
-    if (!game && !autotest) window.__ready = true; // menu / environment-only views
+    if (!game && !autotest) window.__ready = true; // menu / environment-only views / loading screen shot
   }
 });
 

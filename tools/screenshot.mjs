@@ -11,6 +11,7 @@ await page.setViewport({ width: +w, height: +h });
 const errs = [];
 page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) errs.push(`[${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => errs.push(`[pageerror] ${e.message}`));
+page.on('response', (r) => { if (r.status() >= 400) errs.push(`[http ${r.status()}] ${r.url()}`); });
 await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120000 });
 try { await page.waitForFunction('window.__ready === true', { timeout: 120000 }); } catch { errs.push('[shot] __ready never set'); }
 await new Promise((r) => setTimeout(r, +wait));

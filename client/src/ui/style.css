@@ -97,3 +97,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
 .pause-box { background: var(--panel-strong); padding: 22px 30px; min-width: 300px; border-top: 2px solid var(--rust); }
 .pause-box h2 { margin: 0 0 12px; font-size: 30px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 700; }
 .pause-box .menu-btn { font-size: 24px; }
+
+/* ---------- Loading ---------- */
+.loading { position: absolute; inset: 0; pointer-events: auto; background: radial-gradient(ellipse at 30% 40%, #16252d 0%, #0b1418 70%); display: flex; align-items: center; transition: opacity 0.4s; z-index: 20; }
+.loading.done { opacity: 0; pointer-events: none; }
+.loading-col { width: min(520px, 86vw); margin-left: 7vw; }
+.loading-bar { margin-top: 34px; height: 6px; background: rgba(236, 230, 214, 0.1); border: 1px solid var(--line); position: relative; overflow: hidden; }
+.loading-bar > b { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--rust); transition: width 0.25s; }
+.loading-row { display: flex; justify-content: space-between; margin-top: 10px; font-size: 15px; font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase; color: var(--ink-dim); }
+.loading-pct { font-variant-numeric: tabular-nums; color: var(--ink); }
+.loading-tip { position: absolute; left: 7vw; bottom: 6vh; font-size: 14px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; }

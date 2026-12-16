@@ -15,13 +15,14 @@ import { localToWorld, type Vec3 } from '@shared/sim/math';
 import { findInteraction } from '@shared/sim/interact';
 import { PLAYER } from '@shared/sim/player';
 import { lerpBoat, lerpPlayer } from '../net/interp';
-import { createAvatar, type Avatar, type AvatarState } from './avatar';
+import { createAvatar, type Avatar, type SeatPose } from './characterAvatar';
+import { audio, type Surface } from '../audio/audio';
+import { surfaceAt } from '@shared/world';
 import { createBoatView, type BoatView } from './boatView';
 import { CameraRig, type CamTarget } from './cameraRig';
 import type { InputSource } from './input';
 import type { Hud } from '../ui/hud';
 
-type WakeEnv = Environment & { addWake?: (pos: THREE.Vector3, dir: THREE.Vector3, speed: number) => void };
 
 export interface GameOptions {
   scene: THREE.Scene;
@@ -37,8 +38,8 @@ export interface GameOptions {
   onReady?: () => void;
 }
 
-interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; wakeT: number; }
-interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; }
+interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; }
+interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; }
 
 const tmp3: Vec3 = [0, 0, 0];
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
@@ -146,14 +147,17 @@ export class Game {
       if (!rb || rb.view.type !== s.type) {
         rb?.view.dispose();
         const view = createBoatView(s.type); this.root.add(view.object3d);
-        rb = { state: s, view, pose: s, wakeT: 0 }; this.boats.set(id, rb);
+        rb = { state: s, view, pose: s }; this.boats.set(id, rb);
       }
       rb.state = s; rb.pose = s;
       rb.view.object3d.position.set(s.x, s.y, s.z);
       rb.view.object3d.rotation.set(s.pitch, s.yaw, s.roll, 'YXZ');
       const speed = Math.hypot(s.vx, s.vz);
       rb.view.update(dt, { throttle: s.throttle, steer: s.steer, speed });
-      this.wake(rb, dt, speed);
+      this.wake(rb);
+      const def = BOATS[s.type];
+      localToWorld(s, 0, 0.3, -def.length * 0.45, tmp3);
+      audio.boat(id, s.type, { x: tmp3[0], y: tmp3[1], z: tmp3[2] }, s.throttle, speed, def.maxSpeed, id === driven || id === pred?.me?.boat, dt);
     }
     // Driven boat may be missing from the interpolation window right after boarding — still draw it.
     if (driven && !seen.has(driven) && pred) {
@@ -234,7 +238,7 @@ export class Game {
   private placePlayer(id: number, p: PlayerState, platform: Pose | null, local: boolean, dt: number): void {
     let rp = this.players.get(id);
     if (!rp) {
-      const avatar = createAvatar(id);
+      const avatar = createAvatar(id, local ? 'char_player' : undefined);
       this.root.add(avatar.object3d);
       let tag: HTMLDivElement | null = null;
       if (!local) {
@@ -242,7 +246,9 @@ export class Game {
         tag.style.cssText = "position:absolute;transform:translate(-50%,-100%);font:600 14px 'Barlow Condensed',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#ece6d6;text-shadow:0 1px 3px rgba(0,0,0,.8);white-space:nowrap;";
         this.tagLayer.appendChild(tag);
       }
-      rp = { avatar, tag }; this.players.set(id, rp);
+      const nrp: RenderPlayer = { avatar, tag, mode: p.mode, boat: p.boat, local };
+      avatar.onFootstep = () => this.footstep(nrp);
+      rp = nrp; this.players.set(id, rp);
     }
     const obj = rp.avatar.object3d;
     if (platform) {
@@ -257,14 +263,16 @@ export class Game {
       obj.quaternion.setFromAxisAngle(UP, p.face);
     }
     if (local) this.myPos.copy(obj.position);
-    const sp = Math.hypot(p.vx, p.vz);
-    let st: AvatarState;
-    if (p.mode === 'seat') st = 'drive';
-    else if (p.mode === 'swim') st = 'swim';
-    else if (p.mode === 'air') st = 'jump';
-    else if (p.aim) st = 'aim';
-    else st = sp > 5.2 ? 'run' : sp > 0.35 ? 'walk' : 'idle';
-    rp.avatar.setState(st); rp.avatar.setMoveSpeed(sp); rp.avatar.setAimPitch(p.pitch); rp.avatar.setCrouch(p.crouch);
+    // Water entry splash (falling or wading into swimming depth).
+    if (p.mode === 'swim' && rp.mode !== 'swim' && rp.mode !== 'seat') audio.splash(obj.position, rp.mode === 'air' ? 1 : 0.5);
+    rp.mode = p.mode; rp.boat = p.boat;
+    let seat: SeatPose | undefined;
+    if (p.mode === 'seat' && p.boat) {
+      const bt = this.boats.get(p.boat)?.state.type;
+      const sd = bt ? BOATS[bt].seats[p.seat] : undefined;
+      if (sd) seat = sd.pose === 'sit' ? (sd.driver ? 'drive' : 'sit') : (sd.driver ? 'helm' : 'stand');
+    }
+    rp.avatar.setPose({ mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat });
     rp.avatar.update(dt);
     if (rp.tag) {
       v1.copy(obj.position); v1.y += 2.15;
@@ -280,15 +288,28 @@ export class Game {
     }
   }
 
-  private wake(rb: RenderBoat, dt: number, speed: number): void {
-    const env = this.o.env as WakeEnv;
-    if (!('addWake' in env) || typeof env.addWake !== 'function') return;
-    rb.wakeT -= dt;
-    if (speed < 0.8 || rb.wakeT > 0) return;
-    rb.wakeT = 0.08;
+  private footstep(rp: RenderPlayer): void {
+    const pos = rp.avatar.object3d.position;
+    let surface: Surface;
+    if (rp.boat) surface = 'wood';
+    else if (waveHeight(pos.x, pos.z, this.displayT) > pos.y + 0.08) surface = 'water';
+    else { const s = surfaceAt(pos.x, pos.z); surface = s.rocky > 0.45 ? 'rock' : 'sand'; }
+    audio.footstep(pos, surface, rp.local ? 0.8 : 1);
+  }
+
+  /**
+   * Every frame per moving boat: the wake system stamps foam along the path travelled and draws the Kelvin arms from
+   * the given point, so it is fed the bow (apex of the V); the hull covers the arms' first metres and the prop wash
+   * trails out behind the engine. Width = the hull's beam.
+   */
+  private wake(rb: RenderBoat): void {
     const s = rb.state; const def = BOATS[s.type];
-    localToWorld(s, 0, 0, -def.length * 0.45, tmp3);
-    env.addWake(v1.set(tmp3[0], tmp3[1], tmp3[2]), v2.set(Math.sin(s.yaw), 0, Math.cos(s.yaw)), speed);
+    const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
+    const fwd = s.vx * fx + s.vz * fz;
+    const speed = Math.hypot(s.vx, s.vz);
+    if (speed < 0.3 || s.grounded > 0.6) return;
+    localToWorld(s, 0, 0, def.length * 0.42, tmp3);
+    const dx = fwd >= 0 ? s.vx / speed : fx, dz = fwd >= 0 ? s.vz / speed : fz;
+    this.o.env.addWake(tmp3[0], tmp3[2], dx, dz, speed, def.beam);
   }
 }
-

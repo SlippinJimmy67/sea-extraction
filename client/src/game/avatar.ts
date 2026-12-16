@@ -1,13 +1,12 @@
 /**
- * OWNER: gameplay worker. Character visuals behind the `Avatar` interface.
- * `createAvatar()` is the single swap point: when the asset worker ships `char_player` (rigged glb),
- * return an AnimationMixer-backed implementation here and nothing else changes.
+ * OWNER: gameplay worker. Procedural placeholder character (shown while the rigged model streams in).
+ * The real character (`createAvatar`) lives in characterAvatar.ts.
  */
 import * as THREE from 'three';
 
 export type AvatarState = 'idle' | 'walk' | 'run' | 'jump' | 'swim' | 'drive' | 'aim';
 
-export interface Avatar {
+export interface LegacyAvatar {
   readonly object3d: THREE.Object3D;
   setState(s: AvatarState): void;
   /** Horizontal speed (m/s), drives stride rate. */
@@ -27,15 +26,11 @@ export const AVATAR_STYLES: AvatarStyle[] = [
   { jacket: '#3f5560', trousers: '#5a5040', skin: '#8a5a40', hat: '#a5652f', scarf: '#d2c7ad', boots: '#40332a' },
 ];
 
-/** The single swap point for character models. */
-export function createAvatar(styleIndex = 0): Avatar {
-  return new PlaceholderAvatar(AVATAR_STYLES[styleIndex % AVATAR_STYLES.length]);
-}
 
 interface Joint { obj: THREE.Object3D; cur: THREE.Euler; }
 
 /** Tidy procedural sailor: proportioned capsule limbs with a simple procedural animation rig. */
-class PlaceholderAvatar implements Avatar {
+export class PlaceholderAvatar implements LegacyAvatar {
   readonly object3d = new THREE.Group();
   private hips = new THREE.Group();
   private spine = new THREE.Group();
