@@ -1,13 +1,37 @@
 /**
- * OWNER: gameplay worker. Entry point: boots renderer, environment, world visuals, then the game.
- * URL params for tooling: ?cx&cy&cz&tx&ty&tz = free camera pose (debug/screenshot mode), ?offline=1 to skip server.
+ * OWNER: gameplay worker. Entry point: boots renderer, environment, world visuals, then menu or game.
+ *
+ * URL params (tooling):
+ *   (none)                 main menu
+ *   ?offline=1             start a solo game immediately (server sim runs in-browser)
+ *   ?server=ws://host:port connect to a dedicated server immediately
+ *   ?autotest=walk|aim|boat|board|deck|swim [&boat=raft|skiff|trawler|runner|tug]
+ *                          offline game driven by a scripted input; sets window.__ready when done
+ *   ?debugcam=1            free orbit camera while the game runs (offline unless ?server)
+ *   ?cx&cy&cz&tx&ty&tz     camera pose. Alone (no game params) = environment-only view, as before.
+ *   ?lag=120               simulated round-trip latency (ms) for the offline loopback
+ *   ?token=abc12345        override the persistent player id (several local clients on one server)
+ *   ?near=home_0           (debug servers) spawn your boat near another island, e.g. to meet a tools/bot.ts boat
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createEnvironment } from './render/environment';
 import { createWorldVisuals } from './render/worldVisuals';
+import { Game } from './game/game';
+import { KeyboardMouseInput, ScriptedInput, type InputSource } from './game/input';
+import { autotestPlan } from './game/autotest';
+import { LoopbackTransport, WsTransport, type Transport } from './net/transport';
+import { getOfflineServer, stopOfflineServer } from './net/offline';
+import { Hud } from './ui/hud';
+import { Menu, desktopBridge, loadSettings } from './ui/menu';
+import { BOAT_TYPES, type BoatType } from '@shared/boats';
+import type { DebugJoin } from '@shared/protocol';
+import { DEFAULT_SERVER_PORT } from '@shared/protocol';
+
+declare global { interface Window { __ready?: boolean; __game?: Game | null; } }
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
+const uiRoot = document.getElementById('ui') as HTMLDivElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -15,18 +39,145 @@ renderer.setSize(innerWidth, innerHeight);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 6000);
 const params = new URLSearchParams(location.search);
-camera.position.set(Number(params.get('cx') ?? 260), Number(params.get('cy') ?? 70), Number(params.get('cz') ?? 260));
-const controls = new OrbitControls(camera, canvas);
-controls.target.set(Number(params.get('tx') ?? 0), Number(params.get('ty') ?? 10), Number(params.get('tz') ?? 0));
+const num = (k: string, d: number) => { const v = params.get(k); return v !== null && v !== '' && Number.isFinite(+v) ? +v : d; };
+const hasCamPose = ['cx', 'cy', 'cz', 'tx', 'ty', 'tz'].some((k) => params.has(k));
+camera.position.set(num('cx', 260), num('cy', 70), num('cz', 260));
 
 const env = createEnvironment(renderer, scene);
 const world = createWorldVisuals(scene);
 
+const settings = loadSettings();
+const hud = new Hud(uiRoot);
+let game: Game | null = null;
+let input: InputSource | null = null;
+let controls: OrbitControls | null = null;
+let menuCam = true;
+
+const autotest = params.get('autotest');
+const boatParam = params.get('boat') as BoatType | null;
+const debugCam = params.get('debugcam') === '1';
+const offline = params.get('offline') === '1';
+const serverUrl = params.get('server');
+
+function token(): string {
+  const p = params.get('token'); if (p) return p;
+  try {
+    let t = localStorage.getItem('saltwake.token');
+    if (!t) { t = (crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`).toLowerCase(); localStorage.setItem('saltwake.token', t); }
+    return t;
+  } catch { return `anon-${Math.random().toString(36).slice(2, 12)}`; }
+}
+
+function wsUrl(address: string): string {
+  const a = address.trim();
+  if (/^wss?:\/\//.test(a)) return a;
+  return `ws://${a.includes(':') ? a : `${a}:${DEFAULT_SERVER_PORT}`}`;
+}
+
+function setupOrbit(): void {
+  controls = new OrbitControls(camera, canvas);
+  controls.target.set(num('tx', 0), num('ty', 10), num('tz', 0));
+}
+
+const menu = new Menu(uiRoot, {
+  play: () => startGame(new LoopbackTransport(getOfflineServer(), num('lag', 0))),
+  host: async () => {
+    try { const r = await desktopBridge()!.hostServer!(DEFAULT_SERVER_PORT); startGame(new WsTransport(`ws://localhost:${r.port}`)); }
+    catch (e) { menu.setError(`Could not host: ${String(e)}`); }
+  },
+  join: (addr) => { if (!addr) return menu.setError('Enter an address, e.g. 192.168.1.20:7777'); startGame(new WsTransport(wsUrl(addr))); },
+  quit: () => { const b = desktopBridge(); if (b?.quit) b.quit(); else { window.close(); menu.setError('Close this tab to quit.'); } },
+  settingsChanged: (s) => { Object.assign(settings, s); if (game) game.rig.settings = { ...s }; },
+});
+menu.onResume = () => { menu.showPause(false); (input as KeyboardMouseInput | null)?.requestLock?.(); };
+menu.onLeave = () => leaveGame();
+
+function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedInput): void {
+  leaveGame(false);
+  menu.show(false); menu.setError('');
+  menuCam = false;
+  if (scripted) input = scripted;
+  else {
+    const kmi = new KeyboardMouseInput(canvas);
+    kmi.allowUnlocked = debugCam;
+    kmi.onLockChange = (locked) => { if (game && !menu.visible) menu.showPause(!locked); };
+    input = kmi;
+  }
+  game = new Game({
+    scene, camera, env, transport, name: settings.name, token: autotest ? `autotest-${Math.random().toString(36).slice(2, 10)}` : token(), debug, input, hud, debugCam,
+    onReady: () => { if (!scripted) window.__ready = true; },
+  });
+  game.rig.settings = { sensitivity: settings.sensitivity, fov: settings.fov, invertY: settings.invertY };
+  hud.show(true);
+  window.__game = game;
+  if (input instanceof KeyboardMouseInput && !debugCam) input.requestLock();
+}
+
+function leaveGame(showMenu = true): void {
+  if (game) { game.dispose(); game = null; window.__game = null; }
+  input?.dispose(); input = null;
+  hud.show(false); hud.setBanner(null);
+  if (showMenu) { menu.show(true); menuCam = true; }
+}
+
+canvas.addEventListener('click', () => {
+  if (game && input instanceof KeyboardMouseInput && !input.locked && !debugCam) { menu.showPause(false); input.requestLock(); }
+});
+
+// ---- Boot mode ----
+const gameParams = !!(autotest || offline || serverUrl || debugCam);
+if (hasCamPose && !gameParams) {
+  // Environment-only view for screenshots (other workers rely on this).
+  setupOrbit(); menuCam = false;
+} else if (autotest) {
+  const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null);
+  if (!plan) { console.error(`unknown autotest ${autotest}`); }
+  else {
+    const script = new ScriptedInput(plan.steps, () => { requestAnimationFrame(() => { window.__ready = true; }); });
+    const near = params.get('near');
+    if (near) plan.debug.near = near;
+    startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
+  }
+} else if (gameParams) {
+  const debug: DebugJoin = {
+    boat: boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : undefined,
+    start: (params.get('start') as DebugJoin['start']) ?? undefined,
+    near: params.get('near') ?? undefined,
+  };
+  startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
+  if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
+} else {
+  menu.show(true);
+}
+
+// ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });
 const timer = new THREE.Timer();
+let elapsed = 0;
+let firstFrame = true;
 renderer.setAnimationLoop((now) => {
-  timer.update(now); const dt = Math.min(timer.getDelta(), 0.1); const t = timer.getElapsed();
-  controls.update(); env.update(dt, t, camera); world.update(dt, camera);
+  timer.update(now); const dt = Math.min(timer.getDelta(), 0.1); elapsed += dt;
+  if (game) {
+    game.update(dt);
+    if (game.net.status === 'rejected' || game.net.status === 'disconnected') {
+      const why = game.net.statusText;
+      if (game.net.transport.kind === 'ws') { leaveGame(); menu.setError(why); }
+    }
+  }
+  if (menuCam && !game) {
+    // Slow scenic orbit behind the menu.
+    const a = elapsed * 0.02 + 0.6;
+    camera.position.set(Math.cos(a) * 330, 52 + Math.sin(elapsed * 0.05) * 6, Math.sin(a) * 330);
+    camera.lookAt(0, 18, 0);
+  }
+  controls?.update();
+  const t = game ? game.waveTime : elapsed;
+  env.update(dt, t, camera); world.update(dt, camera);
   env.render(camera);
+  if (firstFrame) {
+    firstFrame = false;
+    if (!game && !autotest) window.__ready = true; // menu / environment-only views
+  }
 });
-(window as any).__ready = true;
+
+addEventListener('beforeunload', () => { leaveGame(false); stopOfflineServer(); });

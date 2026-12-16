@@ -1,0 +1,294 @@
+/**
+ * OWNER: gameplay worker. A running game session: networking, prediction, entity views, camera, HUD.
+ * main.ts owns the renderer/environment and calls `update(dt)` every frame before rendering.
+ */
+import * as THREE from 'three';
+import type { Environment } from '../render/environment';
+import { NetClient, INTERP_DELAY } from '../net/netClient';
+import type { Transport } from '../net/transport';
+import type { DebugJoin } from '@shared/protocol';
+import { SIM_DT, type BoatState, type PlayerState, type Pose } from '@shared/sim/types';
+import { BOATS } from '@shared/boats';
+import { waveHeight } from '@shared/waves';
+import { islandAt } from '@shared/world';
+import { localToWorld, type Vec3 } from '@shared/sim/math';
+import { findInteraction } from '@shared/sim/interact';
+import { PLAYER } from '@shared/sim/player';
+import { lerpBoat, lerpPlayer } from '../net/interp';
+import { createAvatar, type Avatar, type AvatarState } from './avatar';
+import { createBoatView, type BoatView } from './boatView';
+import { CameraRig, type CamTarget } from './cameraRig';
+import type { InputSource } from './input';
+import type { Hud } from '../ui/hud';
+
+type WakeEnv = Environment & { addWake?: (pos: THREE.Vector3, dir: THREE.Vector3, speed: number) => void };
+
+export interface GameOptions {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  env: Environment;
+  transport: Transport;
+  name: string; token: string; debug?: DebugJoin;
+  input: InputSource;
+  hud: Hud;
+  /** Free debug camera: the game runs but doesn't drive the camera. */
+  debugCam?: boolean;
+  /** Called once the first snapshot has been applied. */
+  onReady?: () => void;
+}
+
+interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; wakeT: number; }
+interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; }
+
+const tmp3: Vec3 = [0, 0, 0];
+const v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const qBoat = new THREE.Quaternion(), qFace = new THREE.Quaternion();
+const UP = new THREE.Vector3(0, 1, 0);
+
+export class Game {
+  readonly net: NetClient;
+  readonly rig: CameraRig;
+  private boats = new Map<number, RenderBoat>();
+  private players = new Map<number, RenderPlayer>();
+  private root = new THREE.Group();
+  private acc = 0;
+  private displayT = 0;
+  private haveDisplayT = false;
+  private lastPlatform = 0;
+  private lastPlatformYaw = 0;
+  private ready = false;
+  private tagLayer: HTMLDivElement;
+  /** Most recent world-space render position of the local player. */
+  readonly myPos = new THREE.Vector3();
+  myBoatPose: Pose | null = null;
+  private fpsAcc = 0; private fpsN = 0; private fps = 0;
+
+  constructor(private o: GameOptions) {
+    this.net = new NetClient(o.transport, o.name, o.token, o.debug);
+    this.rig = new CameraRig(o.camera);
+    o.scene.add(this.root);
+    this.tagLayer = document.createElement('div');
+    this.tagLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+    o.hud.root.appendChild(this.tagLayer);
+    this.net.onFirstSnapshot = () => {
+      const me = this.net.predictor?.me;
+      if (me) this.rig.yaw = me.boat ? (this.net.snaps.latest?.boats.get(me.boat)?.yaw ?? 0) + me.face : me.face;
+    };
+  }
+
+  /** Wave clock for rendering (ocean shader + boat heights). */
+  get waveTime(): number { return this.displayT; }
+
+  dispose(): void {
+    this.net.close();
+    for (const b of this.boats.values()) b.view.dispose();
+    for (const p of this.players.values()) { p.avatar.dispose(); p.tag?.remove(); }
+    this.root.removeFromParent(); this.tagLayer.remove();
+  }
+
+  update(dt: number): void {
+    const { input, hud } = this.o;
+    const net = this.net;
+    input.tick?.(dt);
+    const [ldx, ldy] = input.takeLook();
+    if (!this.o.debugCam) this.rig.look(ldx, ldy);
+
+    const pred = net.predictor;
+    // ---- Fixed-step input → prediction ----
+    if (pred?.me) {
+      this.acc += dt;
+      let steps = 0;
+      while (this.acc >= SIM_DT && steps < 8) {
+        const me = pred.me;
+        const mv = input.active ? input.move() : { mx: 0, mz: 0 };
+        const btn = input.active ? input.buttons() : 0;
+        const platYaw = me.boat && this.myBoatPose ? this.myBoatPose.yaw : 0;
+        net.pushCmd({ mx: mv.mx, mz: mv.mz, yaw: this.rig.yaw - platYaw, pitch: this.rig.pitch, btn });
+        input.consumePulses();
+        this.acc -= SIM_DT; steps++;
+      }
+      if (this.acc > SIM_DT * 4) this.acc = SIM_DT * 4;
+      net.flush();
+      pred.decay(dt);
+    }
+    const alpha = pred?.me ? this.acc / SIM_DT : 1;
+
+    // ---- Clocks ----
+    const serverT = net.serverTime();
+    const renderT = serverT - INTERP_DELAY;
+    const predT = pred?.me ? (pred.world.tick - 1 + alpha) * SIM_DT : serverT;
+    if (!this.haveDisplayT && net.connected) { this.displayT = predT; this.haveDisplayT = true; }
+    this.displayT += dt;
+    const drift = predT - this.displayT;
+    if (Math.abs(drift) > 0.5) this.displayT = predT; else this.displayT += drift * Math.min(1, dt * 3);
+    const T = this.displayT;
+
+    // ---- Boats ----
+    const sample = net.snaps.sample(renderT);
+    const driven = pred?.drivenBoat ?? 0;
+    const seen = new Set<number>();
+    for (const [id, s0] of sample.boats) {
+      let s = s0;
+      if (id === driven && pred) {
+        const cur = pred.world.boats.get(id);
+        if (cur) {
+          s = pred.prevBoat && pred.prevBoat.id === id ? lerpBoat(pred.prevBoat, cur, alpha) : cur;
+          const o = pred.boatOffset;
+          s = { ...s, x: s.x + o.x, y: s.y + o.y, z: s.z + o.z, yaw: s.yaw + o.yaw };
+        }
+      } else {
+        // Interpolated boats are 100 ms+ in the past; re-float them on the water we're drawing now.
+        s = { ...s, y: s.y + waveHeight(s.x, s.z, T) - waveHeight(s.x, s.z, renderT) };
+      }
+      seen.add(id);
+      let rb = this.boats.get(id);
+      if (!rb || rb.view.type !== s.type) {
+        rb?.view.dispose();
+        const view = createBoatView(s.type); this.root.add(view.object3d);
+        rb = { state: s, view, pose: s, wakeT: 0 }; this.boats.set(id, rb);
+      }
+      rb.state = s; rb.pose = s;
+      rb.view.object3d.position.set(s.x, s.y, s.z);
+      rb.view.object3d.rotation.set(s.pitch, s.yaw, s.roll, 'YXZ');
+      const speed = Math.hypot(s.vx, s.vz);
+      rb.view.update(dt, { throttle: s.throttle, steer: s.steer, speed });
+      this.wake(rb, dt, speed);
+    }
+    // Driven boat may be missing from the interpolation window right after boarding — still draw it.
+    if (driven && !seen.has(driven) && pred) {
+      const cur = pred.world.boats.get(driven);
+      const rb = this.boats.get(driven);
+      if (cur && rb) { seen.add(driven); rb.state = cur; rb.pose = cur; rb.view.object3d.position.set(cur.x, cur.y, cur.z); rb.view.object3d.rotation.set(cur.pitch, cur.yaw, cur.roll, 'YXZ'); }
+    }
+    for (const [id, rb] of this.boats) if (!seen.has(id)) { rb.view.dispose(); this.boats.delete(id); }
+
+    // ---- Players ----
+    const seenP = new Set<number>();
+    const me = pred?.me ?? null;
+    if (me && pred) {
+      let ls: PlayerState = pred.prevMe && pred.prevMe.boat === me.boat ? lerpPlayer(pred.prevMe, me, alpha) : me;
+      const o = pred.meOffset;
+      ls = { ...ls, x: ls.x + o.x, y: ls.y + o.y, z: ls.z + o.z };
+      const platform = me.boat ? this.boats.get(me.boat)?.pose ?? pred.world.boats.get(me.boat) ?? null : null;
+      this.myBoatPose = platform;
+      this.placePlayer(me.id, ls, platform, true, dt);
+      seenP.add(me.id);
+      // Camera carry: rotate the view with the deck we stand on.
+      if (platform && this.lastPlatform === me.boat) { let d = platform.yaw - this.lastPlatformYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rig.carry(d); }
+      this.lastPlatform = platform ? me.boat : 0; this.lastPlatformYaw = platform?.yaw ?? 0;
+    }
+    for (const [id, p] of sample.players) {
+      if (id === net.myId) continue;
+      const platform = p.boat ? this.boats.get(p.boat)?.pose ?? null : null;
+      if (p.boat && !platform) continue;
+      this.placePlayer(id, p, platform, false, dt);
+      seenP.add(id);
+    }
+    for (const [id, rp] of this.players) if (!seenP.has(id)) { rp.avatar.dispose(); rp.tag?.remove(); this.players.delete(id); }
+
+    // ---- Camera ----
+    if (me && !this.o.debugCam) {
+      let target: CamTarget;
+      if (me.mode === 'seat' && this.myBoatPose) {
+        const bp = this.myBoatPose; const def = BOATS[this.boats.get(me.boat)?.state.type ?? 'raft'];
+        const st = this.boats.get(me.boat)?.state;
+        target = { kind: 'boat', pos: v2.set(bp.x, bp.y, bp.z), length: def.length, deckY: def.deckY, speed: st ? Math.hypot(st.vx, st.vz) : 0, boatYaw: bp.yaw, driving: me.seat === 0 };
+      } else {
+        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch, swim: me.mode === 'swim', aim: me.aim };
+      }
+      this.rig.update(dt, target, T);
+    }
+
+    // ---- HUD ----
+    this.fpsAcc += dt; this.fpsN++;
+    if (this.fpsAcc > 0.5) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
+    if (me && pred) {
+      const it = findInteraction(pred.world, me);
+      const rb = me.boat ? this.boats.get(me.boat) : undefined;
+      const isl = islandAt(this.myPos.x, this.myPos.z, 1.6);
+      hud.update(dt, {
+        yaw: this.rig.yaw, px: this.myPos.x, pz: this.myPos.z,
+        hp: me.hp, hpMax: PLAYER.hp,
+        prompt: it ? it.label : null,
+        crosshair: me.mode === 'seat' ? 'hidden' : me.aim ? 'aim' : 'normal',
+        boat: me.mode === 'seat' && rb ? { name: BOATS[rb.state.type].name, speed: Math.hypot(rb.state.vx, rb.state.vz), throttle: rb.state.throttle, hull: rb.state.hull, hullMax: BOATS[rb.state.type].hull } : null,
+        status: this.statusInfo(),
+        net: `${Math.round(this.fps)} FPS${net.transport.kind === 'ws' ? ` · ${Math.round(net.rtt * 1000)} MS` : ''} · ${net.roster.size}P`,
+        home: net.home,
+        zone: isl ? (isl.id === net.home ? 'Your homestead' : isl.name) : null,
+      });
+    } else {
+      hud.update(dt, { yaw: this.rig.yaw, px: 0, pz: 0, hp: PLAYER.hp, hpMax: PLAYER.hp, prompt: null, crosshair: 'hidden', boat: null, status: this.statusInfo(), net: '', home: '', zone: null });
+    }
+    if (!this.ready && me) { this.ready = true; this.o.onReady?.(); }
+  }
+
+  private statusInfo(): { text: string; level: 'ok' | 'warn' | 'bad' } {
+    const n = this.net;
+    if (n.status === 'connected') return { text: n.transport.kind === 'local' ? 'Offline · solo' : `Online · ${n.transport.label.replace(/^wss?:\/\//, '')}`, level: 'ok' };
+    if (n.status === 'connecting') return { text: 'Connecting…', level: 'warn' };
+    return { text: n.statusText || 'Disconnected', level: 'bad' };
+  }
+
+  private placePlayer(id: number, p: PlayerState, platform: Pose | null, local: boolean, dt: number): void {
+    let rp = this.players.get(id);
+    if (!rp) {
+      const avatar = createAvatar(id);
+      this.root.add(avatar.object3d);
+      let tag: HTMLDivElement | null = null;
+      if (!local) {
+        tag = document.createElement('div');
+        tag.style.cssText = "position:absolute;transform:translate(-50%,-100%);font:600 14px 'Barlow Condensed',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#ece6d6;text-shadow:0 1px 3px rgba(0,0,0,.8);white-space:nowrap;";
+        this.tagLayer.appendChild(tag);
+      }
+      rp = { avatar, tag }; this.players.set(id, rp);
+    }
+    const obj = rp.avatar.object3d;
+    if (platform) {
+      localToWorld(platform, p.x, p.y, p.z, tmp3);
+      obj.position.set(tmp3[0], tmp3[1], tmp3[2]);
+      if (p.mode === 'seat') {
+        euler.set(platform.pitch, platform.yaw, platform.roll, 'YXZ'); qBoat.setFromEuler(euler);
+        qFace.setFromAxisAngle(UP, p.face); obj.quaternion.copy(qBoat).multiply(qFace);
+      } else obj.quaternion.setFromAxisAngle(UP, platform.yaw + p.face);
+    } else {
+      obj.position.set(p.x, p.y, p.z);
+      obj.quaternion.setFromAxisAngle(UP, p.face);
+    }
+    if (local) this.myPos.copy(obj.position);
+    const sp = Math.hypot(p.vx, p.vz);
+    let st: AvatarState;
+    if (p.mode === 'seat') st = 'drive';
+    else if (p.mode === 'swim') st = 'swim';
+    else if (p.mode === 'air') st = 'jump';
+    else if (p.aim) st = 'aim';
+    else st = sp > 5.2 ? 'run' : sp > 0.35 ? 'walk' : 'idle';
+    rp.avatar.setState(st); rp.avatar.setMoveSpeed(sp); rp.avatar.setAimPitch(p.pitch); rp.avatar.setCrouch(p.crouch);
+    rp.avatar.update(dt);
+    if (rp.tag) {
+      v1.copy(obj.position); v1.y += 2.15;
+      const d = v1.distanceTo(this.o.camera.position);
+      v1.project(this.o.camera);
+      const vis = v1.z < 1 && d < 80 && Math.abs(v1.x) < 1.1 && Math.abs(v1.y) < 1.1;
+      rp.tag.style.display = vis ? 'block' : 'none';
+      if (vis) {
+        rp.tag.style.left = `${(v1.x * 0.5 + 0.5) * 100}%`; rp.tag.style.top = `${(-v1.y * 0.5 + 0.5) * 100}%`;
+        rp.tag.style.opacity = String(Math.max(0.25, 1 - d / 80));
+        rp.tag.textContent = this.net.roster.get(id) ?? `#${id}`;
+      }
+    }
+  }
+
+  private wake(rb: RenderBoat, dt: number, speed: number): void {
+    const env = this.o.env as WakeEnv;
+    if (!('addWake' in env) || typeof env.addWake !== 'function') return;
+    rb.wakeT -= dt;
+    if (speed < 0.8 || rb.wakeT > 0) return;
+    rb.wakeT = 0.08;
+    const s = rb.state; const def = BOATS[s.type];
+    localToWorld(s, 0, 0, -def.length * 0.45, tmp3);
+    env.addWake(v1.set(tmp3[0], tmp3[1], tmp3[2]), v2.set(Math.sin(s.yaw), 0, Math.cos(s.yaw)), speed);
+  }
+}
+
