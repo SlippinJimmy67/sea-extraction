@@ -1,26 +1,263 @@
+/**
+ * OWNER: terrain worker.
+ * Island terrain: tiled heightfield meshes (128 m tiles, 4 index LODs + skirts) built from the cached
+ * height blocks in shared/world.ts, shaded by a splat material (wet sand, dry sand, grass, jungle floor,
+ * dirt paths, triplanar rock) with macro variation and anti-tiling.
+ */
 import * as THREE from 'three';
-import { ISLANDS, terrainHeight } from '@shared/world';
+import { terrainHeight, WORLD_SIZE } from '@shared/world';
+import { TILE, type TileData } from './terrainData';
 
-/** Baseline: one heightfield mesh per island with vertex colors. */
-export function createTerrain() {
-  const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  for (const isl of ISLANDS) {
-    if (isl.radius <= 0) continue;
-    const size = isl.radius * isl.stretch * 3.2; const seg = Math.min(256, Math.ceil(size / 1.5));
-    const geo = new THREE.PlaneGeometry(size, size, seg, seg); geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position as THREE.BufferAttribute; const col = new Float32Array(pos.count * 3);
-    const sand = new THREE.Color('#d8c59a'), grass = new THREE.Color('#5d7a3a'), rock = new THREE.Color('#7b7368'), wet = new THREE.Color('#8f7f5e');
-    const c = new THREE.Color();
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i) + isl.x, z = pos.getZ(i) + isl.z; const h = terrainHeight(x, z);
-      pos.setY(i, h);
-      if (h < 0.3) c.copy(wet); else if (h < 2.2) c.copy(sand); else if (h < isl.peak * 0.65) c.copy(grass); else c.copy(rock);
-      col.set([c.r, c.g, c.b], i * 3);
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.computeVertexNormals();
-    const m = new THREE.Mesh(geo, mat); m.position.set(isl.x, 0, isl.z); m.receiveShadow = true; m.castShadow = true;
-    group.add(m);
+/** Seabed sheet heights: exact function (cheap far from islands; only 33k samples). */
+const seabedApprox = (x: number, z: number) => terrainHeight(x, z);
+import { Noise2D } from '@shared/noise';
+
+const TEX = './assets/textures/terrain/';
+
+export interface TerrainSystem {
+  group: THREE.Group;
+  material: THREE.MeshStandardMaterial;
+  update(camera: THREE.Camera): void;
+}
+
+// ───────────────────────── textures ─────────────────────────
+const loader = new THREE.TextureLoader();
+function tex(name: string, srgb: boolean, aniso: number): THREE.Texture {
+  const t = loader.load(TEX + name);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.anisotropy = aniso;
+  return t;
+}
+
+/** Tileable macro-noise texture: R large blotches, G medium, B fine, A ridged. */
+function macroTexture(): THREE.DataTexture {
+  const N = 256; const n = new Noise2D(9001); const data = new Uint8Array(N * N * 4);
+  // tileable by sampling noise on a torus-like blend of 4 shifted copies
+  const tileable = (f: (x: number, y: number) => number, x: number, y: number) => {
+    const u = x / N, v = y / N;
+    return f(x, y) * (1 - u) * (1 - v) + f(x - N, y) * u * (1 - v) + f(x, y - N) * (1 - u) * v + f(x - N, y - N) * u * v;
+  };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const r = tileable((a, b) => n.fbm(a / 64, b / 64, 4), x, y);
+    const g = tileable((a, b) => n.fbm(a / 22 + 40, b / 22, 3), x, y);
+    const b2 = tileable((a, b) => n.fbm(a / 7 - 20, b / 7, 2), x, y);
+    const a2 = tileable((a, b) => n.ridged(a / 40 + 7, b / 40, 3), x, y);
+    const k = (y * N + x) * 4;
+    data[k] = Math.max(0, Math.min(255, (r * 0.5 + 0.5) * 255));
+    data[k + 1] = Math.max(0, Math.min(255, (g * 0.5 + 0.5) * 255));
+    data[k + 2] = Math.max(0, Math.min(255, (b2 * 0.5 + 0.5) * 255));
+    data[k + 3] = Math.max(0, Math.min(255, a2 * 255));
   }
-  return group;
+  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.needsUpdate = true;
+  return t;
+}
+
+// ───────────────────────── shader ─────────────────────────
+const SPLAT_PARS = /* glsl */`
+uniform sampler2D tSandD, tSandN, tWetD, tGrassD, tGrassN, tJungD, tJungN, tRockD, tRockN, tDirtD, tMacro; uniform float uDebug;
+varying vec3 vWPos; varying vec3 vWNrm; varying vec4 vSplat;
+const mat2 ROT = mat2(0.8, -0.6, 0.6, 0.8);
+vec3 nrm(vec4 t) { return t.xyz * 2.0 - 1.0; }
+// anti-tiling: blend a second, rotated & rescaled lookup by a macro mask
+vec4 atD(sampler2D t, vec2 uv, float m) { return mix(texture2D(t, uv), texture2D(t, ROT * uv * 0.41 + 0.37), m); }
+vec2 atN(sampler2D t, vec2 uv, float m) {
+  vec3 a = nrm(texture2D(t, uv)); vec3 b = nrm(texture2D(t, ROT * uv * 0.41 + 0.37));
+  vec2 bxy = b.xy * ROT; // rotate back into world frame
+  return mix(a.xy, bxy, m);
+}
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+`;
+
+const SPLAT_FRAG = /* glsl */`
+  vec3 N = normalize(vWNrm);
+  vec3 P = vWPos;
+  float h = P.y;
+  float slope = 1.0 - N.y;
+  vec4 mac = texture2D(tMacro, P.xz / 420.0);
+  vec4 mac2 = texture2D(tMacro, P.xz / 61.0 + 0.5);
+  float atm = smoothstep(0.35, 0.65, mac2.g);
+
+  // ---- layer samples (top projection)
+  vec2 uvS = P.xz / 5.5, uvG = P.xz / 4.0, uvJ = P.xz / 3.2, uvD = P.xz / 3.0;
+  vec3 cSand = atD(tSandD, uvS, atm).rgb * vec3(1.5, 1.2, 0.68);
+  vec3 cWet = atD(tWetD, uvS * 0.9, atm).rgb * vec3(1.15, 1.0, 0.78);
+  vec3 cGrass = atD(tGrassD, uvG, atm).rgb;
+  vec3 cJung = atD(tJungD, uvJ, atm).rgb * vec3(0.8, 0.72, 0.58);
+  vec3 cDirt = mix(atD(tDirtD, uvD, atm).rgb * vec3(1.05, 0.95, 0.85), cJung, 0.25 * vSplat.x);
+  vec2 nSand = atN(tSandN, uvS, atm), nGrass = atN(tGrassN, uvG, atm), nJung = atN(tJungN, uvJ, atm);
+
+  // ---- triplanar rock (two scales)
+  vec3 tw = pow(abs(N), vec3(6.0)); tw /= (tw.x + tw.y + tw.z);
+  float rs = 1.0 / 7.0;
+  vec2 uvX = P.zy * rs, uvY = P.xz * rs, uvZ = P.xy * rs;
+  vec3 cRock = texture2D(tRockD, uvX).rgb * tw.x + texture2D(tRockD, uvY).rgb * tw.y + texture2D(tRockD, uvZ).rgb * tw.z;
+  vec3 cRock2 = texture2D(tRockD, uvX * 0.31).rgb * tw.x + texture2D(tRockD, uvY * 0.31).rgb * tw.y + texture2D(tRockD, uvZ * 0.31).rgb * tw.z;
+  cRock = mix(cRock, cRock2, 0.45);
+  vec3 tnX = nrm(texture2D(tRockN, uvX)), tnY = nrm(texture2D(tRockN, uvY)), tnZ = nrm(texture2D(tRockN, uvZ));
+  tnX = vec3(tnX.xy + N.zy, abs(tnX.z) * N.x);
+  tnY = vec3(tnY.xy + N.xz, abs(tnY.z) * N.y);
+  tnZ = vec3(tnZ.xy + N.xy, abs(tnZ.z) * N.z);
+  vec3 nRock = normalize(tnX.zyx * tw.x + tnY.xzy * tw.y + tnZ.xyz * tw.z);
+  // weathered warm-grey rock (desaturate the sandstone a bit, darker low down)
+  cRock = mix(vec3(lum(cRock)), cRock, 0.62) * vec3(0.92, 0.86, 0.78) * mix(0.75, 1.05, mac2.r);
+
+  // ---- weights
+  float sandLine = 1.55 + (mac.g - 0.5) * 1.6 + (mac2.b - 0.5) * 0.5 + vSplat.y * 0.3;
+  float wSand = 1.0 - smoothstep(sandLine - 0.35, sandLine + 0.35, h);
+  float wetLine = 0.45 + (mac2.r - 0.5) * 0.35;
+  float wWet = (1.0 - smoothstep(wetLine - 0.3, wetLine + 0.15, h)) * wSand;
+  wSand -= wWet;
+  float veg = 1.0 - wSand - wWet;
+  float jung = smoothstep(0.3, 0.7, vSplat.x + (mac.r - 0.5) * 0.4 + (mac2.g - 0.5) * 0.2);
+  float wJung = veg * jung;
+  float wGrass = veg * (1.0 - jung);
+  float wDirt = veg * vSplat.y;
+  wJung *= (1.0 - vSplat.y); wGrass *= (1.0 - vSplat.y);
+  float rockSlope = 0.30 + vSplat.x * 0.14 - vSplat.z * 0.16 + (mac2.g - 0.5) * 0.12 - smoothstep(-1.0, -6.0, h) * 0.1;
+  float wRock = smoothstep(rockSlope, rockSlope + 0.12, slope) + vSplat.z * smoothstep(0.05, 0.15, slope) * 0.5 * veg;
+  wRock = clamp(wRock, 0.0, 1.0);
+  // sharpen using texture "height" (luminance)
+  float hS = lum(cSand), hW = lum(cWet), hG = lum(cGrass) + 0.1, hJ = lum(cJung), hD = lum(cDirt), hR = lum(cRock) + 0.15;
+  vec4 w1 = vec4(wSand, wWet, wGrass, wJung) * (vec4(hS, hW, hG, hJ) + 0.5);
+  float wD = wDirt * (hD + 0.5);
+  float mx = max(max(max(w1.x, w1.y), max(w1.z, w1.w)), wD);
+  w1 = max(w1 - mx + 0.22, 0.0); wD = max(wD - mx + 0.22, 0.0);
+  float tot = w1.x + w1.y + w1.z + w1.w + wD + 1e-4;
+  w1 /= tot; wD /= tot;
+  vec3 base = cSand * w1.x + cWet * w1.y + cGrass * w1.z + cJung * w1.w + cDirt * wD;
+  vec2 nb = nSand * (w1.x + w1.y) * 0.22 + nGrass * w1.z + nJung * (w1.w + wD);
+  float rbase = 0.92 * w1.x + 0.42 * w1.y + 0.95 * w1.z + 0.9 * w1.w + 0.96 * wD;
+  // rock over everything with a height-aware edge
+  float rEdge = smoothstep(0.0, 0.35, wRock + (hR - 0.45) * 0.6 * wRock - 0.25);
+  vec3 col = mix(base, cRock, rEdge);
+  vec3 nW = normalize(vec3(nb.x, 0.0, nb.y) * 0.9 + N);
+  nW = normalize(mix(nW, nRock, rEdge));
+  float rough = mix(rbase, 0.82, rEdge);
+
+  // marsh mud: dark, wet, glossy
+  float marsh = vSplat.w * veg * (1.0 - rEdge);
+  col = mix(col, cJung * vec3(0.55, 0.52, 0.42), marsh * 0.75);
+  rough = mix(rough, 0.5, marsh);
+
+  // canopy shade on the jungle floor (ambient occlusion from trees we can't see here)
+  col *= mix(1.0, 0.72, clamp(vSplat.x, 0.0, 1.0) * veg * (1.0 - rEdge));
+  // macro colour variation (sun-bleached vs. lush patches)
+  col *= mix(0.86, 1.1, mac.r) * mix(0.94, 1.05, mac2.b);
+  col = mix(col, col * vec3(1.08, 1.02, 0.86), (1.0 - mac.b) * 0.35 * (w1.z + w1.w));
+
+  // wetness band just above the waterline + everything underwater
+  float wet = 1.0 - smoothstep(0.05, 0.7 + mac2.r * 0.4, h);
+  col *= mix(1.0, 0.62, wet);
+  rough = mix(rough, 0.32, wet * (1.0 - smoothstep(-0.1, -0.5, h)));
+  // underwater: sand ripples + darker rock + slight green algae tint deeper
+  float under = smoothstep(0.0, -1.0, h);
+  if (under > 0.0) {
+    vec2 rd = normalize(vec2(0.8, 0.6) + (mac.rg - 0.5) * 1.2);
+    float ph = dot(P.xz, rd) * 1.6 + mac2.g * 9.0;
+    float rip = cos(ph) * 0.22 * (1.0 - rEdge) * under * smoothstep(-25.0, -2.0, h);
+    rip *= 1.0 - smoothstep(0.4, 1.2, fwidth(ph)); // fade before it aliases
+    nW = normalize(nW + vec3(rd.x, 0.0, rd.y) * rip);
+    col = mix(col, col * vec3(0.72, 0.82, 0.74), smoothstep(-2.0, -14.0, h) * 0.6);
+    col *= mix(1.0, 0.78, rEdge * under);
+  }
+  diffuseColor.rgb = col;
+  if (uDebug > 0.5) diffuseColor.rgb = uDebug > 1.5 ? vec3(w1.z, w1.w, wD) : vSplat.rgb;
+`;
+
+export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
+  const aniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
+  const uniforms = {
+    tSandD: { value: tex('sand_dry_diff.jpg', true, aniso) }, tSandN: { value: tex('sand_dry_nor.jpg', false, aniso) },
+    tWetD: { value: tex('sand_wet_diff.jpg', true, aniso) },
+    tGrassD: { value: tex('grass_diff.jpg', true, aniso) }, tGrassN: { value: tex('grass_nor.jpg', false, aniso) },
+    tJungD: { value: tex('jungle_diff.jpg', true, aniso) }, tJungN: { value: tex('jungle_nor.jpg', false, aniso) },
+    tRockD: { value: tex('rock_diff.jpg', true, aniso) }, tRockN: { value: tex('rock_nor.jpg', false, aniso) },
+    tDirtD: { value: tex('dirt_diff.jpg', true, aniso) },
+    tMacro: { value: macroTexture() },
+    uDebug: { value: Number(new URLSearchParams(location.search).get('terrainDebug') ?? 0) },
+  };
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0 });
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aSplat;\nvarying vec3 vWPos; varying vec3 vWNrm; varying vec4 vSplat;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSplat = aSplat;\nvWPos = (modelMatrix * vec4(position, 1.0)).xyz;\nvWNrm = normalize(mat3(modelMatrix) * normal);');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + SPLAT_PARS + '\nvec3 gSplatN; float gSplatRough;')
+      .replace('#include <map_fragment>', SPLAT_FRAG + '\n gSplatN = nW; gSplatRough = rough;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gSplatRough;')
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gSplatN, 0.0)).xyz);')
+      // dry ground is matte: damp sky/sun-disc reflections except on wet sand and underwater
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= mix(0.3, 0.6, wet);');
+  };
+  mat.customProgramCacheKey = () => 'saltwake-terrain-v1';
+  return mat;
+}
+
+// ───────────────────────── geometry ─────────────────────────
+interface Tile { meshes: THREE.Mesh[]; cx: number; cz: number; maxH: number; }
+
+/** Meshes for one tile: shared vertex buffers, 4 index LODs (step 1,2,4,8) each with its own skirt ring. */
+function tileMeshes(d: TileData, mat: THREE.Material): Tile {
+  const { n, edge } = d;
+  const pos = new THREE.BufferAttribute(d.pos, 3), nor = new THREE.BufferAttribute(d.nor, 4, true), spl = new THREE.BufferAttribute(d.spl, 4, true);
+  const meshes: THREE.Mesh[] = [];
+  for (const step of [1, 2, 4, 8]) {
+    if ((n - 1) % step !== 0) continue;
+    const idx: number[] = [];
+    for (let j = 0; j < n - 1; j += step) for (let i = 0; i < n - 1; i += step) {
+      const a = j * n + i, b = a + step, c = a + step * n, e = c + step;
+      if (((i / step) + (j / step)) % 2 === 0) idx.push(a, c, b, b, c, e); else idx.push(a, c, e, a, e, b);
+    }
+    for (let k = 0; k < edge.length; k += step) {
+      const k2 = (k + step) % edge.length;
+      const a = edge[k], b = edge[k2], sa = n * n + k, sb = n * n + k2;
+      idx.push(a, sa, b, b, sa, sb);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', pos); g.setAttribute('normal', nor); g.setAttribute('aSplat', spl);
+    g.setIndex(idx); g.computeBoundingSphere(); g.computeBoundingBox();
+    const m = new THREE.Mesh(g, mat);
+    m.position.set(d.x0, 0, d.z0); m.receiveShadow = true; m.castShadow = d.maxH > 2;
+    m.matrixAutoUpdate = false; m.updateMatrix(); m.visible = false; m.name = 'terrainTile';
+    meshes.push(m);
+  }
+  return { meshes, cx: d.x0 + TILE / 2, cz: d.z0 + TILE / 2, maxH: d.maxH };
+}
+
+/**
+ * Terrain system. Tiles are added via `addTiles` (from the world worker, or synchronously via buildAllTiles()).
+ * The seabed sheet is built immediately from the (possibly still cold) height cache at 15 m spacing.
+ */
+export function createTerrain(renderer?: THREE.WebGLRenderer, tileData?: TileData[]): TerrainSystem & { addTiles(t: TileData[]): void } {
+  const group = new THREE.Group(); group.name = 'terrain';
+  const mat = createTerrainMaterial(renderer);
+  const tiles: Tile[] = [];
+  const addTiles = (list: TileData[]) => { for (const d of list) { const t = tileMeshes(d, mat); tiles.push(t); for (const m of t.meshes) group.add(m); } };
+  if (tileData) addTiles(tileData);
+  {
+    const size = WORLD_SIZE + 600, seg = 180; const g = new THREE.PlaneGeometry(size, size, seg, seg); g.rotateX(-Math.PI / 2);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, Math.min(seabedApprox(x, z) - 1.5, -7)); }
+    g.computeVertexNormals();
+    g.setAttribute('aSplat', new THREE.BufferAttribute(new Uint8Array(p.count * 4), 4, true));
+    const m = new THREE.Mesh(g, mat); m.receiveShadow = false; m.name = 'seabed'; group.add(m);
+  }
+  const tmp = new THREE.Vector3();
+  return {
+    group, material: mat, addTiles,
+    update(camera) {
+      camera.getWorldPosition(tmp);
+      for (const t of tiles) {
+        const dx = Math.max(0, Math.abs(tmp.x - t.cx) - TILE / 2), dz = Math.max(0, Math.abs(tmp.z - t.cz) - TILE / 2);
+        const d = Math.hypot(dx, dz, Math.max(0, tmp.y - t.maxH) * 0.5);
+        const lod = d < 90 ? 0 : d < 260 ? 1 : d < 600 ? 2 : 3;
+        const sel = Math.min(lod, t.meshes.length - 1);
+        for (let i = 0; i < t.meshes.length; i++) t.meshes[i].visible = i === sel;
+      }
+    },
+  };
 }

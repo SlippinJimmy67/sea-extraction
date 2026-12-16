@@ -1,13 +1,88 @@
 /**
  * OWNER: terrain/vegetation worker.
- * Builds island terrain meshes, materials, vegetation, rocks, POI set dressing.
+ * Builds island terrain meshes, materials, vegetation, rocks. Heavy generation (height cache, scatter,
+ * terrain tile data) runs in a Web Worker; `ready` resolves when everything is in the scene.
  */
 import * as THREE from 'three';
 import { createTerrain } from './terrain';
+import { createVegetation, type VegetationSystem } from './vegetation';
+import { buildAllTiles } from './terrainData';
+import { getColliders, setScatter, type Collider, type ScatterItem } from '@shared/scatter';
+import { importHeightCache, warmHeightCache, ISLANDS } from '@shared/world';
+import type { WorldJob, HeightsResult, BuildResult } from './worldWorker';
 
-export interface WorldVisuals { update(dt: number, camera: THREE.Camera): void; }
+export interface WorldVisuals {
+  update(dt: number, camera: THREE.Camera): void;
+  /** Solid collider cylinders (tree trunks, boulders) — same list the server uses. Filled once `ready` resolves. */
+  colliders: Collider[];
+  /** Resolves when terrain + vegetation are built (worker finished). */
+  ready: Promise<void>;
+}
 
-export function createWorldVisuals(scene: THREE.Scene): WorldVisuals {
-  scene.add(createTerrain());
-  return { update() {} };
+const STATS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('worldStats');
+let statT = 0;
+/** Draw calls / triangles submitted by terrain + vegetation (approximate, ignores frustum culling). */
+export function worldStats(scene: THREE.Scene): { draws: number; tris: number; instances: number } {
+  let draws = 0, tris = 0, instances = 0;
+  scene.traverseVisible((o) => {
+    const m = o as THREE.Mesh; if (!m.isMesh) return;
+    if (!(m.name === 'terrainTile' || (o.parent && o.parent.name === 'vegetation'))) return;
+    const g = m.geometry; const t = (g.index ? g.index.count : g.attributes.position.count) / 3;
+    const im = o as THREE.InstancedMesh; const n = im.isInstancedMesh ? im.count : 1;
+    draws++; tris += t * n; instances += im.isInstancedMesh ? n : 0;
+  });
+  return { draws, tris: Math.round(tris), instances };
+}
+
+export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRenderer): WorldVisuals {
+  const t0 = performance.now();
+  const terrain = createTerrain(renderer);
+  scene.add(terrain.group);
+  let veg: VegetationSystem | null = null;
+  const out: WorldVisuals = {
+    colliders: [],
+    ready: Promise.resolve(),
+    update(dt, camera) {
+      terrain.update(camera); veg?.update(dt, camera);
+      if (STATS && veg && performance.now() - statT > 1500) { statT = performance.now(); console.info('[world stats]', JSON.stringify(worldStats(scene))); }
+    },
+  };
+  const finish = (tiles: Parameters<typeof terrain.addTiles>[0]) => {
+    const f0 = performance.now();
+    terrain.addTiles(tiles);
+    const f1 = performance.now();
+    veg = createVegetation(); scene.add(veg.group);
+    console.info(`[world] main thread: terrain meshes ${(f1 - f0).toFixed(0)} ms, vegetation ${(performance.now() - f1).toFixed(0)} ms`);
+    out.colliders = getColliders();
+    (window as unknown as { __worldReady?: boolean }).__worldReady = true;
+    console.info(`[world] ready in ${(performance.now() - t0).toFixed(0)} ms`);
+  };
+  out.ready = (async () => {
+    const parts = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+    let workers: Worker[] = [];
+    try {
+      for (let i = 0; i < parts; i++) workers.push(new Worker(new URL('./worldWorker.ts', import.meta.url), { type: 'module' }));
+    } catch { workers.forEach((w) => w.terminate()); workers = []; }
+    const run = <T>(w: Worker, job: WorldJob) => new Promise<T>((res, rej) => {
+      w.onmessage = (ev: MessageEvent<T>) => res(ev.data);
+      w.onerror = (e) => rej(new Error(e.message));
+      w.postMessage(job);
+    });
+    try {
+      if (!workers.length) throw new Error('no workers');
+      const hs = await Promise.all(workers.map((w, part) => run<HeightsResult>(w, { phase: 'heights', part, parts })));
+      const snaps = hs.map((h) => h.heights);
+      for (const s of snaps) importHeightCache(s);
+      const bs = await Promise.all(workers.map((w, part) => run<BuildResult>(w, { phase: 'build', part, parts, heights: snaps })));
+      const scatter: ScatterItem[] = [];
+      for (const isl of ISLANDS) for (const b of bs) if (b.scatter[isl.id]) scatter.push(...b.scatter[isl.id]);
+      setScatter(scatter);
+      finish(bs.flatMap((b) => b.tiles));
+      console.info(`[world] workers x${parts}: heights ${Math.max(...hs.map((h) => h.ms)).toFixed(0)} ms, build ${Math.max(...bs.map((b) => b.ms)).toFixed(0)} ms`);
+    } catch (e) {
+      console.warn('[world] worker build failed, building on main thread:', (e as Error).message);
+      warmHeightCache(); finish(buildAllTiles());
+    } finally { workers.forEach((w) => w.terminate()); }
+  })();
+  return out;
 }
