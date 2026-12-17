@@ -13,6 +13,7 @@ import type { GameEvent } from '@shared/protocol';
 import { weaponOf } from '@shared/items';
 import type { AssetKey } from '../assets/manifest';
 import { audio } from '../audio/audio';
+import type { BarkKind } from '../audio/sfxSynth';
 
 export type PirateRole = 'deckhand' | 'gunner' | 'marksman' | 'captain';
 const ROLE_LABEL: Record<string, string> = { deckhand: 'Pirate Deckhand', gunner: 'Pirate Gunner', marksman: 'Pirate Marksman', captain: 'Pirate Captain' };
@@ -113,7 +114,7 @@ export class PirateFx {
     const far = e.k === 'hail' ? 220 : 70;
     if (pos && d > far) return;
     this.line(role ? SHORT[role] ?? 'Pirate' : 'Pirate', e.t, false);
-    if (pos) cue(e.k, pos);
+    if (pos) cue(e.k, pos, e.id);
   }
 
   private line(who: string, text: string, info: boolean): void {
@@ -167,26 +168,11 @@ export class PirateFx {
   }
 }
 
-/** Voice-less positional cue: two-tone whistle (calls), low horn (boat hail), short low whistle otherwise. */
-function cue(kind: string, pos: THREE.Vector3): void {
-  const out = audio.synthOut; if (!out) return;
-  const { ctx, master } = out; const t0 = ctx.currentTime + 0.02;
-  const pan = ctx.createPanner(); pan.panningModel = 'equalpower'; pan.distanceModel = 'inverse'; pan.refDistance = 6; pan.maxDistance = 300; pan.rolloffFactor = 1;
-  pan.positionX.value = pos.x; pan.positionY.value = pos.y + 1.6; pan.positionZ.value = pos.z;
-  const g = ctx.createGain(); g.gain.value = 0; g.connect(pan); pan.connect(master);
-  const tone = (type: OscillatorType, f0: number, f1: number, at: number, len: number, vol: number) => {
-    const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, at); o.frequency.exponentialRampToValueAtTime(f1, at + len * 0.8);
-    const e = ctx.createGain(); e.gain.setValueAtTime(0, at); e.gain.linearRampToValueAtTime(vol, at + 0.03); e.gain.setValueAtTime(vol, at + len - 0.06); e.gain.linearRampToValueAtTime(0, at + len);
-    o.connect(e); e.connect(g); o.start(at); o.stop(at + len + 0.05);
-  };
-  g.gain.setValueAtTime(1, t0);
-  if (kind === 'hail' || kind === 'boatGiveup') {
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; g.disconnect(); g.connect(lp); lp.connect(pan);
-    tone('sawtooth', 150, 146, t0, 0.55, 0.5); tone('sawtooth', 189, 184, t0, 0.55, 0.35);
-    if (kind === 'hail') { tone('sawtooth', 150, 146, t0 + 0.7, 0.9, 0.5); tone('sawtooth', 189, 184, t0 + 0.7, 0.9, 0.35); }
-  } else if (kind === 'spot' || kind === 'flank' || kind === 'charge') {
-    tone('sine', 1500, 2500, t0, 0.18, 0.28); tone('sine', 2500, 1700, t0 + 0.22, 0.3, 0.3);
-  } else {
-    tone('sine', 1300, 1100, t0, 0.22, 0.16);
-  }
+/** polish5: voice-less positional cue per bark type (procedural grunts / whistles, 4 variants each, a steady voice
+ *  per pirate) on the voice bus; the patrol hail is a real two-blast air horn audible across the water. */
+const BARK_OF: Record<string, BarkKind> = { spot: 'alert', hear: 'alert', charge: 'alert', flank: 'flank', cover: 'flank', reload: 'reload', hurt: 'hit', lost: 'mutter', giveup: 'mutter', boatGiveup: 'mutter' };
+function cue(kind: string, pos: THREE.Vector3, id: number): void {
+  const at = { x: pos.x, y: pos.y + 1.6, z: pos.z };
+  if (kind === 'hail') { audio.patrolHorn(at); return; }
+  audio.bark(BARK_OF[kind] ?? 'alert', at, id);
 }

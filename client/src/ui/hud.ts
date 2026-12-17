@@ -5,6 +5,8 @@
 import { ISLANDS } from '@shared/world';
 import { ITEMS, RARITY_COLOR, type ItemStack } from '@shared/items';
 import type { TripSummary } from '@shared/protocol';
+import { actionLabel, moveLabel, onBindsChanged } from './keybinds'; // polish5
+import { loadSettings, persistQuiet } from './settings'; // polish5
 
 export interface HudBoatInfo { name: string; speed: number; throttle: number; hull: number; hullMax: number; }
 export interface HudHotbarSlot { key: string; label: string; count: string; empty: boolean; }
@@ -37,6 +39,8 @@ export interface HudState {
   /** Seconds to respawn while dead. */
   dead?: number | null;
   carried?: number;
+  /** polish5: aiming / firing right now (interact prompts and the key bar step back). */
+  combat?: boolean;
   /** feel3: scoped rifle view: breath left 0..1, holding. */
   scope?: { breath: number; holding: boolean } | null;
 }
@@ -48,7 +52,6 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HT
 /** Compass bearing in degrees (0 = north = -Z, 90 = east = +X) for a direction (dx, dz). */
 export function bearing(dx: number, dz: number): number { const b = (Math.atan2(dx, -dz) * 180) / Math.PI; return (b + 360) % 360; }
 
-const showFps = typeof location !== 'undefined' && new URLSearchParams(location.search).get('fps') === '1';
 
 export class Hud {
   readonly root: HTMLDivElement;
@@ -107,14 +110,13 @@ export class Hud {
     const r2 = el('div', 'row', this.boat); const hl = el('div', 'hud-label', r2, '<span>Hull</span>'); this.hullVal = el('span', '', hl);
     this.hullWrap = el('div', 'hud-bar hull segs', r2); this.hullBar = el('b', '', this.hullWrap);
     this.status = el('div', 'hud-status', this.root, '<span class="dot"></span>'); this.statusText = el('span', '', this.status);
-    this.net = el('div', 'hud-net', this.root); this.net.style.display = showFps ? '' : 'none';
+    this.net = el('div', 'hud-net', this.root); this.net.style.display = 'none'; // polish5: setShowFps (settings / ?fps=1)
     this.zone = el('div', 'hud-zone', this.root);
     this.hotbar = el('div', 'hud-hotbar', this.root);
     for (let i = 0; i < 4; i++) this.hotSlots.push(el('div', 'slot', this.hotbar));
     this.ammo = el('div', 'hud-ammo', this.root);
     this.act = el('div', 'hud-act', this.root); this.actLabel = el('div', 'lbl', this.act); const ab = el('div', 'bar', this.act); this.actBar = el('b', '', ab);
-    this.hint = el('div', 'hud-hint', this.root,
-      '<span><span class="key">WASD</span>Move</span><span><span class="key">Shift</span>Sprint</span><span><span class="key">C</span>Crouch</span><span><span class="key">RMB</span>Aim</span><span><span class="key">LMB</span>Fire</span><span><span class="key">R</span>Reload</span><span><span class="key">1-4</span>Hotbar</span><span><span class="key">E</span>Use</span><span><span class="key">Tab</span>Inventory</span><span><span class="key">F1</span>Help</span>');
+    this.hint = el('div', 'hud-hint', this.root); this.renderHints(); onBindsChanged(() => this.renderHints());
     this.death = el('div', 'hud-death', this.root, '<h1>You were killed</h1><p>Everything you carried is in a sack where you fell.</p>');
     this.deathT = el('div', 't', this.death);
     this.tripCard = el('div', 'hud-trip', this.root);
@@ -127,6 +129,16 @@ export class Hud {
     if (text) this.banner.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
   }
   toggleHints(): void { this.hintForced = !this.hintForced; if (this.hintForced) this.hintT = 0; }
+
+  // ── polish5: key bar from the current bindings; it retires after 10 minutes of total play (F1 brings it back) ──
+  private playSave = 0; private combatT = 0;
+  private renderHints(): void {
+    const k = (key: string, label: string) => `<span><span class="key">${key}</span>${label}</span>`;
+    const slots = ['slot1', 'slot2', 'slot3', 'slot4'].map((a) => actionLabel(a as 'slot1')).join('');
+    this.hint.innerHTML = k(moveLabel(), 'Move') + k(actionLabel('sprint'), 'Sprint') + k(actionLabel('crouch'), 'Crouch') + k(actionLabel('aim'), 'Aim') + k(actionLabel('fire'), 'Fire')
+      + k(actionLabel('reload'), 'Reload') + k(slots === '1234' ? '1-4' : slots, 'Hotbar') + k(actionLabel('interact'), 'Use') + k(actionLabel('inventory'), 'Inventory') + k(actionLabel('help'), 'Help');
+  }
+  setShowFps(on: boolean): void { this.net.style.display = on ? '' : 'none'; }
 
   /** Hit confirmation: body, head (distinct) or kill. */
   hitMarker(head: boolean, kill: boolean): void {
@@ -158,8 +170,13 @@ export class Hud {
 
   update(dt: number, s: HudState): void {
     this.hintT += dt; this.t += dt;
+    // polish5: total playtime (persisted every 15 s); combat hides prompts and the key bar for a moment.
+    const st = loadSettings(); st.playtime += dt; this.playSave += dt;
+    if (this.playSave > 15) { this.playSave = 0; persistQuiet({ playtime: st.playtime }); }
+    this.combatT = s.combat ? 0.9 : Math.max(0, this.combatT - dt);
+    const fresh = st.playtime < 600;
     // On-foot control hints: hidden while driving / dead / in a panel (the boat panel has its own controls).
-    this.hint.style.opacity = !s.uiOpen && !s.boat && !s.dead && !s.scope && (this.hintT < 60 || this.hintForced) ? '1' : '0';
+    this.hint.style.opacity = !s.uiOpen && !s.boat && !s.dead && !s.scope && (this.hintForced || (fresh && this.combatT <= 0)) ? '1' : '0';
     // Low-health vignette (pulses under 25 HP).
     const hpK = Math.max(0, Math.min(1, (45 - s.hp) / 35));
     this.lowHp.style.opacity = s.dead ? '0' : (hpK * (0.75 + (s.hp < 25 ? 0.25 * Math.sin(this.t * 5.5) : 0))).toFixed(3);
@@ -172,7 +189,7 @@ export class Hud {
     this.cross.style.setProperty('--gap', `${gap}px`);
     this.hitT -= dt; if (this.hitT <= 0 && this.hit.classList.contains('show')) this.hit.classList.remove('show');
     // Prompt (right of / below the crosshair, never over the boat)
-    const p = s.dead || s.scope ? '' : s.prompt ?? ''; // feel3: no prompt chip over the scope
+    const p = s.dead || s.scope || this.combatT > 0 ? '' : s.prompt ?? ''; // feel3: no prompt chip over the scope; polish5: nor while aiming / firing
     if (p !== this.lastPrompt) { this.lastPrompt = p; if (p) this.promptText.textContent = p; this.prompt.classList.toggle('show', !!p); }
     this.promptKey.textContent = s.promptKey ?? 'E';
     this.prompt.classList.toggle('low', s.crosshair === 'hidden');
@@ -228,7 +245,7 @@ export class Hud {
 
     this.status.className = `hud-status ${s.status.level === 'ok' ? '' : s.status.level}`;
     this.statusText.textContent = s.status.text;
-    if (showFps) this.net.textContent = s.net;
+    if (this.net.style.display !== 'none') this.net.textContent = s.net;
     this.zone.innerHTML = s.zone ? `Near<b>${s.zone}</b>` : '';
     this.drawCompass(s);
   }

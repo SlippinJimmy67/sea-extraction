@@ -3,6 +3,7 @@
  * (raft → skiff → reinforced skiff → runner / trawler → tug) with what each costs or needs, the selected boat's stats
  * with upgrades applied, its four upgrade slots (3 levels each), launch / buy / free daily skiff.
  */
+import { audio } from '../audio/audio'; // polish5: panel sounds
 import { ITEMS } from '@shared/items';
 import { BOATS, type BoatType } from '@shared/boats';
 import {
@@ -42,8 +43,8 @@ export class DockyardUI {
     el('div', 'pg-help', box, '<span><b>Click</b> select</span><span><b>Esc</b> close</span><span>Paid from your stash · sunk boats are lost · the raft is always free</span>');
   }
 
-  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); if (this.view) this.sel = this.view.active === 'raft' && !this.view.boats.skiff ? 'skiff' : this.view.active; this.render(); }
-  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.onClose(); }
+  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); if (this.view) this.sel = this.view.active === 'raft' && !this.view.boats.skiff ? 'skiff' : this.view.active; this.render(); audio.uiSfx('open'); }
+  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); audio.uiSfx('close'); this.onClose(); }
   set(v: ProgView | null): void { this.view = v; if (this.isOpen) this.render(); }
 
   private owned(t: BoatType): boolean { return t === 'raft' || !!this.view?.boats[t]; }
@@ -105,7 +106,7 @@ export class DockyardUI {
         if (lvl < UPGRADE_MAX) {
           const cost = upgradeCost(t, s, lvl + 1); const ok = cost.every((c) => (v?.have[c.id] ?? 0) >= c.n);
           el('div', 'c', box, cost.map((c) => `<span class="${(v?.have[c.id] ?? 0) >= c.n ? '' : 'short'}">${c.n} ${ITEMS[c.id].name}</span>`).join(''));
-          const b = el('button', 'pg-btn', box, `Fit level ${lvl + 1}`); b.disabled = !ok; b.onclick = () => this.onUpgrade(t, s);
+          const b = el('button', 'pg-btn', box, `Fit level ${lvl + 1}`); b.disabled = !ok; b.onclick = () => { audio.uiSfx('buy'); this.onUpgrade(t, s); };
         } else el('div', 'eff', box, 'Maxed');
       }
       if (!base.motor) el('div', 'pg-note', d, 'No engine or fuel tank: the raft rows and sails forever.');
@@ -132,7 +133,7 @@ export class DockyardUI {
     else if (t !== 'raft') {
       const cost = BOAT_OFFERS[t as Exclude<BoatType, 'raft'>].cost;
       const b = el('button', 'pg-btn', act, `Buy ${base.name}`); b.disabled = !!this.lockedWhy(t) || !cost.every((c) => (v?.have[c.id] ?? 0) >= c.n);
-      b.onclick = () => this.onBuy(t);
+      b.onclick = () => { audio.uiSfx('buy'); this.onBuy(t); };
     }
   }
 }

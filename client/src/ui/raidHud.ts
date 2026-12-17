@@ -4,14 +4,13 @@
  *  - RAID ALARM banner for the owner (grace countdown → vault under attack %), vault-crack bar for the raider
  *  - full-screen blueprint card for the finder (others get a toast: server-wide announcement)
  *  - fuel gauge while driving a metered boat, craft progress at the bench, the "next unlock" line on the trip card
- *  - the alarm horn (synthesised: two-tone diesel horn, spatialised, audible ~300 m)
+ *  - (the alarm horn moved to audio.raidHorn: polish5)
  */
 import { ITEMS, RARITY_COLOR, type ItemStack } from '@shared/items';
 import { modDef } from '@shared/progressionItems';
 import { RECIPES } from '@shared/crafting';
 import { BOATS } from '@shared/boats';
 import type { BaseView, ProgEvent, ProgView } from '@shared/progression';
-import { getAudioContext } from '../assets/loader';
 import { itemIcon } from './icons';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
@@ -186,26 +185,5 @@ export class RaidHud {
     card.querySelector('.pg-next')?.remove();
     const n = v?.next; if (!n) return;
     el('div', 'pg-next', card as HTMLElement, `Next unlock: <b>${n.label}</b> · ${n.have}/${n.need} ${n.item}<div class="bar"><b style="width:${Math.round((n.have / n.need) * 100)}%"></b></div>`);
-  }
-
-  /** Two-tone foghorn from (x,y,z), relative to the listener position. */
-  horn(rel: { x: number; z: number; d: number }): void {
-    let ctx: AudioContext;
-    try { ctx = getAudioContext(); } catch { return; }
-    if (ctx.state !== 'running') return;
-    const t = ctx.currentTime; const vol = Math.max(0.05, Math.min(0.6, 40 / Math.max(20, rel.d)));
-    const out = ctx.createGain(); out.gain.value = 0;
-    const pan = ctx.createStereoPanner(); pan.pan.value = Math.max(-0.9, Math.min(0.9, rel.x));
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(400, 2400 - rel.d * 5);
-    out.connect(lp); lp.connect(pan); pan.connect(ctx.destination);
-    for (const [k, start] of [[0, 0], [1, 1.5], [2, 3.0]] as const) {
-      for (const f of [146.8, 185, 220]) {
-        const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f * (k === 1 ? 0.89 : 1);
-        const g = ctx.createGain(); g.gain.value = 0;
-        g.gain.setValueAtTime(0, t + start); g.gain.linearRampToValueAtTime(vol * 0.22, t + start + 0.08); g.gain.setValueAtTime(vol * 0.22, t + start + 1.1); g.gain.linearRampToValueAtTime(0, t + start + 1.35);
-        o.connect(g); g.connect(out); o.start(t + start); o.stop(t + start + 1.4);
-      }
-    }
-    out.gain.setValueAtTime(1, t);
   }
 }

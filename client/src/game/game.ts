@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import type { Environment } from '../render/environment';
 import { NetClient, INTERP_DELAY } from '../net/netClient';
 import type { Transport } from '../net/transport';
+import { BTN } from '@shared/sim/types'; // polish5
+import { Tutorial } from '../ui/tutorial'; // polish5
 import type { DebugJoin } from '@shared/protocol';
 import { SIM_DT, SIM_HZ, type BoatState, type PlayerState, type Pose } from '@shared/sim/types';
 import { BOATS } from '@shared/boats';
@@ -20,7 +22,7 @@ import { audio, type Surface } from '../audio/audio';
 import { surfaceAt } from '@shared/world';
 import { createBoatView, type BoatView } from './boatView';
 import { CameraRig, type CamTarget } from './cameraRig';
-import type { InputSource } from './input';
+import { ScriptedInput, type InputSource } from './input'; // polish5: value import (tutorial off in autotests)
 import type { Hud } from '../ui/hud';
 import { Gameplay } from './gameplay';
 import { canUseHands } from '@shared/sim/weapons';
@@ -80,6 +82,8 @@ export class Game {
   /** [bots] Pirate looks, callouts, scope glints. */
   readonly pirates: PirateFx;
   private clock = 0;
+  /** polish5: first-run hint cards. */
+  readonly tutorial: Tutorial;
 
   constructor(private o: GameOptions) {
     this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug, reconnect: o.reconnect, onToken: o.onToken, timeout: o.transport.kind === 'ws' });
@@ -98,6 +102,8 @@ export class Game {
       waveT: () => this.displayT,
       shout: (e) => this.pirates.shout(e, this.net.botRoles.get(e.id), this.players.get(e.id)?.avatar.object3d.position ?? null, this.myPos, this.net.myId), // [bots]
     });
+    const scripted = o.input instanceof ScriptedInput && new URLSearchParams(location.search).get('tutorial') !== '1';
+    this.tutorial = new Tutorial(o.hud.root.parentElement ?? o.hud.root, !scripted); // polish5
     this.net.onFirstSnapshot = () => {
       const me = this.net.predictor?.me;
       if (me) this.rig.yaw = me.boat ? (this.net.snaps.latest?.boats.get(me.boat)?.yaw ?? 0) + me.face : me.face;
@@ -112,6 +118,7 @@ export class Game {
 
   dispose(): void {
     this.gameplay.dispose();
+    this.tutorial.dispose(); // polish5
     this.pirates.dispose(); // [bots]
     this.net.close();
     for (const b of this.boats.values()) b.view.dispose();
@@ -267,7 +274,12 @@ export class Game {
         zone: isl ? (isl.id === net.home ? 'Your homestead' : isl.name) : null,
         hotbar: gp.hotbar, slot: gp.slot, weapon: me.mode === 'seat' ? null : gp.weapon, action: gp.action, dead: gp.dead, carried: gp.carried,
         scope: this.rig.scoped && this.rig.aimAmount > 0.85 ? { breath: this.rig.breath, holding: this.rig.holding } : null,
+        combat: me.hp > 0 && me.mode !== 'seat' && (me.aim || (this.o.input.buttons() & (BTN.AIM | BTN.FIRE)) !== 0), // polish5
       });
+      // polish5: first-run tutorial probes.
+      this.tutorial.update(dt, { mode: me.mode, seat: me.seat, x: this.myPos.x, z: this.myPos.z, dead: me.hp <= 0,
+        sprint: (input.buttons() & BTN.SPRINT) !== 0 && Math.hypot(me.vx, me.vz) > 4, boatSpeed: me.mode === 'seat' && rb ? Math.hypot(rb.state.vx, rb.state.vz) : 0,
+        carried: net.inv?.carriedValue ?? 0, contracts: net.prog?.contracts ?? null });
       // ADS / tight boom: fade our own character so it never blocks the shot.
       const mine = this.players.get(me.id)?.avatar;
       mine?.setOpacity(this.rig.scoped && this.rig.aimAmount > 0.6 ? 0 : this.rig.boom < 1.0 ? 0.25 : me.aim && this.rig.boom < 1.6 ? 0.55 : 1);

@@ -7,6 +7,7 @@
  *  - "use" targets (search / stash / unload) → E mapping + prompt; inventory screen; trip summary
  *  - HUD gameplay state (hotbar, ammo, bloom, actions, death)
  */
+import { tutorialEvent } from '../ui/tutorial'; // polish5
 import * as THREE from 'three';
 import { ITEMS, RARITIES, weaponOf, itemDef, type Rarity } from '@shared/items';
 import { BTN, type BoatState, type InputCmd, type PlayerState } from '@shared/sim/types';
@@ -80,6 +81,7 @@ export class Gameplay {
   private predicted: { x: number; y: number; z: number; t: number }[] = [];
   /** Delayed effects (bolt cycling: case + clack). */
   private timers: { t: number; f: () => void }[] = [];
+  private gruntAt = new Map<number, number>(); // polish5
 
   constructor(private net: NetClient, private rig: CameraRig, private camera: THREE.PerspectiveCamera, scene: THREE.Object3D, uiRoot: HTMLElement,
     private hud: Hud, private input: InputSource, private hooks: GameplayHooks) {
@@ -173,7 +175,7 @@ export class Gameplay {
     this.prog.update(dt, me, !!me?.boat); // prog3
     this.hud.setModal(this.uiOpen);
     for (const e of net.takeEvents()) this.onEvent(e);
-    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); this.prog.onTrip(); }
+    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.sting('extract'); tutorialEvent('extract'); this.prog.onTrip(); } // polish5: extraction sting + tutorial
     // Respawn: snap the camera behind the new body.
     const dead = net.deadFor > 0 || (!!me && me.hp <= 0);
     if (this.wasDead && !dead && me) { this.rig.snap(); this.rig.yaw = me.face; this.rig.pitch = -0.1; (this.input as { setSlot?: (s: number) => void }).setSlot?.(me.slot); }
@@ -183,14 +185,15 @@ export class Gameplay {
     // Remote reload sounds (state edge).
     for (const p of this.hooks.remotePlayers()) {
       const prev = this.lastRel.get(p.id) ?? 0;
-      if (p.rel > 0 && prev === 0) { const w = activeWeapon(p); if (w) audio.play(w.sfxReload as AssetKey, { pos: this.posOf(p.id), vol: 0.8, ref: 3 }); }
+      if (p.rel > 0 && prev === 0) { const w = activeWeapon(p); if (w) audio.reload(w.cls, w.sfxReload as AssetKey, this.posOf(p.id)); } // polish5: SMG / AR mag foley
       this.lastRel.set(p.id, p.rel);
     }
     // Remote reloads dump spent cases too (revolver / pipe pistol / coachgun).
     for (const p of this.hooks.remotePlayers()) if (p.rel > 0 && (this.lastRelDump.get(p.id) ?? 0) === 0) this.dumpCases(p);
     for (const p of this.hooks.remotePlayers()) this.lastRelDump.set(p.id, p.rel);
     if (me) {
-      if (me.rel > 0 && !this.reloadPlayed) { const w = activeWeapon(me); if (w) audio.play(w.sfxReload as AssetKey, { vol: 0.75 }); this.reloadPlayed = true; this.dumpCases(me); }
+      if (me.rel > 0 && !this.reloadPlayed) { const w = activeWeapon(me); if (w) audio.reload(w.cls, w.sfxReload as AssetKey); // polish5
+        this.reloadPlayed = true; this.dumpCases(me); }
       if (me.rel === 0) this.reloadPlayed = false;
       // Per-weapon ADS zoom; the rifle's bottle-glass scope (sway, hold breath on Shift).
       const w = activeWeapon(me);
@@ -356,10 +359,13 @@ export class Gameplay {
           audio.play('sfx_impact_flesh', { vol: 0.8 });
           if (!e.kill) this.hooks.avatar(myId)?.flinch(v1.set(e.from[0], e.from[1], e.from[2]), e.head, e.dmg / 60);
         }
+        // polish5: pirates grunt when hit (rate-limited per pirate).
+        if (!e.kill && !e.boat && this.net.botRoles.has(e.tgt) && this.now > (this.gruntAt.get(e.tgt) ?? 0)) { this.gruntAt.set(e.tgt, this.now + 1.4); audio.bark('hit', this.posOf(e.tgt), e.tgt); }
         return;
       }
       case 'death': {
         this.hooks.avatar(e.id)?.killedFrom(e.by && e.by !== e.id ? this.posOf(e.by) as THREE.Vector3 : v1.set(e.x, e.y, e.z - 1));
+        if (this.net.botRoles.has(e.id)) audio.bark('dying', { x: e.x, y: e.y + 1.4, z: e.z }, e.id); // polish5
         this.timers.push({ t: this.now + 0.55, f: () => audio.play('sfx_body_fall', { pos: { x: e.x, y: e.y, z: e.z }, vol: 0.9, ref: 3 }) });
         return;
       }

@@ -3,6 +3,7 @@
  * stash. Click to quick-move, drag between slots, right-click to drop. Unsearched slots show as unknown until the
  * server reveals them one by one (rarity colour flash). All changes are requests; the server's `inv` push redraws.
  */
+import { audio } from '../audio/audio'; // polish5: panel sounds
 import { ITEMS, RARITY_COLOR, weaponOf, rangeNote, type ItemStack } from '@shared/items';
 import type { InvLoc, InvOp, InvView } from '@shared/protocol';
 // prog3: item icons, crafted-mod labels and "Used in: …" in tooltips
@@ -65,8 +66,8 @@ export class InventoryUI {
     this.root.addEventListener('pointerup', (e) => this.onUp(e));
   }
 
-  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); }
-  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.tip.style.display = 'none'; this.drag = null; this.ghost.style.display = 'none'; this.onClose(); }
+  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); audio.uiSfx('open'); }
+  close(): void { if (!this.isOpen) return; this.isOpen = false; audio.uiSfx('close'); this.root.classList.add('hidden'); this.tip.style.display = 'none'; this.drag = null; this.ghost.style.display = 'none'; this.onClose(); }
 
   set(inv: InvView | null): void { this.inv = inv; if (this.isOpen) this.render(); }
 

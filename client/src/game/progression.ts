@@ -4,6 +4,7 @@
  * the progression HUD layer (toasts, raid alarm, vault bar, blueprint card, fuel, craft bar, next unlock), base
  * visuals in the world, the alarm horn, and the local "fixing at the bench" pose.
  */
+import { tutorialEvent } from '../ui/tutorial'; // polish5
 import * as THREE from 'three';
 import type { PlayerState, BoatState } from '@shared/sim/types';
 import { baseLayout, nearStation } from '@shared/baseLayout';
@@ -32,7 +33,6 @@ export class ProgressionClient {
   /** What E does here (null = nothing progression-related). */
   target: ProgTarget | null = null;
   private lastProg = -1; private lastBases = -1;
-  private hammerT = 0;
   private keyH = (e: KeyboardEvent) => { if (this.bench.isOpen && e.code === 'Enter') { e.preventDefault(); this.bench.key('Enter'); } };
 
   constructor(private net: NetClient, uiRoot: HTMLElement, scene: THREE.Object3D, private input: InputSource, private hooks: ProgHooks) {
@@ -88,7 +88,7 @@ export class ProgressionClient {
     if (net.progOpen) { const st = net.progOpen; net.progOpen = null; this.openStation(st); }
     for (const e of net.takeProgEvents()) {
       this.hud.event(e, (x, y, z) => this.horn(x, y, z));
-      if (e.e === 'crafted') audio.play('sfx_ui_confirm', { vol: 0.8 });
+      if (e.e === 'crafted') { audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.uiSfx('craft'); tutorialEvent('crafted'); } // polish5
       if (e.e === 'error') audio.play('sfx_ui_error', { vol: 0.6 });
       if ((e.e === 'blueprint' || e.e === 'boatClaimed') && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
       if (e.e === 'raidAlert') audio.play('sfx_ui_error', { vol: 1, rate: 0.7 });
@@ -124,10 +124,7 @@ export class ProgressionClient {
     const job = net.prog?.job; const L = baseLayout(net.home);
     const craftingHere = !!job && !!L && p.distanceTo(new THREE.Vector3(L.bench.x, L.bench.y, L.bench.z)) < 7;
     this.world.update(dt, craftingHere && L ? L.bench : null);
-    if (craftingHere && L) {
-      this.hammerT -= dt;
-      if (this.hammerT <= 0) { this.hammerT = 0.38 + Math.random() * 0.25; audio.play('sfx_impact_metal', { pos: { x: L.bench.x, y: L.bench.y + 1, z: L.bench.z }, vol: 0.45, rate: 1.1 + Math.random() * 0.3, ref: 2 }); }
-    }
+    audio.craftLoop(craftingHere && L ? L.bench : null); // polish5: saw / hammer / sparks loop at the bench
     this.bench.tick();
     // HUD layer.
     let fuel: { v: number; cap: number } | null = null;
@@ -150,13 +147,8 @@ export class ProgressionClient {
 
   onTrip(): void { this.hud.tripShown(); this.hud.tripNext(this.net.prog); }
 
-  private horn(x: number, y: number, z: number): void {
-    const cam = this.hooks.camera; const p = new THREE.Vector3(x, y, z);
-    const d = cam.position.distanceTo(p);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
-    const dir = p.clone().sub(cam.position).normalize();
-    this.hud.horn({ x: dir.dot(right), z: 0, d });
-  }
+  /** polish5: the raid horn is positional on the sfx bus (settings volume) + the raid stinger on the music bus. */
+  private horn(x: number, y: number, z: number): void { audio.raidHorn({ x, y, z }); }
 
   dispose(): void {
     removeEventListener('keydown', this.keyH);
