@@ -8,7 +8,7 @@
  * (`PirateDirector.stolen`, the progression hook). Derelicts nobody touches vanish after 3 minutes; a replacement
  * patrol sails out `respawnS` later.
  */
-import { SIM_HZ, type BoatState, type InputCmd, type PlayerState } from '../../../shared/sim/types';
+import { BTN, SIM_HZ, type BoatState, type InputCmd, type PlayerState } from '../../../shared/sim/types';
 import { BOATS, type BoatType } from '../../../shared/boats';
 import { sampleHeight, BOUNDARY_RADIUS } from '../../../shared/world';
 import { raycastStructures } from '../../../shared/sim/staticWorld';
@@ -80,8 +80,10 @@ class BoatGunner extends PirateBase {
     this.wantAim = !!this.target && this.targetVisible;
     this.fireAllowed = this.engaged;
     this.updateAim(1 / SIM_HZ, b ? Math.hypot(b.vx, b.vz) : 0);
-    const btn = this.triggerButtons(this.prevBtn);
+    let btn = this.triggerButtons(this.prevBtn);
     this.prevBtn = btn;
+    // polish5: sits low on the deck while cruising, stands up (visibly) once he has a target.
+    if (!this.target && p.mode !== 'seat') btn |= BTN.CROUCH;
     return { mx: 0, mz: 0, yaw: this.aimYaw - this.platformYaw(), pitch: this.aimPitch, btn, slot: this.slot };
   }
 }
@@ -193,14 +195,17 @@ export class PatrolBoat {
           this.target = h.pid; this.engagements++;
           this.orbitDir = this.dir.rng() < 0.5 ? 1 : -1;
           this.setState('engage'); this.helm.say('hail', 1);
-          this.gunner.reactAt = Math.max(this.gunner.reactAt, t + SIM_HZ * 2); // hail first, shoot after
+          this.gunner.reactAt = Math.max(this.gunner.reactAt, t + Math.round(SIM_HZ * 2.5)); // hail first, shoot after (polish5: 2 → 2.5 s)
         }
         return;
       }
       case 'engage': {
         const th = this.dir.human(this.target);
         const d = th ? Math.hypot(th.x - b.x, th.z - b.z) : Infinity;
+        const wasEngaged = this.gunner.engaged;
         this.gunner.engaged = !!th && d < 120;
+        // polish5: closing to firing range: a second horn blast + hail, then 2.5 s before the first shot.
+        if (this.gunner.engaged && !wasEngaged) { this.helm.say('hail', 1); this.gunner.reactAt = Math.max(this.gunner.reactAt, t + Math.round(SIM_HZ * 2.5)); }
         const tooLong = t - this.stateTick > SIM_HZ * 80;
         const onLand = th && !th.boat && th.p.mode !== 'swim';
         if (!th || d > 260 || tooLong || (onLand && t - this.stateTick > SIM_HZ * 20)) {
