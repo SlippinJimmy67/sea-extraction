@@ -15,7 +15,7 @@ const TEX = './assets/textures/terrain/';
 const UP = new THREE.Vector3(0, 1, 0);
 
 export interface Part { geometry: THREE.BufferGeometry; material: THREE.Material; shadow: boolean; }
-export interface ModelLods { hi: Part[]; lo: Part[]; }
+export interface ModelLods { hi: Part[]; lo: Part[]; /** very cheap far model (trees only) */ far?: Part[]; }
 
 // ───────────────────────── geometry helpers ─────────────────────────
 interface Build { pos: number[]; nor: number[]; uv: number[]; col: number[]; wind: number[]; idx: number[]; }
@@ -284,18 +284,18 @@ export function vegMaterials(): Mats {
 // ───────────────────────── models ─────────────────────────
 const WHITE = new THREE.Color(1, 1, 1);
 
-function palm(seed: number, lo: boolean): Part[] {
+function palm(seed: number, lo: boolean, far = false): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
   const H = 7 + r() * 5; const lean = 0.6 + r() * 3.4; const bend = 0.4 + r() * 1.2; const sCurve = r() < 0.4 ? 0.5 + r() * 0.7 : 0;
   const trunk = newBuild();
-  const segs = lo ? 5 : 12; const pts: THREE.Vector3[] = []; const rad: number[] = [];
+  const segs = far ? 3 : lo ? 5 : 12; const pts: THREE.Vector3[] = []; const rad: number[] = [];
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
     pts.push(new THREE.Vector3(lean * Math.pow(t, 1.3 + bend * 0.6) - sCurve * Math.sin(t * Math.PI) * 0.6, H * t, Math.sin(t * 3.1 + seed) * 0.22 * t));
     rad.push(0.15 + 0.1 * Math.pow(1 - t, 3) + 0.12 * Math.pow(1 - t, 14) - 0.025 * t);
   }
   const top = pts[pts.length - 1];
-  tube(trunk, pts, rad, lo ? 5 : 8, 1 / 2.2, WHITE, (p) => [Math.pow(p.y / H, 2), 0]);
+  tube(trunk, pts, rad, far ? 4 : lo ? 5 : 8, 1 / 2.2, WHITE, (p) => [Math.pow(p.y / H, 2), 0]);
   if (!lo) { // coconut cluster + frond bases
     const nut = new THREE.Color(0.32, 0.3, 0.16);
     for (let k = 0; k < 4; k++) {
@@ -304,12 +304,12 @@ function palm(seed: number, lo: boolean): Part[] {
     }
   }
   const leaves = newBuild();
-  const nF = lo ? 7 : 11 + Math.floor(r() * 5); const green = new THREE.Color(1, 1, 1);
+  const nF = far ? 6 : lo ? 7 : 11 + Math.floor(r() * 5); const green = new THREE.Color(1, 1, 1);
   for (let k = 0; k < nF; k++) {
     const yaw = (k / nF) * Math.PI * 2 + r() * 0.4;
     const ring = k % 3; const elev = ring === 0 ? 0.55 + r() * 0.2 : ring === 1 ? 0.15 + r() * 0.2 : -0.15 + r() * 0.15;
     const len = 3.1 + r() * 1.8; const shade = green.clone().multiplyScalar(ring === 2 ? 0.8 : 1).lerp(new THREE.Color(0.95, 0.85, 0.55), ring === 2 ? 0.3 * r() : 0);
-    frond(leaves, top.clone().add(new THREE.Vector3(0, 0.1, 0)), yaw, elev, len, lo ? 1.6 : 1.35, 0.55 + r() * 0.25, lo ? 4 : 9, 0.22, shade, 1, (r() - 0.5) * 0.6);
+    frond(leaves, top.clone().add(new THREE.Vector3(0, 0.1, 0)), yaw, elev, len, far ? 1.9 : lo ? 1.6 : 1.35, 0.55 + r() * 0.25, far ? 2 : lo ? 4 : 9, 0.22, shade, 1, (r() - 0.5) * 0.6);
   }
   return [
     { geometry: toGeo(trunk), material: m.palmBark, shadow: true },
@@ -317,15 +317,15 @@ function palm(seed: number, lo: boolean): Part[] {
   ];
 }
 
-function jungleTree(seed: number, lo: boolean): Part[] {
+function jungleTree(seed: number, lo: boolean, far = false): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
   const H = 9.5 + r() * 4; const crown = H * (0.5 + r() * 0.1);
   const bark = newBuild(); const leaves = newBuild();
   const wind = (p: THREE.Vector3) => [Math.pow(Math.max(0, p.y) / H, 2), 0] as [number, number];
   // trunk with buttress flare
-  const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = lo ? 4 : 9; const lx = (r() - 0.5) * 1.2, lz = (r() - 0.5) * 1.2;
+  const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = far ? 2 : lo ? 4 : 9; const lx = (r() - 0.5) * 1.2, lz = (r() - 0.5) * 1.2;
   for (let i = 0; i <= ts; i++) { const t = i / ts; tp.push(new THREE.Vector3(lx * t * t + Math.sin(t * 4 + seed) * 0.2 * t, crown * t - 0.3, lz * t * t)); tr.push(0.32 + 0.45 * Math.pow(1 - t, 6) - 0.1 * t); }
-  tube(bark, tp, tr, lo ? 5 : 9, 1 / 3, WHITE, wind);
+  tube(bark, tp, tr, far ? 4 : lo ? 5 : 9, 1 / 3, WHITE, wind);
   if (!lo) for (let k = 0; k < 4; k++) { // buttress roots
     const a = k * Math.PI / 2 + r() * 0.6; const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
     tube(bark, bez(new THREE.Vector3(0, 1.6, 0).addScaledVector(d, 0.2), new THREE.Vector3(0, 0.4, 0).addScaledVector(d, 0.7), new THREE.Vector3(0, -0.3, 0).addScaledVector(d, 1.6), 4), [0.2, 0.18, 0.13, 0.1, 0.06], 5, 1 / 3, WHITE, () => [0, 0]);
@@ -344,12 +344,12 @@ function jungleTree(seed: number, lo: boolean): Part[] {
   }
   const leafCol = new THREE.Color(1, 1, 1);
   for (const c of clumps) {
-    const R = 3.0 + r() * 1.4; const nC = lo ? 6 : 18;
+    const R = 3.0 + r() * 1.4; const nC = far ? 3 : lo ? 6 : 18;
     for (let k = 0; k < nC; k++) {
       const a = r() * Math.PI * 2, rr = Math.sqrt(r()) * R;
       const off = new THREE.Vector3(Math.cos(a) * rr, (r() - 0.4) * R * 0.55 - (rr / R) * R * 0.25, Math.sin(a) * rr);
       const shade = leafCol.clone().multiplyScalar(0.55 + 0.45 * Math.min(1, Math.max(0, off.y / R + 0.55)));
-      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (lo ? 5.2 : 3.6) + r() * 1.2, r, shade, Math.pow(c.y / H, 2), 1.4);
+      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (far ? 6.8 : lo ? 5.2 : 3.6) + r() * 1.2, r, shade, Math.pow(c.y / H, 2), 1.4);
     }
   }
   return [
@@ -508,5 +508,6 @@ export function buildModel(kind: ScatterKind, variant: number): ModelLods {
       case 'seaweed': return seaweed(seed);
     }
   };
-  return { hi: compact(mk(false)), lo: compact(mk(true)) };
+  const far = kind === 'palm' ? palm(seed, true, true) : kind === 'jungle_tree' ? jungleTree(seed, true, true) : undefined;
+  return { hi: compact(mk(false)), lo: compact(mk(true)), far: far && compact(far) };
 }

@@ -383,12 +383,14 @@ export function palisade() {
 /** Sandbag wall: 3 m (x), two and a half courses (0.95 tall), 0.7 deep. */
 export function sandbagWall() {
   const m = new Model('sandbag_wall'); const r = rng(31);
-  for (let row = 0; row < 3; row++) {
-    const n = row === 2 ? 4 : 5; const off = row % 2 ? 0.3 : 0;
+  for (let row = 0; row < 4; row++) {
+    const n = row === 3 ? 4 : 5; const off = row % 2 ? 0.3 : 0;
     for (let i = 0; i < n; i++) {
       const x = -1.2 + off + i * 0.6 + (r() - 0.5) * 0.05; if (x > 1.3) continue;
-      const g = new THREE.SphereGeometry(0.33, 10, 6); g.scale(1, 0.48, 0.66);
-      m.add(g, 'burlap', T([x, 0.15 + row * 0.31, (r() - 0.5) * 0.06], [0, (r() - 0.5) * 0.2, 0]));
+      const g = new THREE.SphereGeometry(0.33, 10, 6); g.scale(1, 0.34, 0.62);
+      const p = g.getAttribute('position'); for (let k = 0; k < p.count; k++) { const y = p.getY(k); p.setY(k, Math.max(-0.07, Math.min(0.07, y)) + y * 0.25); } // flattened bag faces
+      g.computeVertexNormals();
+      m.add(g, 'sackcloth', T([x, 0.11 + row * 0.215, (r() - 0.5) * 0.06 - row * 0.03], [(r() - 0.5) * 0.08, (r() - 0.5) * 0.2, (r() - 0.5) * 0.06]));
     }
   }
   return m;

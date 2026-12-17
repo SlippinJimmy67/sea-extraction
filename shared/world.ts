@@ -239,12 +239,13 @@ for (let i = 0; i < 8; i++) {
   SHAPES[`home_${i}`] = baseShape({
     land: [
       { x: 4, z: 0, rx: 40, rz: 32 },
-      { x: 26, z: -24 + (i % 2) * 48, rx: 22, rz: 14, rot: (i % 2 ? -0.5 : 0.5) }, // headland sheltering the cove
+      { x: 20, z: (i % 2 ? -34 : 34), rx: 22, rz: 12, rot: (i % 2 ? 0.5 : -0.5) }, // headland sheltering the cove
       { x: -18, z: 10 - (i % 3) * 8, rx: 26, rz: 22 },
     ],
-    cuts: [{ x: 40, z: (i % 2 ? -6 : 6), rx: 16, rz: 11, depth: -3.2 }],
+    // dock cove off to one side of the centre-facing beach (the spawn walks straight out over the gentle beach)
+    cuts: [{ x: 38, z: (i % 2 ? -18 : 18), rx: 15, rz: 10, depth: -3.2 }],
     blend: 14, beachW: 14, beachTop: 1.4, shelfW: 30, shelfSlope: 0.05, dropSlope: 0.4, coastNoise: 0.7,
-    paths: [{ pts: [[30, (i % 2 ? -4 : 4)], [14, 0], [-4, 0]], width: 2.2 }],
+    paths: [{ pts: [[26, (i % 2 ? -15 : 15)], [12, 4 * (i % 2 ? -1 : 1)], [-4, 0]], width: 2.2 }],
   });
 }
 
@@ -276,7 +277,7 @@ const PAD_SPECS: PadSpec[] = [
   { islandId: 'cay_c', name: 'Bone Cay Wreckage', lx: 12, lz: 0, radius: 6 },
   ...Array.from({ length: 8 }, (_, i): PadSpec[] => [
     { islandId: `home_${i}`, name: `Homestead ${i + 1} Base`, lx: -6, lz: 0, radius: 15, height: 3.6 },
-    { islandId: `home_${i}`, name: `Homestead ${i + 1} Dock`, lx: 42, lz: (i % 2 ? -6 : 6), radius: 7, height: -3.2 },
+    { islandId: `home_${i}`, name: `Homestead ${i + 1} Dock`, lx: 42, lz: (i % 2 ? -19 : 19), radius: 4, height: -3.2 },
   ]).flat(),
 ];
 

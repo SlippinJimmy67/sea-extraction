@@ -275,32 +275,35 @@ function addPoi(id: string, name: string, islandId: string, tier: number, kind: 
 function buildHomestead(isl: IslandDef, i: number): void {
   const S = Site.island(isl.id, isl); const s = i % 2 ? -1 : 1; // cove side (local z sign)
   addPoi(isl.id, isl.name, isl.id, 0, 'homestead', isl.x, isl.z);
-  const deck = 1.45; const cz = 6 * s;
-  // dock: walk from the beach out across the cove, T-head at the end
-  S.run('boardwalk', [23.5, cz], [43.5, cz], 4, { y: deck });
-  S.put('boardwalk', 45.6, cz, 0, { y: deck }); S.put('boardwalk', 45.6, cz + 4 * s, 0, { y: deck });
-  S.put('dock_posts', 47.2, cz + 1, Math.PI / 2, { y: deck - 0.3, noCol: true });
-  S.put('lantern_post', 46.6, cz - 1.4 * s, -Math.PI / 2, { y: deck });
-  S.put('rope_coil', 44.2, cz + 0.7, 0, { y: deck }); S.put('net_pile', 31, cz - 0.4, 0.6, { y: deck, noCol: true });
-  S.put('crate_wood_small', 39.5, cz + 0.6 * s, 0.2, { y: deck }); S.put('barrel', 40.6, cz + 0.6 * s, 0, { y: deck });
-  S.put('dinghy', 44.8, cz + 6.2 * s, Math.PI / 2 + 0.15, { y: -0.12, noCol: true });
-  EXTRACT_POINTS.push({ id: `extract_${isl.id}`, islandId: isl.id, ...xyz(S, 44, cz + 1.5 * s, deck), radius: 6 });
-  // yard on the base pad: shack facing the dock, workbench under a tarp, stash chest, fence + sandbags toward the sea
-  S.put('shack', -10, -6 * s, face(1, 0.35 * s));
-  S.put('workbench', -2, -11 * s, face(0.2, s), {});
-  S.put('tarp_camp', -2, -12 * s, face(0.2, s), { noCol: true });
-  S.put('chest', -12.6, -1.5 * s, face(1, 0));
-  S.put('lantern_post', -7.2, -3.4 * s, face(1, 0));
-  S.put('campfire', 2, 2 * s, 0);
-  S.put('crate_wood', -13, -9.5 * s, 0.4); S.put('barrel', -14.2, -8.4 * s, 0); S.put('oil_drum_blue', -13.6, -10.9 * s, 0);
-  S.put('generator', -12.5, -12 * s, 1.2); S.put('jerrycan', -11.7, -12.4 * s, 0.4);
-  for (let k = 0; k < 6; k++) { const a = Math.PI * (0.62 + k * 0.105); const ax = Math.cos(a), az = Math.sin(a) * -s; S.put('fence_wood', -6 + ax * 16.5, az * 16.5, alongX(-az, ax)); }
-  S.put('sandbag_wall', 15, -2 * s, face(1, 0.3 * s)); S.put('sandbag_wall', 15.5, 4 * s, face(1, -0.4 * s));
+  const deck = 1.45; const cz = 18 * s;
+  // dock: from the beach out across the cove (opens to the sea on +x), T-head at the end
+  S.run('boardwalk', [23, cz], [43, cz], 4, { y: deck });
+  S.put('boardwalk', 45.1, cz, 0, { y: deck }); S.put('boardwalk', 45.1, cz - 4 * s, 0, { y: deck });
+  S.put('dock_posts', 46.7, cz - 2 * s, Math.PI / 2, { y: deck - 0.3, noCol: true });
+  S.put('lantern_post', 46.1, cz + 1.4 * s, -Math.PI / 2, { y: deck });
+  S.put('rope_coil', 44.2, cz - 0.7 * s, 0, { y: deck }); S.put('net_pile', 31, cz + 0.4 * s, 0.6, { y: deck, noCol: true });
+  S.put('crate_wood_small', 39.5, cz - 0.6 * s, 0.2, { y: deck }); S.put('barrel', 40.6, cz - 0.6 * s, 0, { y: deck });
+  S.put('dinghy', 41, cz + 3.4 * s, Math.PI / 2 + 0.1, { y: -0.12, noCol: true });
+  S.put('tarp_camp', 20.5, cz + 3.5 * s, face(1, 0)); S.put('fence_rope', 19, cz - 3.5 * s, alongX(1, 0.2)); S.put('net_pile', 18.5, cz - 2.6 * s, 1.4, { noCol: true });
+  EXTRACT_POINTS.push({ id: `extract_${isl.id}`, islandId: isl.id, ...xyz(S, 44, cz - 1.5 * s, deck), radius: 6 });
+  // yard on the base pad: shack + stash, workbench under a tarp, fire pit, lookout on the knoll, fence + sandbags
+  S.put('shack', -12, -6 * s, face(1, 0.4 * s));
+  S.put('chest', -14.4, -1.6 * s, face(1, 0));
+  S.put('workbench', 2, 9 * s, face(-0.2, -s));
+  S.put('tarp_camp', 2, 10 * s, face(-0.2, -s), { noCol: true });
+  S.put('toolbox', 3.1, 8.7 * s, 0.4, { y: S.ground(2, 9 * s) + 0.95 });
+  S.put('campfire', 2, -3 * s, 0);
+  S.put('lantern_post', -7.6, -3.4 * s, face(1, 0)); S.put('lantern_post', 12, 8 * s, face(-1, 0));
+  S.put('crate_wood', -15, -10 * s, 0.4); S.put('barrel', -16.2, -8.8 * s, 0); S.put('oil_drum_blue', -15.6, -11.4 * s, 0);
+  S.put('generator', -9, -12.5 * s, 1.2); S.put('jerrycan', -8.2, -13 * s, 0.4);
+  S.put('tower_wood', -28, 10 * s, face(1, 0)); S.ladder(-30.2, 10 * s, S.ground(-30, 10 * s), S.ground(-30, 10 * s) + 6.4, Math.PI / 2);
+  for (let k = 0; k < 7; k++) { const a = Math.PI * (0.58 + k * 0.12) * 1; const ax = Math.cos(a), az = -Math.sin(a) * s; S.put('fence_wood', -6 + ax * 17, az * 17, alongX(-az, ax)); }
+  S.put('sandbag_wall', 16, -5 * s, face(1, -0.3 * s)); S.put('sandbag_wall', 17, 1.5 * s, face(1, 0.2 * s));
   S.put('lantern_post', 21.5, cz - 1.8 * s, face(1, 0), {});
-  const stash = xyz(S, -12.6, -1.5 * s);
-  const bench = xyz(S, -2, -11 * s);
-  const moor = xyz(S, 46, cz + 9 * s, 0);
-  HOMESTEADS.push({ islandId: isl.id, stash: [stash.x, stash.y, stash.z], bench: [bench.x, bench.y, bench.z, S.yaw(face(0.2, s))], dockEnd: [S.w(45.6, cz)[0], deck, S.w(45.6, cz)[1]], mooring: [moor.x, 0, moor.z] });
+  const stash = xyz(S, -14.4, -1.6 * s);
+  const bench = xyz(S, 2, 9 * s);
+  const moor = xyz(S, 41, cz + 3.4 * s, 0);
+  HOMESTEADS.push({ islandId: isl.id, stash: [stash.x, stash.y, stash.z], bench: [bench.x, bench.y, bench.z, S.yaw(face(-0.2, -s))], dockEnd: [r2(S.w(45.1, cz)[0]), deck, r2(S.w(45.1, cz)[1])], mooring: [moor.x, 0, moor.z] });
 }
 function xyz(S: Site, lx: number, lz: number, y?: number): { x: number; y: number; z: number } { const [x, z] = S.w(lx, lz); return { x: r2(x), y: r2(y ?? terrainHeight(x, z)), z: r2(z) }; }
 
@@ -309,7 +312,8 @@ function buildVillage(isl: IslandDef): void {
   const S = Site.island('village', isl);
   addPoi('village', isl.name, isl.id, 2, 'village', ...S.w(0, 0));
   const D = 1.3; // boardwalk deck height
-  const house = (lx: number, lz: number, r: number) => S.put('stilt_house', lx, lz, r, { y: D - 2.64, ground: 'min' });
+  let hk = 0;
+  const house = (lx: number, lz: number, r: number) => { const sc = [1, 1.12, 0.94, 1.06, 0.9][hk++ % 5]; const off = 3.4 * (sc - 1); S.put('stilt_house', lx - Math.sin(r) * off, lz - Math.cos(r) * off, r, { y: D - 2.64 * sc, s: sc }); };
   // spine: village square (north shore) -> out over the lagoon
   S.run('boardwalk', [2, -2], [2, 22], 4, { y: D });
   // east & west arms along z = 22
@@ -334,6 +338,11 @@ function buildVillage(isl: IslandDef): void {
   S.put('tarp_camp', 12, -20, face(0, 1)); S.put('tarp_camp', -6, -24, face(0.4, 1));
   S.put('campfire', 2, -16, 0); S.put('table_wood', 10, -16, 0.3); S.put('net_pile', -2, -28, 0.8, { noCol: true });
   S.put('fence_wood', 22, -14, face(1, 0)); S.put('fence_wood', 22, -17, face(1, 0)); S.put('fence_rope', -18, -10, 0.4, {});
+  S.put('shack', 18, -28, face(-0.5, 1)); S.put('shack', -14, -30, face(0.6, 1)); S.put('shack', 30, -22, face(-1, 0.4));
+  S.put('fence_rope', -4, -10, alongX(1, 0.1)); S.put('fence_rope', -7.5, -10.4, alongX(1, 0.1)); S.put('net_pile', -6, -8.5, 0.2, { noCol: true });
+  S.put('tower_wood', -26, 48, face(0, 1)); S.ladder(-28.2, 48, S.ground(-28, 48), S.ground(-28, 48) + 6.4, Math.PI / 2);
+  for (const [x, z] of [[-10, 34], [10, 36], [-36, 8], [52, 30]] as [number, number][]) S.put('dock_posts', x, z, 0.3 + x * 0.01, { y: D - 0.3, noCol: true, clear: 0 });
+  S.put('buoy', -40, 62, 0, { y: -0.3, noCol: true }); S.put('buoy', -34, 70, 0, { y: -0.3, noCol: true });
   S.put('barrel', 14, -26, 0); S.put('barrel', 15, -26.6, 0); S.put('crate_wood', 13, -27.5, 0.3);
   // loot: houses + square
   S.cache(-24.6, 3.2, 0.2, 2, 'crate', D); S.cache(-34, 16.4, 0, 2, 'sack', D); S.cache(24.5, 5.6, 0, 2, 'crate', D); S.cache(14, 27.6, 0, 2, 'chest', D);
