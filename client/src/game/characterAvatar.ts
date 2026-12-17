@@ -208,7 +208,7 @@ class CharacterAvatar implements Avatar {
       'thigh_l', 'calf_l', 'thigh_r', 'calf_r']) {
       const b = m.root.getObjectByName(n); if (b) { this.bone[n] = b; this.rest.push([b, b.quaternion.clone()]); }
     }
-    m.root.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.material = dressMaterial(mm.material as THREE.MeshStandardMaterial); });
+    m.root.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.material = dressMaterial(mm.material as THREE.MeshStandardMaterial, m.key, mm.name); });
     const wid = this.weaponId; this.weaponId = '\u0000'; this.showWeapon(wid);
     this.stowKey = ['\u0000', '\u0000', '\u0000'];
     if (this.opacity < 1) { const a = this.opacity; this.opacity = 1; this.setOpacity(a); }
@@ -722,36 +722,68 @@ const rlF = new THREE.Vector3(), rlN = new THREE.Vector3(), rlS = new THREE.Vect
 const mInv = new THREE.Matrix4(), mG = new THREE.Matrix4();
 
 /**
- * Less plastic, less orange: skin desaturated toward a neutral tan (the warm grade was pushing it orange), cloth
- * fully rough with no specular sheen, hair slightly glossy.
+ * Less plastic, less orange: skin desaturated and darkened toward a weathered tan (the warm grade was pushing it
+ * orange), fully matte, with a low environment reflection. The castaway outfits (char_player / _f) get clothes
+ * painted onto the body mesh by bind-pose height: trousers from shin to waist and a short-sleeved linen shirt, so
+ * the bare legs no longer show between the knee wraps as orange skin with black "camo" blotches. Knee wraps take
+ * a dark-leather tint. Other cloth fully rough with no specular sheen, hair slightly glossy.
  */
 const dressed = new Map<string, THREE.Material>();
-function dressMaterial(m: THREE.MeshStandardMaterial): THREE.Material {
-  const key = m.uuid; const have = dressed.get(key); if (have) return have.clone();
-  const c = m.clone();
+const OUTFIT_KEYS = new Set<string>(['char_player', 'char_player_f']);
+const SKIN_RE = /superhero|regular_male|regular_female|skin|body_?f?$/i;
+function dressMaterial(m: THREE.MeshStandardMaterial, modelKey: string, meshName: string): THREE.Material {
   const name = (m.name || '').toLowerCase();
-  const skin = /superhero|regular_male|regular_female|skin|body_?f?$/i.test(m.name || '') || name.includes('superhero');
+  const skin = SKIN_RE.test(m.name || '') || name.includes('superhero');
+  const outfit = OUTFIT_KEYS.has(modelKey);
+  const wraps = outfit && !skin && /_legs$/i.test(meshName);
+  const key = `${m.uuid}|${outfit && skin ? 'o' : ''}${wraps ? 'w' : ''}`;
+  const have = dressed.get(key); if (have) return cloneDressed(have);
+  const c = m.clone();
   if (skin) {
-    c.roughness = 0.62; c.metalness = 0;
+    c.roughness = 0.78; c.metalness = 0;
     c.onBeforeCompile = (sh) => {
+      if (outfit) {
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBindPos;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBindPos = position;');
+        sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBindPos;');
+      }
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
         { float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb = mix(l * vec3(1.0, 0.88, 0.82), diffuseColor.rgb, 0.3) * 0.97; }`);
+          diffuseColor.rgb = mix(l * vec3(0.96, 0.8, 0.68), diffuseColor.rgb, 0.3) * 0.86;
+          ${outfit ? `
+          float shade = clamp(0.72 + (l - 0.5) * 0.9, 0.45, 1.05);
+          float ax = abs(vBindPos.x);
+          float trousers = step(0.3, vBindPos.y) * (1.0 - smoothstep(0.96, 0.99, vBindPos.y));
+          float shirt = smoothstep(0.93, 0.96, vBindPos.y) * (1.0 - smoothstep(1.49, 1.52, vBindPos.y + (ax < 0.2 ? 0.0 : -0.06)))
+                      * (1.0 - smoothstep(0.46, 0.5, ax));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.15, 0.12) * shade, trousers);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.35, 0.3) * shade, shirt * (1.0 - trousers));` : ''}
+        }`);
+      if (outfit) sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = max(roughnessFactor, step(vBindPos.y, 1.5) * 0.98);');
     };
-    c.customProgramCacheKey = () => 'skin-desat';
+    c.customProgramCacheKey = () => (outfit ? 'skin-outfit' : 'skin-desat');
+    c.envMapIntensity = 0.35;
   } else if (name.includes('hair') || name.includes('eye')) {
     c.roughness = Math.min(c.roughness, 0.55);
+    c.envMapIntensity = 0.6;
   } else {
     c.roughness = 1; c.metalness = 0;
     c.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-        { float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)); diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, 0.8) * 0.92; }`);
+        { float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)); diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, 0.8) * 0.92;
+          ${wraps ? 'diffuseColor.rgb = vec3(0.15, 0.13, 0.1) * clamp(0.85 + (l - 0.25) * 0.6, 0.65, 1.0);' : ''} }`);
     };
-    c.customProgramCacheKey = () => 'cloth-desat';
+    c.customProgramCacheKey = () => (wraps ? 'cloth-wraps' : 'cloth-desat');
+    c.envMapIntensity = 0.6;
   }
-  c.envMapIntensity = 0.6;
   dressed.set(key, c);
-  return c.clone();
+  return cloneDressed(c);
+}
+/** Material.clone() drops onBeforeCompile / customProgramCacheKey, so the shader tweaks above were silently lost. */
+function cloneDressed(c: THREE.Material): THREE.Material {
+  const d = c.clone();
+  d.onBeforeCompile = c.onBeforeCompile; d.customProgramCacheKey = c.customProgramCacheKey;
+  return d;
 }
 
 function armLength(ua: THREE.Object3D, la: THREE.Object3D, h: THREE.Object3D): number {
