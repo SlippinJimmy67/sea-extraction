@@ -12,7 +12,7 @@ import { SIM_HZ } from '../../../shared/sim/types';
 import { BTN } from '../../../shared/sim/types';
 import { setSquall, type SquallState } from '../../../shared/waves';
 import {
-  EVENT_TUNING, BARGE, DROP, BUOY, SQUALL, FLARE, EVENT_NAMES, placeName, bargeSites, beachSites, buoySites, makeSquall,
+  EVENT_TUNING, BARGE, DROP, BUOY, SQUALL, FLARE, EVENT_NAMES, placeName, maxConcurrentEvents, homeDistance, bargeSites, beachSites, buoySites, makeSquall,
   squallCentre, beachesNearTrack, bargeToWorld, syncEventColliders, type EventKind, type WorldEventView, type RadioCall, type BeachSite,
 } from '../../../shared/events';
 import { squallStrength } from '../../../shared/waves';
@@ -98,6 +98,7 @@ export class EventDirector {
     for (const l of [...this.live.values()]) this.advance(l, t);
     for (const l of this.live.values()) if (l.view.kind === 'drop' && l.view.state === 'active') this.pryTick(l);
     if (tick % 30 === 0) this.flares(t);
+    if (this.radioQ.length && tick % 10 === 0) this.flushRadio(); // play7
     if (this.dirty) { this.dirty = false; this.broadcast(); }
   }
 
@@ -106,7 +107,18 @@ export class EventDirector {
   left(pid: number): void { this.heavy.delete(pid); this.holding.delete(pid); }
 
   private broadcast(radio?: RadioCall[]): void { this.host.sendAll({ t: 'wev', list: this.list(), ...(radio ? { radio } : {}) }); }
-  private radio(kind: RadioCall['kind'], text: string): void { this.host.sendAll({ t: 'wev', radio: [{ kind, text }] }); }
+  /** play7: radio calls go out one at a time, `radioGapS` apart (several events starting together no longer spam). */
+  private radio(kind: RadioCall['kind'], text: string): void { this.radioQ.push({ kind, text }); this.flushRadio(); }
+  private radioQ: RadioCall[] = [];
+  private radioAt = -1e9;
+  private flushRadio(): void {
+    const t = this.time;
+    if (!this.radioQ.length || t < this.radioAt) return;
+    this.radioAt = t + EVENT_TUNING.radioGapS;
+    this.host.sendAll({ t: 'wev', radio: [this.radioQ.shift()!] });
+  }
+  /** Radio wording of an event's place (bearing spelled out). */
+  private said(v: { x: number; z: number; kind?: string; sq?: { x0: number; z0: number } }): string { return v.sq ? placeName(v.sq.x0 * 0.85, v.sq.z0 * 0.85, true) : placeName(v.x, v.z, true); }
 
   // ───────────────────────── scheduling ─────────────────────────
   private schedule(t: number): void {
@@ -117,15 +129,14 @@ export class EventDirector {
     const k = Math.min(1, Math.max(0, (humans - 1) / 7));
     const [a, b] = EVENT_TUNING.intervalS;
     this.nextAt = t + a + (b - a) * k + (this.rng() * 2 - 1) * EVENT_TUNING.jitterS;
-    const cap = humans >= EVENT_TUNING.twoAt ? 2 : 1;
+    const cap = maxConcurrentEvents(humans); // play7: 1 / 2 / 3 by player count
     // Start one, and with a crowd a second one far from it (two hot spots split the lobby).
-    for (let n = 0; n < 2; n++) {
-      const scheduled = [...this.live.values()].filter((l) => l.view.kind !== 'flare').length;
+    for (let n = 0; n < cap; n++) {
+      const scheduled = [...this.live.values()].filter((l) => l.view.kind !== 'flare' && !(l.view.kind === 'drop' && l.view.who === 'wash')).length;
       if (scheduled >= cap) break;
       const kind = this.pickKind();
       if (!kind) break;
       this.start(kind);
-      if (n === 0 && cap < 2) break;
     }
   }
   private pickKind(): Exclude<EventKind, 'flare'> | null {
@@ -135,18 +146,35 @@ export class EventDirector {
     let r = this.rng() * total; for (const [k, w] of opts) { if ((r -= w) < 0) return k; }
     return opts[opts.length - 1][0];
   }
-  /** Pick a site index far from other live events and not used recently. */
+  /**
+   * Pick a site index far from other live events and not used recently.
+   * play7: sites closer than `homeClear` to any homestead, or than `minSeparation` to another live event, lose to
+   * any site that is clear (they're only used when the map leaves nothing else). Debug / autotest starts (`near`)
+   * take the closest site that keeps `minSpacing` from the other live events, so a chart full of debug events
+   * still shows them spread out.
+   */
   private pickSite<T extends { x: number; z: number }>(kind: string, sites: T[], near?: { x: number; z: number; maxD: number }): number {
     if (!sites.length) return -1;
-    const others = [...this.live.values()].map((l) => l.view);
+    const others = [...this.live.values()].map((l) => l.view).filter((v) => v.kind !== 'flare' && !(v.kind === 'drop' && v.who === 'wash'));
     const recent = this.recent[kind] ?? [];
     let best = -1, bestS = -Infinity;
     for (let i = 0; i < sites.length; i++) {
       const s = sites[i];
       if (near && Math.hypot(s.x - near.x, s.z - near.z) > near.maxD) continue;
-      let score = this.rng() * 100 - (recent.includes(i) ? 400 : 0);
-      for (const o of others) if (Math.hypot(o.x - s.x, o.z - s.z) < EVENT_TUNING.minSeparation) score -= 300;
-      if (near) score = -Math.hypot(s.x - near.x, s.z - near.z); // debug / tests: the closest site
+      let crowd = 0, tooClose = false;
+      for (const o of others) {
+        const [ox, oz] = o.sq ? squallCentre(o.sq, Math.max(this.time, o.sq.t0)) : [o.x, o.z];
+        const d = Math.hypot(ox - s.x, oz - s.z);
+        if (d < EVENT_TUNING.minSpacing) tooClose = true;
+        if (d < EVENT_TUNING.minSeparation) crowd++;
+      }
+      let score: number;
+      if (near) score = -Math.hypot(s.x - near.x, s.z - near.z) - (tooClose ? 1e5 : 0); // debug / tests: the closest clear site
+      else {
+        const homeD = homeDistance(s.x, s.z);
+        score = this.rng() * 100 - (recent.includes(i) ? 400 : 0) - crowd * 1000 - (tooClose ? 4000 : 0)
+          - (homeD < EVENT_TUNING.homeClear ? 2000 + (EVENT_TUNING.homeClear - homeD) * 4 : 0);
+      }
       if (score > bestS) { bestS = score; best = i; }
     }
     if (best >= 0) { recent.push(best); if (recent.length > 3) recent.shift(); this.recent[kind] = recent; }
@@ -163,17 +191,17 @@ export class EventDirector {
       const s = sites[i];
       l = { view: { id, kind, state: 'active', name: EVENT_NAMES.barge, where: placeName(s.x, s.z), x: s.x, y: BARGE.deck, z: s.z, yaw: s.yaw, r: BARGE.hz, tA: t, t0: t, t1: t + BARGE.lifeS }, conts: [], guards: null, pry: new Map(), site: i };
       this.spawnBarge(l);
-      this.radio('barge', `Derelict supply barge drifting ${l.view.where}. Crates on deck and a pirate crew aboard. She's taking water, ${Math.round(BARGE.lifeS / 60)} minutes before she goes down.`);
+      this.radio('barge', `Derelict supply barge drifting ${this.said(l.view)}. Crates on deck and a pirate crew aboard. She's taking water, ${Math.round(BARGE.lifeS / 60)} minutes before she goes down.`);
     } else if (kind === 'drop') {
       const sites = beachSites(); const i = this.pickSite('drop', sites, n); if (i < 0) return 0;
       const s = sites[i];
       l = { view: { id, kind, state: 'incoming', name: EVENT_NAMES.drop, where: placeName(s.x, s.z), x: s.x, y: s.y, z: s.z, yaw: s.yaw, r: DROP.reach, tA: t, t0: t + DROP.fallS, t1: t + DROP.fallS + DROP.lifeS }, conts: [], guards: null, pry: new Map(), site: i };
-      this.radio('drop', `Red flare over ${l.view.where}: a smugglers' drop is coming down. First to pry it open takes it.`);
+      this.radio('drop', `Red flare ${this.said(l.view)}: a smugglers' drop is coming down. First to pry it open takes it.`);
     } else if (kind === 'buoy') {
       const sites = buoySites(); const i = this.pickSite('buoy', sites, n); if (i < 0) return 0;
       const s = sites[i];
       l = { view: { id, kind, state: 'incoming', name: EVENT_NAMES.buoy, where: placeName(s.x, s.z), x: s.x, y: 0, z: s.z, yaw: 0, r: BUOY.r, tA: t, t0: t + BUOY.leadS, t1: t + BUOY.leadS + BUOY.openS }, conts: [], guards: null, pry: new Map(), site: i };
-      this.radio('buoy', `Extraction buoy lighting up ${l.view.where} in ${BUOY.leadS} seconds. Open for ${BUOY.openS} seconds, anyone can bank their haul there.`);
+      this.radio('buoy', `Extraction buoy lighting up ${this.said(l.view)} in ${BUOY.leadS} seconds. Open for ${BUOY.openS} seconds, anyone can bank their haul there.`);
     } else if (kind === 'squall') {
       let sq = makeSquall(this.rng, t + SQUALL.leadS);
       if (near) { // debug: put the cell's track through `near`, arriving about 25 s after it builds
@@ -184,7 +212,7 @@ export class EventDirector {
       setSquall(sq);
       this.host.guards?.setHazard((x, z) => this.inSquall(x, z, 60));
       const head = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][((Math.round(Math.atan2(sq.vx, -sq.vz) / (Math.PI / 4)) % 8) + 8) % 8];
-      this.radio('squall', `Squall building ${l.view.where}, moving ${head}. Heavy seas inside, patrols are running for cover. Wrecks will wash up behind it.`);
+      this.radio('squall', `Squall building ${this.said(l.view)}, moving ${head}. Heavy seas inside, patrols are running for cover. Wrecks will wash up behind it.`);
     }
     if (!l) return 0;
     this.live.set(id, l); this.stats.started++; this.dirty = true;
@@ -209,19 +237,19 @@ export class EventDirector {
     const v = l.view;
     switch (v.kind) {
       case 'barge':
-        if (v.state === 'active' && t >= v.t1 - BARGE.sinkS) { v.state = 'sinking'; this.dirty = true; this.radio('barge', `The barge ${v.where} is going down. One minute, then everything aboard is gone.`); }
+        if (v.state === 'active' && t >= v.t1 - BARGE.sinkS) { v.state = 'sinking'; this.dirty = true; this.radio('barge', `The barge ${this.said(v)} is going down. One minute, then everything aboard is gone.`); }
         if (t >= v.t1) this.sinkBarge(l);
         return;
       case 'drop':
         if (v.state === 'incoming' && t >= v.t0) { v.state = 'active'; this.dirty = true; }
         if (t >= v.t1) {
-          if (v.state !== 'claimed') this.radio('info', `The smugglers' drop ${v.where} went unclaimed. The tide has it.`);
+          if (v.state !== 'claimed') this.radio('info', `The smugglers' drop ${this.said(v)} went unclaimed. The tide has it.`);
           this.end(l);
         }
         return;
       case 'buoy':
-        if (v.state === 'incoming' && t >= v.t0) { v.state = 'active'; this.dirty = true; this.radio('buoy', `Extraction buoy ${v.where} is open. ${BUOY.openS} seconds.`); }
-        if (v.state === 'active' && t >= v.t1) { this.radio('info', `Buoy ${v.where} has gone dark.`); this.end(l); }
+        if (v.state === 'incoming' && t >= v.t0) { v.state = 'active'; this.dirty = true; this.radio('buoy', `Extraction buoy ${this.said(v)} is open. ${BUOY.openS} seconds.`); }
+        if (v.state === 'active' && t >= v.t1) { this.radio('info', `Buoy ${this.said(v)} has gone dark.`); this.end(l); }
         return;
       case 'squall':
         if (v.state === 'incoming' && t >= v.t0) { v.state = 'active'; this.dirty = true; }
@@ -266,7 +294,7 @@ export class EventDirector {
     l.conts = [];
     lost += this.host.removeSacksIn(v.x, v.z, v.yaw, BARGE.hx + 0.5, BARGE.hz + 6, BARGE.deck - 0.6);
     this.stats.sunk++; this.stats.lostCrates += lost;
-    this.radio('info', `The barge ${v.where} has gone under.`);
+    this.radio('info', `The barge ${this.said(v)} has gone under.`);
     this.end(l);
   }
 
@@ -293,7 +321,7 @@ export class EventDirector {
     const id = this.host.addContainer('crate_military', DROP.tier, v.x, v.y, v.z, v.yaw, "Smugglers' drop", nearestIsland(v.x, v.z));
     l.conts.push(id);
     this.host.openFor(h.pid, id);
-    this.radio('drop', `${h.name} cracked the smugglers' drop ${v.where}.`);
+    this.radio('drop', `${h.name} cracked the smugglers' drop ${this.said(v)}.`);
   }
 
   // ── buoy extraction ──
@@ -305,7 +333,7 @@ export class EventDirector {
   onBuoyExtract(pid: number, name: string, value: number): void {
     this.stats.extracted++;
     const b = [...this.live.values()].find((l) => l.view.kind === 'buoy');
-    if (b && value > 0) this.radio('buoy', `${name} banked a haul at the buoy ${b.view.where}.`);
+    if (b && value > 0) this.radio('buoy', `${name} banked a haul at the buoy ${this.said(b.view)}.`);
   }
 
   // ── squall wash-up ──
@@ -320,7 +348,7 @@ export class EventDirector {
     for (const b of picks) {
       const id = this.nextId++;
       const cont = this.host.addContainer('crate_wood', SQUALL.washTier, b.x, b.y, b.z, b.yaw, 'Storm-washed crate', b.island);
-      const where = placeName(b.x, b.z); places.add(where);
+      const where = placeName(b.x, b.z); places.add(placeName(b.x, b.z, true));
       this.live.set(id, { view: { id, kind: 'drop', state: 'claimed', name: 'Storm-washed crate', where, x: b.x, y: b.y, z: b.z, yaw: b.yaw, r: 2, tA: t, t0: t, t1: t + SQUALL.washLifeS, who: 'wash' }, conts: [cont], guards: null, pry: new Map() });
       this.stats.washed++;
     }
@@ -352,10 +380,10 @@ export class EventDirector {
     // One marker per carrier: refresh it.
     for (const l of this.live.values()) if (l.view.kind === 'flare' && l.view.pid === h.pid) { this.live.delete(l.view.id); }
     const id = this.nextId++;
-    const where = placeName(h.x, h.z);
+    const where = placeName(h.x, h.z); const said = placeName(h.x, h.z, true);
     this.live.set(id, { view: { id, kind: 'flare', state: 'active', name: EVENT_NAMES.flare, where, x: Math.round(h.x), y: Math.round(h.y * 10) / 10, z: Math.round(h.z), yaw: 0, r: 0, tA: t, t0: t, t1: t + FLARE.showS, pid: h.pid, who: h.name }, conts: [], guards: null, pry: new Map() });
     this.stats.flares++; this.dirty = true;
-    if (first) for (const o of this.host.humans()) if (o.pid !== h.pid) this.host.send(o.pid, { t: 'wev', radio: [{ kind: 'flare', text: `Red smoke ${where}. Someone's hauling heavy cargo (about ${Math.round(value / 50) * 50}).` }] });
+    if (first) for (const o of this.host.humans()) if (o.pid !== h.pid) this.host.send(o.pid, { t: 'wev', radio: [{ kind: 'flare', text: `Red smoke ${said}. Someone's hauling heavy cargo (about ${Math.round(value / 50) * 50}).` }] });
   }
 
   /** Tests / debug: move an event's clock `s` seconds ahead (its times shift earlier). */

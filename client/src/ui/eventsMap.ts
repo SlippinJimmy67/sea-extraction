@@ -108,14 +108,17 @@ export class EventsMap {
       g.beginPath(); g.moveTo(p, 0); g.lineTo(p, S); g.moveTo(0, p); g.lineTo(S, p); g.stroke();
       if (k < 12) { g.textAlign = 'center'; g.fillText('ABCDEFGHIJKL'[k], p + S / 24, 12); g.textAlign = 'left'; g.fillText(String(k + 1), 4, p + S / 24 + 4); }
     }
-    // Island names.
+    // Island names. play7: every label / marker drawn is an obstacle for the event labels placed below.
+    const taken: number[][] = [];
+    const block = (cx: number, by: number, text: string) => { const w = g.measureText(text).width; taken.push([cx - w / 2 - 2, by - 12, cx + w / 2 + 2, by + 4]); };
     g.textAlign = 'center';
     for (const i of ISLANDS) {
       const [x, y] = P(i.x, i.z); const homeIsl = i.kind === 'homestead';
-      if (homeIsl && i.id !== home) { g.font = "600 11px 'Barlow Condensed', sans-serif"; this.label(g, i.name.toUpperCase(), x, y + i.radius * M + 12, 'rgba(236,230,214,.42)'); continue; }
-      if (i.id === home) { g.fillStyle = '#6fa59d'; g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.fill(); g.font = "700 14px 'Barlow Condensed', sans-serif"; this.label(g, 'HOME', x, y + i.radius * M + 15, '#8fc5bc'); continue; }
+      if (homeIsl && i.id !== home) { g.font = "600 11px 'Barlow Condensed', sans-serif"; this.label(g, i.name.toUpperCase(), x, y + i.radius * M + 12, 'rgba(236,230,214,.42)'); block(x, y + i.radius * M + 12, i.name.toUpperCase()); continue; }
+      if (i.id === home) { g.fillStyle = '#6fa59d'; g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.fill(); g.font = "700 14px 'Barlow Condensed', sans-serif"; this.label(g, 'HOME', x, y + i.radius * M + 15, '#8fc5bc'); block(x, y + i.radius * M + 15, 'HOME'); taken.push([x - 7, y - 7, x + 7, y + 7]); continue; }
       g.font = `700 ${i.tier >= 3 ? 17 : 15}px 'Barlow Condensed', sans-serif`;
-      this.label(g, i.name.toUpperCase().split('').join(String.fromCharCode(8202)), x, y + Math.max(14, i.radius * M * 0.9) + 14, '#ece6d6');
+      const nm = i.name.toUpperCase().split('').join(String.fromCharCode(8202));
+      this.label(g, nm, x, y + Math.max(14, i.radius * M * 0.9) + 14, '#ece6d6'); block(x, y + Math.max(14, i.radius * M * 0.9) + 14, nm);
     }
     // Events.
     const tags: { x: number; y: number; name: string; sub: string; c: string }[] = [];
@@ -130,7 +133,7 @@ export class EventsMap {
         g.strokeStyle = 'rgba(160,180,200,.45)'; g.beginPath(); g.moveTo(x, y); g.lineTo(x2, y2); g.stroke();
         const a = Math.atan2(y2 - y, x2 - x); g.fillStyle = 'rgba(160,180,200,.8)';
         g.beginPath(); g.moveTo(x + Math.cos(a) * (e.sq.r * M + 12), y + Math.sin(a) * (e.sq.r * M + 12)); g.lineTo(x + Math.cos(a + 2.6) * 9 + Math.cos(a) * (e.sq.r * M + 4), y + Math.sin(a + 2.6) * 9 + Math.sin(a) * (e.sq.r * M + 4)); g.lineTo(x + Math.cos(a - 2.6) * 9 + Math.cos(a) * (e.sq.r * M + 4), y + Math.sin(a - 2.6) * 9 + Math.sin(a) * (e.sq.r * M + 4)); g.fill();
-        g.font = "700 13px 'Barlow Condensed', sans-serif"; this.label(g, `SQUALL · ${tm ? `${tm[0].toUpperCase()} ${mmss(tm[1])}` : ''}`, x, y + 4, '#c4d2de');
+        g.font = "700 13px 'Barlow Condensed', sans-serif"; const sl = `SQUALL · ${tm ? `${tm[0].toUpperCase()} ${mmss(tm[1])}` : ''}`; this.label(g, sl, x, y + 4, '#c4d2de'); block(x, y + 4, sl);
         continue;
       }
       if (e.kind === 'flare' && e.pid === myId) continue;
@@ -142,23 +145,37 @@ export class EventsMap {
       if (e.kind === 'flare') { g.globalAlpha = 0.35 + 0.4 * pulse; g.beginPath(); g.arc(0, 0, 10, 0, Math.PI * 2); g.fill(); g.globalAlpha = 1; g.beginPath(); g.arc(0, 0, 4.5, 0, Math.PI * 2); g.fill(); g.stroke(); }
       else { g.rotate(Math.PI / 4); g.strokeRect(-6, -6, 12, 12); g.fillRect(-6, -6, 12, 12); }
       g.restore();
+      taken.push([x - 9, y - 9, x + 9, y + 9]); // the marker itself
       const name = e.kind === 'flare' ? `RED SMOKE · ${(e.who ?? '').toUpperCase()}` : e.name.toUpperCase();
       const sub = tm ? (e.kind === 'flare' ? `${Math.floor(tm[1])} S AGO` : `${tm[0].toUpperCase()} ${mmss(tm[1])}${me ? ` · ${dist(Math.hypot(e.x - me.x, e.z - me.z)).toUpperCase()}` : ''}`) : '';
       tags.push({ x, y, name, sub, c });
     }
-    // Event labels: greedy placement so clustered events stay readable (events6).
-    const taken: number[][] = [];
+    // Event labels. play7: collision-avoiding placement against island names, HOME, the squall label, every marker
+    // and the labels already placed: the four slots around the marker first, then rings further out (8 bearings each)
+    // with a leader line back to the marker, so a cluster of events fans out instead of piling up.
+    if (me) { const [mx, my] = P(me.x, me.z); taken.push([mx - 9, my - 9, mx + 9, my + 9]); }
     const hit = (r: number[]) => taken.some((o) => r[0] < o[2] && r[2] > o[0] && r[1] < o[3] && r[3] > o[1]);
+    const inside = (r: number[]) => r[0] > 2 && r[2] < S - 2 && r[1] > 14 && r[3] < S - 2;
+    tags.sort((a, b) => a.y - b.y || a.x - b.x);
     for (const l of tags) {
       g.font = "700 13px 'Barlow Condensed', sans-serif"; const wn = g.measureText(l.name).width;
       g.font = "600 12px 'Barlow Condensed', sans-serif"; const ws = l.sub ? g.measureText(l.sub).width : 0;
       const w = Math.max(wn, ws) + 6, h = l.sub ? 30 : 16;
-      // Candidate block origins (top-left) around the marker: above, below, right, left, then further out.
-      const cands = [[l.x - w / 2, l.y - 12 - h], [l.x - w / 2, l.y + 11], [l.x + 12, l.y - h / 2], [l.x - 12 - w, l.y - h / 2],
-        [l.x + 12, l.y - 12 - h], [l.x - 12 - w, l.y + 11], [l.x + 12, l.y + 11], [l.x - 12 - w, l.y - 12 - h], [l.x - w / 2, l.y - 46 - h], [l.x - w / 2, l.y + 45]];
+      const cands: [number, number, boolean][] = [[l.x - w / 2, l.y - 12 - h, false], [l.x - w / 2, l.y + 11, false], [l.x + 12, l.y - h / 2, false], [l.x - 12 - w, l.y - h / 2, false]];
+      for (const R of [34, 52, 72, 96, 124, 156]) for (let k = 0; k < 8; k++) {
+        const a = -Math.PI / 2 + (k * Math.PI) / 4 + (R % 2 ? 0.2 : 0); const cx = l.x + Math.cos(a) * R, cy = l.y + Math.sin(a) * R * 0.8;
+        cands.push([cx - w / 2, cy - h / 2, true]);
+      }
       let at = cands[0];
-      for (const cnd of cands) { const r = [cnd[0], cnd[1], cnd[0] + w, cnd[1] + h]; if (!hit(r) && r[0] > 2 && r[2] < S - 2 && r[1] > 14 && r[3] < S - 2) { at = cnd; break; } }
+      for (const c of cands) { const r = [c[0], c[1], c[0] + w, c[1] + h]; if (!hit(r) && inside(r)) { at = c; break; } }
       taken.push([at[0], at[1], at[0] + w, at[1] + h]);
+      if (at[2]) { // leader line from the marker to the nearest point of the label block
+        const nx = Math.max(at[0], Math.min(l.x, at[0] + w)), ny = Math.max(at[1], Math.min(l.y, at[1] + h));
+        const d = Math.hypot(nx - l.x, ny - l.y) || 1;
+        g.strokeStyle = 'rgba(8,14,18,.8)'; g.lineWidth = 3; g.beginPath(); g.moveTo(l.x + ((nx - l.x) / d) * 9, l.y + ((ny - l.y) / d) * 9); g.lineTo(nx, ny); g.stroke();
+        g.strokeStyle = l.c; g.lineWidth = 1.2; g.beginPath(); g.moveTo(l.x + ((nx - l.x) / d) * 9, l.y + ((ny - l.y) / d) * 9); g.lineTo(nx, ny); g.stroke();
+        g.fillStyle = 'rgba(10,15,18,.72)'; g.fillRect(at[0], at[1], w, h);
+      }
       const cx = at[0] + w / 2; g.textAlign = 'center';
       g.font = "700 13px 'Barlow Condensed', sans-serif"; this.label(g, l.name, cx, at[1] + 12, l.c);
       if (l.sub) { g.font = "600 12px 'Barlow Condensed', sans-serif"; this.label(g, l.sub, cx, at[1] + 27, 'rgba(236,230,214,.8)'); }

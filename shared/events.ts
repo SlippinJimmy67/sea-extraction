@@ -58,7 +58,22 @@ export const EVENT_TUNING = {
   weights: { barge: 3, drop: 3, buoy: 2, squall: 2 } as Record<'barge' | 'drop' | 'buoy' | 'squall', number>,
   /** A second concurrent event must be at least this far from the first (m). */
   minSeparation: 500,
+  /** play7: events keep at least this far from every homestead (m), unless no site is left. */
+  homeClear: 350,
+  /** play7: hard floor between two live events, also for debug / autotest starts (m). */
+  minSpacing: 350,
+  /** play7: radio calls are queued at least this far apart (s). */
+  radioGapS: 7,
 };
+/** play7: concurrent scheduled events for a human count: 1 (1-3 players), 2 (4-7), 3 (8+). */
+export function maxConcurrentEvents(humans: number): number {
+  return humans <= 0 ? 0 : humans >= 8 ? 3 : humans >= EVENT_TUNING.twoAt ? 2 : 1;
+}
+/** play7: distance from (x, z) to the nearest homestead (m). */
+export function homeDistance(x: number, z: number): number {
+  let d = Infinity; for (const i of ISLANDS) if (i.kind === 'homestead') d = Math.min(d, Math.hypot(x - i.x, z - i.z) - i.radius);
+  return d;
+}
 export const BARGE = {
   /** Lifetime from appearing to sinking (s); the last `sinkS` it lists and the radio warns. */
   lifeS: 420, sinkS: 60,
@@ -117,14 +132,19 @@ export const EVENT_COLOR: Record<EventKind, string> = { barge: '#d08a4a', drop: 
 
 // ───────────────────────── places ─────────────────────────
 const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
-/** "east of Palm Cay" / "off Fort Calloway" / "at Bone Cay" for radio lines. North = -Z. */
-export function placeName(x: number, z: number): string {
+const COMPASS_SHORT = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+/**
+ * Where an event is, relative to the nearest landmark island. North = -Z.
+ * play7: short by default for cards, compass and chart ("SW of The Hollow", "off Palm Cay"; never ellipsized);
+ * `long` spells the bearing out for radio lines ("south-west of The Hollow").
+ */
+export function placeName(x: number, z: number, long = false): string {
   let best = ISLANDS[0]; let bd = Infinity;
   for (const i of ISLANDS) { if (i.kind === 'homestead') continue; const d = Math.hypot(x - i.x, z - i.z) - i.radius; if (d < bd) { bd = d; best = i; } }
   if (bd < 12) return `at ${best.name}`;
   if (bd < 70) return `off ${best.name}`;
   const a = Math.atan2(x - best.x, -(z - best.z)); const k = ((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8;
-  return `${COMPASS[k]} of ${best.name}`;
+  return `${(long ? COMPASS : COMPASS_SHORT)[k]} of ${best.name}`;
 }
 
 // ───────────────────────── barge geometry ─────────────────────────
