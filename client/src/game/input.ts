@@ -1,5 +1,6 @@
 /** OWNER: gameplay worker. Keyboard/mouse input with pointer lock, plus a scripted source for ?autotest. */
 import { BTN } from '@shared/sim/types';
+import { actionOf, binds, capture, type Action } from '../ui/keybinds'; // polish5: remappable controls
 
 export interface InputSource {
   /** Movement axes: mx strafe (+right), mz forward. */
@@ -28,7 +29,6 @@ export class KeyboardMouseInput implements InputSource {
   private dx = 0; private dy = 0;
   private pulses = 0;
   private crouchToggle = false;
-  private aim = false; private fire = false;
   private selSlot: number | undefined = undefined;
   onUiKey: ((code: string) => void) | null = null;
   uiOpen = false;
@@ -42,29 +42,32 @@ export class KeyboardMouseInput implements InputSource {
     const on = <K extends keyof WindowEventMap>(t: K, f: (e: WindowEventMap[K]) => void, target: Window | Document = window) => {
       target.addEventListener(t, f as EventListener); this.off.push(() => target.removeEventListener(t, f as EventListener));
     };
-    on('keydown', (e) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
-      if (e.code === 'Tab' || e.code === 'F1' || (this.uiOpen && (e.code === 'Escape' || e.code === 'KeyE'))) {
-        e.preventDefault(); if (!e.repeat) this.onUiKey?.(e.code); return;
+    // polish5: every gameplay key goes through the binding table (ui/keybinds.ts); mouse buttons are 'Mouse<n>'.
+    const press = (code: string, repeat: boolean, e?: Event) => {
+      const a = actionOf(code);
+      if (a === 'inventory' || a === 'help' || (this.uiOpen && (code === 'Escape' || a === 'interact'))) {
+        e?.preventDefault(); if (!repeat) this.onUiKey?.(a === 'inventory' ? 'Tab' : a === 'help' ? 'F1' : a === 'interact' ? 'KeyE' : code); return;
       }
-      if (!this.active) return;
-      if (e.repeat) return;
-      if (/^Digit[1-4]$/.test(e.code)) this.selSlot = +e.code.slice(5) - 1;
-      this.keys.add(e.code);
-      if (e.code === 'KeyE') this.pulses |= BTN.INTERACT;
-      if (e.code === 'Space') { this.pulses |= BTN.JUMP; e.preventDefault(); }
-      if (e.code === 'KeyC' || e.code === 'ControlLeft') this.crouchToggle = !this.crouchToggle;
-      if (e.code === 'KeyR') this.pulses |= BTN.RELOAD;
+      if (!this.active || repeat) return;
+      this.keys.add(code);
+      if (a && /^slot[1-4]$/.test(a)) this.selSlot = +a.slice(4) - 1;
+      if (a === 'interact') this.pulses |= BTN.INTERACT;
+      if (a === 'jump') { this.pulses |= BTN.JUMP; e?.preventDefault(); }
+      if (a === 'crouch') this.crouchToggle = !this.crouchToggle;
+      if (a === 'reload') this.pulses |= BTN.RELOAD;
+      if (a === 'fire') this.pulses |= BTN.FIRE;
+      if (code === 'Tab' || code === 'Space' || code.startsWith('Arrow')) e?.preventDefault();
+    };
+    on('keydown', (e) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || capture.on) return;
+      if (e.code === 'Tab' || e.code === 'F1') e.preventDefault();
+      press(e.code, e.repeat, e);
     });
     on('keyup', (e) => { this.keys.delete(e.code); });
-    on('blur', () => { this.keys.clear(); this.aim = this.fire = false; });
+    on('blur', () => { this.keys.clear(); });
     on('mousemove', (e) => { if (this.locked || this.allowUnlocked) { this.dx += e.movementX; this.dy += e.movementY; } });
-    on('mousedown', (e) => {
-      if (!this.active) return;
-      if (e.button === 2) this.aim = true;
-      if (e.button === 0) { this.fire = true; this.pulses |= BTN.FIRE; }
-    });
-    on('mouseup', (e) => { if (e.button === 2) this.aim = false; if (e.button === 0) this.fire = false; });
+    on('mousedown', (e) => { if (capture.on) return; if (this.active) press(`Mouse${e.button}`, false, e); });
+    on('mouseup', (e) => { this.keys.delete(`Mouse${e.button}`); });
     on('contextmenu', (e) => e.preventDefault());
     on('wheel', (e) => {
       if (!this.active) return;
@@ -72,7 +75,7 @@ export class KeyboardMouseInput implements InputSource {
     });
     const plc = () => {
       this.locked = document.pointerLockElement === this.canvas;
-      if (!this.locked) { this.keys.clear(); this.aim = this.fire = false; }
+      if (!this.locked) this.keys.clear();
       this.onLockChange(this.locked);
     };
     document.addEventListener('pointerlockchange', plc); this.off.push(() => document.removeEventListener('pointerlockchange', plc));
@@ -88,26 +91,26 @@ export class KeyboardMouseInput implements InputSource {
     try { const r = el.requestPointerLock({ unadjustedMovement: true }); if (r && 'catch' in r) r.catch(() => el.requestPointerLock()); } catch { el.requestPointerLock(); }
   }
 
+  private down(a: Action): boolean { for (const k of binds()[a]) if (this.keys.has(k)) return true; return false; }
   move(): { mx: number; mz: number } {
-    const k = this.keys;
-    const mx = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
-    const mz = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0);
+    const mx = (this.down('right') ? 1 : 0) - (this.down('left') ? 1 : 0);
+    const mz = (this.down('forward') ? 1 : 0) - (this.down('back') ? 1 : 0);
     return { mx, mz };
   }
   buttons(): number {
-    const k = this.keys; let b = this.pulses;
-    if (k.has('Space')) b |= BTN.JUMP;
-    if (k.has('ShiftLeft') || k.has('ShiftRight')) b |= BTN.SPRINT;
-    if (k.has('KeyE')) b |= BTN.INTERACT;
+    let b = this.pulses;
+    if (this.down('jump')) b |= BTN.JUMP;
+    if (this.down('sprint')) b |= BTN.SPRINT;
+    if (this.down('interact')) b |= BTN.INTERACT;
     if (this.crouchToggle) b |= BTN.CROUCH;
-    if (this.aim) b |= BTN.AIM;
-    if (this.fire) b |= BTN.FIRE;
+    if (this.down('aim')) b |= BTN.AIM;
+    if (this.down('fire')) b |= BTN.FIRE;
     return b;
   }
   /** Sprinting cancels crouch toggle, like most shooters. */
   consumePulses(): void {
     this.pulses = 0;
-    if (this.crouchToggle && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'))) this.crouchToggle = false;
+    if (this.crouchToggle && this.down('sprint')) this.crouchToggle = false;
   }
   takeLook(): [number, number] { const r: [number, number] = [this.dx, this.dy]; this.dx = this.dy = 0; return r; }
   dispose(): void { for (const f of this.off) f(); }

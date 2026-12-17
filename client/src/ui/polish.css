@@ -1,0 +1,95 @@
+/* OWNER: polish5. Main menu logotype, settings / credits sheets, first-run hint cards. Same language as style.css:
+   condensed stencil type, off-white on translucent dark, rust accent, thin rules, no gradients-for-show. */
+
+/* ---------- logotype ---------- */
+.logo { display: flex; flex-direction: column; align-items: flex-start; margin: 0; }
+.logo-word { display: flex; align-items: flex-end; font-size: 96px; font-weight: 700; letter-spacing: 0.075em; line-height: 0.86; text-transform: uppercase;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.35); }
+.logo-word .w { color: var(--rust); }
+.logo-mark { width: 412px; height: 34px; margin: 8px 0 0 0; opacity: 0.8; }
+.logo-mark path { fill: none; stroke: var(--ink); stroke-linecap: round; }
+.menu-sub { margin-top: 10px !important; }
+.menu-btn kbd { font-family: var(--font); }
+.menu-foot { display: flex; gap: 18px; }
+.menu-foot b { color: var(--ink-dim); font-weight: 600; }
+
+/* ---------- join history ---------- */
+.join-hist { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.join-hist .chip { display: inline-flex; align-items: center; gap: 2px; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--line); color: var(--ink);
+  font-family: var(--font); font-size: 15px; letter-spacing: 0.05em; padding: 3px 4px 3px 9px; cursor: pointer; }
+.join-hist .chip:hover { border-color: var(--rust); }
+.join-hist .chip i { font-style: normal; color: var(--ink-faint); padding: 0 5px; }
+.join-hist .chip i:hover { color: var(--red); }
+.join-hist .lbl { width: 100%; font-size: 12px; letter-spacing: 0.2em; color: var(--ink-faint); text-transform: uppercase; }
+
+/* ---------- sheets (settings, credits) ---------- */
+.sheet { position: absolute; inset: 0; display: none; pointer-events: auto; background: rgba(6, 10, 13, 0.6); backdrop-filter: blur(6px); z-index: 30; }
+.sheet.show { display: flex; align-items: center; justify-content: center; }
+.sheet-box { width: min(860px, 92vw); height: min(640px, 88vh); background: rgba(12, 17, 20, 0.92); border-top: 2px solid var(--rust); display: flex; flex-direction: column;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45); }
+.sheet-head { display: flex; align-items: baseline; gap: 26px; padding: 18px 26px 0; border-bottom: 1px solid var(--line); }
+.sheet-head h2 { margin: 0 12px 12px 0; font-size: 30px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 700; }
+.sheet-tabs { display: flex; gap: 4px; align-self: flex-end; }
+.sheet-tabs button { background: none; border: none; border-bottom: 2px solid transparent; color: var(--ink-dim); font-family: var(--font); font-size: 17px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase; padding: 6px 12px 10px; cursor: pointer; }
+.sheet-tabs button.on { color: var(--ink); border-bottom-color: var(--rust); }
+.sheet-tabs button:hover { color: var(--ink); }
+.sheet-body { flex: 1; overflow-y: auto; padding: 12px 26px 18px; scrollbar-width: thin; scrollbar-color: var(--ink-faint) transparent; }
+.sheet-foot { display: flex; justify-content: space-between; align-items: center; padding: 12px 26px; border-top: 1px solid var(--line); font-size: 13px; letter-spacing: 0.16em; color: var(--ink-faint); text-transform: uppercase; }
+.sheet-btn { background: var(--rust); color: #1a1310; border: none; font-family: var(--font); font-weight: 700; font-size: 16px; letter-spacing: 0.16em; text-transform: uppercase; padding: 8px 18px; cursor: pointer; }
+.sheet-btn.ghost { background: none; color: var(--ink-dim); border: 1px solid var(--line); }
+.sheet-btn.ghost:hover { color: var(--ink); border-color: var(--ink-dim); }
+
+.set-sec { font-size: 13px; letter-spacing: 0.26em; color: var(--rust); text-transform: uppercase; font-weight: 700; margin: 16px 0 4px; }
+.set-row { display: grid; grid-template-columns: 1fr 300px; align-items: center; gap: 16px; padding: 7px 0; border-bottom: 1px solid rgba(236, 230, 214, 0.07); }
+.set-row > span { font-size: 17px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; color: var(--ink); }
+.set-row > span small { display: block; font-size: 13px; letter-spacing: 0.04em; text-transform: none; color: var(--ink-faint); font-weight: 500; }
+.set-ctl { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.set-ctl input[type=range] { width: 200px; accent-color: var(--rust); }
+.set-ctl output { width: 46px; text-align: right; font-size: 16px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.set-ctl input[type=text] { width: 100%; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); color: var(--ink); font-family: var(--font); font-size: 17px; padding: 5px 8px; letter-spacing: 0.05em; }
+.seg { display: inline-flex; border: 1px solid var(--line); }
+.seg button { background: none; border: none; color: var(--ink-dim); font-family: var(--font); font-size: 15px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; padding: 5px 14px; cursor: pointer; }
+.seg button.on { background: rgba(200, 105, 60, 0.9); color: #1a1310; }
+.seg button:not(.on):hover { color: var(--ink); }
+.tog { width: 46px; height: 22px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.35); position: relative; cursor: pointer; padding: 0; }
+.tog::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: var(--ink-dim); transition: left 0.15s, background 0.15s; }
+.tog.on { border-color: var(--rust); }
+.tog.on::after { left: 27px; background: var(--rust); }
+.bind { min-width: 92px; height: 28px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line); color: var(--ink); font-family: var(--font); font-size: 15px; font-weight: 600;
+  letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; padding: 0 10px; }
+.bind:hover { border-color: var(--ink-dim); }
+.bind.alt { min-width: 60px; color: var(--ink-dim); }
+.bind.wait { border-color: var(--rust); color: var(--rust); animation: bindpulse 1s infinite; }
+.bind.dup { border-color: var(--red); }
+@keyframes bindpulse { 50% { opacity: 0.55; } }
+
+/* ---------- credits ---------- */
+.credits { font-size: 15px; line-height: 1.45; color: var(--ink-dim); letter-spacing: 0.02em; user-select: text; }
+.credits h3 { font-size: 20px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink); margin: 22px 0 6px; font-weight: 700; }
+.credits h4 { font-size: 15px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--rust); margin: 16px 0 4px; font-weight: 700; }
+.credits p { margin: 4px 0; }
+.credits ul { margin: 4px 0; padding-left: 16px; }
+.credits li { margin: 3px 0; }
+.credits code { font-family: var(--font); color: var(--ink); }
+.credits b { color: var(--ink); font-weight: 600; }
+.credits .lead { font-size: 18px; color: var(--ink); margin: 6px 0 14px; }
+
+/* ---------- first-run hint cards ---------- */
+.tut { position: absolute; right: 26px; top: 120px; width: 300px; background: var(--panel-strong); border-left: 2px solid var(--rust); padding: 12px 16px 12px;
+  pointer-events: auto; transition: opacity 0.35s, transform 0.35s; opacity: 0; transform: translateX(14px); text-shadow: none; z-index: 6; }
+.tut.show { opacity: 1; transform: none; }
+.tut .step { font-size: 12px; letter-spacing: 0.24em; color: var(--rust); text-transform: uppercase; font-weight: 700; display: flex; justify-content: space-between; }
+.tut .step i { font-style: normal; color: var(--ink-faint); }
+.tut h3 { margin: 4px 0 6px; font-size: 22px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; }
+.tut p { margin: 0; font-size: 15px; line-height: 1.35; color: var(--ink-dim); letter-spacing: 0.02em; }
+.tut p .key { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; margin: 0 2px; border: 1px solid var(--ink-dim);
+  border-radius: 2px; font-size: 12px; font-weight: 700; color: var(--ink); letter-spacing: 0.06em; vertical-align: 1px; }
+.tut .bar { height: 2px; background: var(--line); margin-top: 10px; }
+.tut .bar b { display: block; height: 100%; background: var(--rust); transition: width 0.4s; }
+.tut .skip { position: absolute; right: 10px; bottom: 10px; background: none; border: none; color: var(--ink-faint); font-family: var(--font); font-size: 12px; letter-spacing: 0.18em;
+  text-transform: uppercase; cursor: pointer; padding: 2px 4px; }
+.tut .skip:hover { color: var(--ink); }
+.tut.done { border-left-color: var(--teal); }
+.tut.done .step { color: var(--teal); }
+.hud.modal .tut, .hud.hidden .tut { visibility: hidden; }

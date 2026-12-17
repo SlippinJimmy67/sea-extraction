@@ -28,6 +28,7 @@ import { LoopbackTransport, WsTransport, type Transport } from './net/transport'
 import { getOfflineServer, stopOfflineServer } from './net/offline';
 import { Hud } from './ui/hud';
 import { Menu, desktopBridge, loadSettings } from './ui/menu';
+import { onSettingsChanged, type Settings } from './ui/settings';
 import { LoadingScreen } from './ui/loading';
 import { preload } from './assets/loader';
 import { CRITICAL_ASSETS } from './game/assetsCritical';
@@ -58,7 +59,16 @@ env.holdRender(world.ready); // no half-built frames while the world streams in 
 
 const settings = loadSettings();
 const hud = new Hud(uiRoot);
-audio.setVolume(settings.volume);
+// polish5: settings apply live (audio buses, quality preset, resolution scale, camera, FPS readout).
+function applySettings(s: Settings): void {
+  audio.setVolumes({ master: s.volume, music: s.music, sfx: s.sfx, voice: s.voice });
+  if (!params.has('quality') && env.quality !== s.quality) env.setQuality(s.quality);
+  const pr = Math.min(devicePixelRatio, 2) * s.resScale;
+  if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) { renderer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); }
+  hud.setShowFps(s.showFps || params.get('fps') === '1');
+  if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY };
+}
+onSettingsChanged(applySettings);
 // UI sounds for every menu / pause button.
 uiRoot.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) audio.ui('click'); });
 uiRoot.addEventListener('pointerover', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.contains(e.relatedTarget as Node)) audio.ui('hover'); });
@@ -102,8 +112,8 @@ const menu = new Menu(uiRoot, {
   },
   join: (addr) => { if (!addr) return menu.setError('Enter an address, e.g. 192.168.1.20:7777'); startGame(wsTransport(wsUrl(addr))); },
   quit: () => { const b = desktopBridge(); if (b?.quit) b.quit(); else { window.close(); menu.setError('Close this tab to quit.'); } },
-  settingsChanged: (s) => { Object.assign(settings, s); audio.setVolume(s.volume); if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY }; },
 });
+applySettings(settings);
 menu.onResume = () => { menu.showPause(false); (input as KeyboardMouseInput | null)?.requestLock?.(); };
 menu.onLeave = () => leaveGame();
 
@@ -115,7 +125,7 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   else {
     const kmi = new KeyboardMouseInput(canvas);
     kmi.allowUnlocked = debugCam;
-    kmi.onLockChange = (locked) => { if (game && !menu.visible && !game.uiOpen) menu.showPause(!locked); };
+    kmi.onLockChange = (locked) => { if (game && !menu.visible && !game.uiOpen) { if (!locked) menu.showPause(true); else if (!menu.sheetOpen) menu.showPause(false); } };
     input = kmi;
   }
   const server = transport.kind === 'ws' ? transport.label : 'local';
