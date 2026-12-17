@@ -146,7 +146,7 @@ const HOLLOW_INLET: Cut = { x: 30, z: 158, rx: 11, rz: 34, depth: -5.5 };
 /** Sea-arch tunnel: a steep-walled channel running north under the arch rock (roof is a mesh, see shared/pois.ts). */
 const HOLLOW_TUNNEL: Cut = { x: 30, z: 108, rx: 8.5, rz: 26, depth: -5, bank: 0.25 };
 /** Smugglers' Stair: plunge pool under the waterfall + a stone stair cut up the back-beach scarp. */
-const HOLLOW_POOL: Cut = { x: -183, z: 36, rx: 6, rz: 5, depth: -1.2, bank: 0.35 };
+const HOLLOW_POOL: Cut = { x: -185, z: 37.5, rx: 4.4, rz: 3.8, depth: -1.2, bank: 0.35 }; // cave4: pulled off the door so a dry ledge runs behind the fall
 export const HOLLOW_STAIR: RampDef = { a: [-188, 58], b: [-166.4, 58], ha: 1.6, hb: 16, w: 1.5 };
 
 const SHAPES: Record<string, Shape> = {

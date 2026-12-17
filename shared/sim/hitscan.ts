@@ -5,6 +5,7 @@
  * terrain (sampleHeight raymarch + bisection), scatter colliders (tree trunks, boulders), water (wave surface),
  * and any registered static blockers (shared/sim/colliders.ts).
  */
+import { caveMarchStep } from '../cave'; // cave4
 import { BOATS, hullHalfBeam } from '../boats';
 import { sampleHeight, surfaceAt } from '../world';
 import { waveHeight } from '../waves';
@@ -204,7 +205,7 @@ export function traceRay(ox: number, oy: number, oz: number, dx: number, dy: num
       let prevT = 0;
       while (t < maxT) {
         prevT = t;
-        t = Math.min(maxT, t + clamp(c * 0.6, 0.3, 6));
+        t = Math.min(maxT, t + Math.min(clamp(c * 0.6, 0.3, 6), caveMarchStep(ox + dx * t, oz + dz * t))); // cave4: thin rock between cave voids
         c = above(t);
         if (c < 0) break;
         if (t >= maxT) break;

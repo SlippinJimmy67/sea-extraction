@@ -25,6 +25,16 @@ export function caveRoofTop(x: number, z: number): number {
   const T = sampleTopHeight(x, z);
   return caveCeil(x, z) < T - MIN_THICK ? T : -Infinity;
 }
+/** The cave is open to the sky at (x, z) (entrance mouths, the ravine slot, the sinkhole shaft). */
+export function caveSkyOpen(x: number, z: number): boolean {
+  return caveDV(x, z) < ROOF_DV && caveCeil(x, z) >= sampleTopHeight(x, z) - MIN_THICK;
+}
+/** Open to the sky within about r metres of (x, z) (centre + 8 points on the circle). */
+export function caveSkyOpenNear(x: number, z: number, r: number): boolean {
+  if (caveSkyOpen(x, z)) return true;
+  for (let k = 0; k < 8; k++) { const a = k * 0.785398; if (caveSkyOpen(x + Math.cos(a) * r, z + Math.sin(a) * r)) return true; }
+  return false;
+}
 /** Rock underside over (x, z), or Infinity where there is none. */
 export function caveCeilingAt(x: number, z: number): number {
   if (caveDV(x, z) >= ROOF_DV) return Infinity;

@@ -710,7 +710,6 @@ function buildHollow(isl: IslandDef): void {
   S.bot('deckhand', 160, 18, [[158, 18], [186, 18]], 3);
   S.bot('marksman', hp[0], hp[1]);
   S.bot('gunner', rx, rz - 14, [[rx, rz - 30], [rx, rz]]);
-  buildHollowCave(S); // cave4
 }
 
 // cave4: The Hollow's cave network (layout + content authored in shared/cave.ts; The Hollow sits at the origin, rot 0)
@@ -737,6 +736,8 @@ function buildHollowCave(S: Site): void {
     }
   }
   buildCays();
+  // cave4: the cave's content goes last so every existing spot / spawn keeps its index (loot yaw, ids)
+  { const isl = islandById('hollow'); if (isl) buildHollowCave(Site.island('hollow', isl)); }
 })();
 
 // ───────────────────────── queries ─────────────────────────

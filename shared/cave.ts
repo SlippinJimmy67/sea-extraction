@@ -60,12 +60,12 @@ export const CAVE_TUNNELS: Tunnel[] = [
   // Sea Arch channel: continues the roofed tunnel (shared/pois.ts '@tunnel', open end at z 87) north into the lagoon
   { id: 'sea', pts: [[30, 94, -5, 10.4], [30, 80, -5, 10.2], [29, 66, -5, 11], [24, 46, -5, 13]], hMin: 7.5, hMax: 17.5, w: 3, bank: 2 },
   // Mine Adit (east ledge, y 3): rail tunnel with a bend and a collapse, plus a parallel side gallery (loop)
-  { id: 'adit', pts: [[157, 18, 3, 2.7], [140, 18, 3.2, 2.7], [124, 14, 4.2, 2.8], [110, 6, 5.4, 2.7], [100, 1, 6.6, 2.5], [88, -6, 8.2, 2.8], [77, -14, 10, 3], [69, -17, 11, 3.4]], ...ADIT },
-  { id: 'gallery', pts: [[124, 14, 4.2, 2.4], [119, 0, 4.6, 2.4], [108, -10, 6, 2.6], [96, -12, 7.4, 2.4], [88, -6, 8.2, 2.6]], ...ADIT, hMin: 3.0, hMax: 3.8 },
+  { id: 'adit', pts: [[157, 18, 3, 3.0], [140, 18, 3.2, 3.0], [124, 14, 4.2, 3.2], [110, 6, 5.4, 3.0], [100, 1, 6.6, 3.0], [88, -6, 8.2, 3.2], [77, -14, 10, 3.3], [69, -17, 11, 3.6]], ...ADIT },
+  { id: 'gallery', pts: [[124, 14, 4.2, 2.6], [119, 0, 4.6, 2.7], [108, -10, 6, 2.9], [96, -12, 7.4, 2.7], [88, -6, 8.2, 2.8]], ...ADIT, hMin: 3.0, hMax: 3.8 },
   // Ravine Crack (north): from the ravine floor (y ~33) east then south down a tight squeeze to the NW ledge
   { id: 'ravine', pts: [[-10, -103.5, 32.6, 2.8], [-1, -102, 32.2, 2.6], [7, -95, 30.4, 2.3], [9, -86, 27.2, 2.05], [6, -77, 23.6, 2.15], [-2, -69, 19.4, 2.4], [-11, -62, 15, 2.6], [-18, -56, 11.8, 2.9], [-22, -51, 10, 3.2]], ...ROCKT },
   // Smugglers' Stair (west): door behind the waterfall, a store gallery, a carved stair up to the west balcony
-  { id: 'stair', pts: [[-179, 36, 0.4, 2.4], [-162, 37, 0.6, 2.3], [-147, 42, 0.8, 2.4], [-132, 46, 1.0, 3.4], [-118, 39, 1.2, 2.4], [-104, 27, 7.6, 2.2], [-91, 16, 9.4, 2.3], [-76, 9, 11.4, 2.5], [-62, 8, 12, 3]], ...ROCKT },
+  { id: 'stair', pts: [[-187, 33.6, 1.4, 1.7], [-182, 34.6, 0.7, 2.0], [-179, 36, 0.5, 2.5], [-162, 37, 0.6, 2.5], [-147, 42, 0.8, 2.4], [-132, 46, 1.0, 3.4], [-118, 39, 1.2, 2.4], [-104, 27, 7.6, 2.2], [-91, 16, 9.4, 2.3], [-76, 9, 11.4, 2.5], [-62, 8, 12, 3]], ...ROCKT },
 ];
 
 /** Underground lagoon (water 0, bed -5): polyline [x, z, radius] from the sea channel to the sinkhole pool. */
@@ -241,6 +241,16 @@ function bil(g: Float32Array): number {
 export function inCaveBounds(x: number, z: number): boolean { return x > CAVE_X0 && x < CAVE_X1 - 1 && z > CAVE_Z0 && z < CAVE_Z1 - 1; }
 /** Void footprint signed distance (m, negative inside the cave); +99 outside the grid. */
 export function caveDV(x: number, z: number): number { return cell(x, z) ? bil(GDV) : 99; }
+/**
+ * Longest safe step (m) for a ray march through terrain at (x, z): near the cave's walls the rock between two voids can
+ * be thin, so terrain marches (bullets, sight lines) shorten their stride to about half the distance to the wall line.
+ */
+export function caveMarchStep(x: number, z: number): number {
+  if (!cell(x, z)) return Infinity;
+  const v = bil(GDV); const d = Math.abs(v - 0.2);
+  // inside: terrace cliffs and ramps are steep, so never more than 0.8 m
+  return Math.max(0.25, Math.min(d * 0.5, v < 0 ? 0.8 : Infinity));
+}
 /** Cave floor height (only meaningful where caveDV < 0). */
 export function caveFloor(x: number, z: number): number { return cell(x, z) ? bil(GF) : -99; }
 /** Cave ceiling height (rock underside; > the mountain surface where the void is open to the sky). */
@@ -336,7 +346,7 @@ function ropeBridge(a: [number, number, number], b: [number, number, number], sa
 
 function buildContent(): void {
   // ── Smugglers' dock on the lagoon's west shore + camp ──
-  const DY = 1.3;
+  const DY = 1.6;
   for (let i = 0; i < 4; i++) prop('boardwalk', 2.5 + 2 + i * 4, 30.5, Math.PI / 2, { y: DY });
   prop('boardwalk', 20.6, 28.5, 0, { y: DY }); prop('boardwalk', 20.6, 32.5, 0, { y: DY });
   prop('dock_posts', 22.2, 30.5, 0, { y: DY - 0.3, noCol: true });
@@ -345,7 +355,7 @@ function buildContent(): void {
   prop('net_pile', 9.5, 31.4, 0.6, { y: DY, noCol: true }); prop('oil_drum_blue', 20, 26.8, 0, { y: DY });
   prop('dinghy', 14, 35.5, Math.PI / 2 + 0.15, { y: -0.12, noCol: true });
   cache(21, 30.5, 1.2, 3, 'crate', DY);
-  span('walkway', [[0.6, 2.95, 30.5], [4.6, DY, 30.5]], 2.2, false); // gangway down from the bank
+  span('walkway', [[0.4, fy(0.4, 30.5) + 0.05, 30.5], [3.6, DY, 30.5]], 2.2, false); // gangway down from the bank
   // camp on the bank behind the dock
   prop('shack', -12, 31, face(1, -0.15)); cache(-12.6, 30.4, face(1, 0), 4, 'military', fy(-12, 31) + 0.39);
   prop('tarp_camp', -3, 22, face(1, 0.4), { noCol: true }); prop('campfire', 0.5, 25.5, 0, { noCol: true }); light(0.5, fy(0.5, 25.5) + 0.7, 25.5, 'fire', 1.3, 16);
@@ -365,7 +375,7 @@ function buildContent(): void {
   cache(-60.2, -11.4, 0.4, 4, 'military', fy(-60.2, -11.4)); prop('sandbag_wall', -57.6, -9.4, face(1, 0.3), { y: fy(-57.6, -9.4) });
   lamp(-60, -12, 23.5, 2);
   // ── North: NW ledge (ravine arrival), causeway around the sinkhole pool, timber walkway along the north wall ──
-  cache(-28, -53, 0.8, 3, 'chest', 10); post(-19, -48, face(1, 0.6), 10); prop('crate_wood', -26, -47, 0.6, { y: 10 });
+  cache(-27, -52, 0.8, 3, 'chest', fy(-27, -52)); post(-19, -48, face(1, 0.6), 10); prop('crate_wood', -26, -47, 0.6, { y: 10 });
   prop('@outcrop', -2, -42, 2.1, { s: 2, sy: 0.7, y: fy(-2, -42) - 0.4 }); prop('@outcrop', 16, -44, 0.3, { s: 2.4, sy: 0.8, y: fy(16, -44) - 0.4 });
   prop('mine_cart', 8, -40, 0.3); prop('crate_wood', 20, -38, 0.5);
   // ── East floor, the bridge pillar, the east shelf ──
@@ -408,20 +418,20 @@ function buildContent(): void {
   }
   rail.push([adit[adit.length - 1][0], fy(adit[adit.length - 1][0], adit[adit.length - 1][1]), adit[adit.length - 1][1]]);
   CAVE_RAILS.push(rail);
-  prop('mine_cart', 134, 16.4, face(-1, -0.25)); prop('mine_cart', 95, -2.5, face(-1, -0.5), { rz: 0.5 });
+  prop('mine_cart', 134, 16.4, face(-1, -0.25)); prop('mine_cart', 93.4, -5.6, face(-1, -0.4), { rz: 0.35 });
   for (const [x, z, s, r] of [[106, 6.4, 1.6, 0.3], [103.5, 4.6, 1.4, 1.7], [101, 3.4, 1.2, 2.9], [108.6, 7.6, 1.1, 4.4]] as const) prop('@rubble', x, z, r, { s, y: fy(x, z) - 0.1 });
   cache(102.5, -0.2, 0.9, 3, 'sack');
   cache(110, -9.2, 0.2, 3, 'military'); prop('crate_wood', 114, -5, 0.8); prop('barrel', 98, -13, 0);
   lamp(142, 18, 6.4, 1.6); lamp(118, 10, 7.6, 1.6); lamp(92, -4, 11.2, 1.6); lamp(113, -6, 8.4, 1.4); lamp(78, -14, 13.6, 1.6);
   // ── Ravine crack: shoring, a niche cache, a dim lamp at the squeeze ──
-  cache(-0.6, -72.6, 1.2, 3, 'crate'); lamp(8.5, -90, 32.8, 1.2); lamp(-9, -63.5, 18.6, 1.4);
+  cache(0.9, -71.2, 1.2, 3, 'crate'); lamp(8.5, -90, 32.8, 1.2); lamp(-9, -63.5, 18.6, 1.4);
   for (const [x, z, yaw] of [[2, -100, 1.9], [8.4, -88, 0.1], [2, -72, 0.9]] as const) CAVE_TIMBERS.push([x, fy(x, z), z, yaw, 1.3]);
   // ── Smugglers' Stair: the store gallery, carved steps, wall torches ──
   cache(-133, 49, 0.3, 3, 'chest'); cache(-129, 43.4, 1.0, 3, 'sack');
   prop('crate_wood', -136, 44, 0.2); prop('barrel', -135.4, 48.4, 0); prop('barrel', -134.6, 49.4, 0); prop('crate_wood_small', -128, 48.6, 0.6);
   lamp(-132, 46, 4.4, 1.2); lamp(-160, 37, 3.8, 1); lamp(-110, 33, 10.4, 1.2); lamp(-84, 11, 14.2, 1.2); lamp(-66, 8, 16.5, 2.5);
   {
-    const st = CAVE_TUNNELS.find((t) => t.id === 'stair')!.pts; const a = st[4], b = st[5];
+    const st = CAVE_TUNNELS.find((t) => t.id === 'stair')!.pts; const a = st[6], b = st[7];
     const L = Math.hypot(b[0] - a[0], b[1] - a[1]); const n = Math.round((b[2] - a[2]) / 0.3);
     const yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
     for (let i = 0; i < n; i++) { const t = (i + 0.5) / n; const x = lerp(a[0], b[0], t), z = lerp(a[1], b[1], t); CAVE_STEPS.push({ x, z, y: fy(x, z), yaw, w: 3.2 }); }

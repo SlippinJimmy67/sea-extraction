@@ -3,7 +3,8 @@
  * Shared by client (instanced rendering) and server (collision). Pure function of shared/world.ts.
  * Dense, purely visual ground cover (grass tufts) is NOT here — the client generates it near the camera.
  */
-import { ISLANDS, POI_PADS, HOLLOW_ENTRANCES, sampleHeight, surfaceAt, smoothstep, type IslandDef } from './world';
+import { ISLANDS, POI_PADS, HOLLOW_ENTRANCES, sampleTopHeight as sampleHeight, surfaceAt, smoothstep, type IslandDef } from './world'; // cave4: the mountain surface over the cave
+import { caveSkyOpenNear } from './sim/caveRoof'; // cave4
 import { hash2 } from './rng';
 import { POI_CLEARINGS } from './pois';
 import { Noise2D } from './noise';
@@ -61,6 +62,8 @@ function blocked(x: number, z: number, pad: number): boolean {
   if (inClearing(x, z, pad * 0.6)) return true;
   for (const p of POI_PADS) { const d = Math.hypot(x - p.x, z - p.z); if (d < p.radius + pad) return true; }
   for (const e of HOLLOW_ENTRANCES) { if (Math.hypot(x - e.x, z - e.z) < (e.id === 'sinkhole' ? 22 : 9) + pad) return true; }
+  // cave4: nothing grows over the cave's open mouths and shafts
+  if (Math.abs(x) < 200 && Math.abs(z) < 130 && caveSkyOpenNear(x, z, 2.5 + pad)) return true;
   return false;
 }
 
