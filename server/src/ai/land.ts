@@ -99,8 +99,7 @@ export class LandPirate extends PirateBase {
   private routeReady = false;
   private prepareRoute(): void {
     this.routeReady = true;
-    const t0 = performance.now();
-    const nav = this.squad.nav;
+    const nav = this.squad.nav; const w0 = nav.work;
     if (this.patrol) {
       const ok: Vec3[] = [];
       for (const q of this.patrol) {
@@ -111,7 +110,7 @@ export class LandPirate extends PirateBase {
       this.patrol.splice(0, this.patrol.length, ...ok);
       if (ok.length < 2 && this.state === 'patrol' && !this.leader) this.state = 'idle';
     }
-    this.host.pathSpent(performance.now() - t0);
+    this.host.pathSpent(nav.work - w0);
   }
   /** Bot has a path it is trying to follow (tests). */
   get wantsToMove(): boolean { return !!this.goal && !!this.path && this.pathI < this.path.length; }
@@ -430,9 +429,9 @@ export class LandPirate extends PirateBase {
   }
   private plan(): void {
     const g = this.goal!; this.goalTick = this.tick;
-    const t0 = performance.now();
+    const w0 = this.squad.nav.work;
     const path = this.squad.nav.findPath(this.pos[0], this.pos[1], this.pos[2], g[0], g[1], g[2]);
-    this.host.pathSpent(performance.now() - t0);
+    this.host.pathSpent(this.squad.nav.work - w0);
     this.path = path ?? []; this.pathI = 0;
     if (!path) { this.failGoal = g; this.failUntil = this.tick + SIM_HZ * 2; this.goal = null; this.planFails++; }
   }

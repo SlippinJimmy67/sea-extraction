@@ -305,7 +305,8 @@ export class PirateDirector implements Host {
   awakeBots(): number { let n = 0; for (const g of this.garrisons) if (g.awake) n += g.alive; return n; }
 }
 
-/** Per-tick A* budget (ms) across all land pirates: spreads wake-up route checks and replans over ticks. */
-const PATH_MS_PER_TICK = 1.5;
+/** Per-tick A* budget across all land pirates, in deterministic work units (node expansions + 50 per search) so
+ *  pathing behaves identically on any machine (a wall-clock budget starved bots on slow CI runners). */
+const PATH_MS_PER_TICK = 12000;
 function now(): number { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
 export type { PlayerState };

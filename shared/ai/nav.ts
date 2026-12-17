@@ -62,6 +62,8 @@ export class NavGrid {
   private comp: Int32Array; private nextComp = 1;
   /** Searches answered by the component labels / run in full (perf). */
   fastFails = 0; searches = 0;
+  /** Deterministic A* work counter (node expansions + per-search overhead) for machine-independent budgets. */
+  work = 0;
 
   constructor(x0: number, z0: number, x1: number, z1: number) {
     this.x0 = Math.floor(x0); this.z0 = Math.floor(z0);
@@ -223,7 +225,7 @@ export class NavGrid {
     if (s < 0 || t < 0) return null;
     if (s === t) return [{ x: this.nodeX(t), y: this.ny[t], z: this.nodeZ(t), node: t }];
     if (this.comp[s] !== 0 && this.comp[s] !== this.comp[t]) { this.fastFails++; return null; }
-    this.searches++;
+    this.searches++; this.work += 50;
     const st = ++this.stamp;
     const heap = new Heap();
     const txw = this.nodeX(t), tyw = this.ny[t], tzw = this.nodeZ(t);
@@ -236,6 +238,7 @@ export class NavGrid {
       this.closed[n] = st;
       if (n === t) { found = true; break; }
       if (++expand > maxExpand) break;
+      this.work++;
       const gn = this.g[n];
       for (let d = 0; d < 8; d++) {
         const m = this.neighbour(n, d); if (m < 0 || this.closed[m] === st) continue;
