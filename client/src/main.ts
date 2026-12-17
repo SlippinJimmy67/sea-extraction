@@ -33,6 +33,7 @@ import { LoadingScreen } from './ui/loading';
 import { preload } from './assets/loader';
 import { CRITICAL_ASSETS } from './game/assetsCritical';
 import { audio } from './audio/audio';
+import { PerfHost, BENCH } from './render/perfHost'; // perf6
 let reverbZone: 'open' | 'interior' | 'cave' = 'open';
 import { BOAT_TYPES, type BoatType } from '@shared/boats';
 import type { DebugJoin } from '@shared/protocol';
@@ -61,14 +62,14 @@ const env = createEnvironment(renderer, scene);
 const world = createWorldVisuals(scene, renderer);
 env.holdRender(world.ready); // no half-built frames while the world streams in (loading screen covers the canvas)
 
+// perf6: GPU detection + Auto quality, dynamic resolution, frame cap, culling, ?perf=1 / F3 overlay, ?bench=1
+const perfHost = new PerfHost({ renderer, scene, env, world, camera, game: () => game });
 const settings = loadSettings();
 const hud = new Hud(uiRoot);
 // polish5: settings apply live (audio buses, quality preset, resolution scale, camera, FPS readout).
 function applySettings(s: Settings): void {
   audio.setVolumes({ master: s.volume, music: s.music, sfx: s.sfx, voice: s.voice });
-  if (!params.has('quality') && env.quality !== s.quality) env.setQuality(s.quality);
-  const pr = Math.min(devicePixelRatio, 2) * s.resScale;
-  if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) { renderer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); }
+  perfHost.applyGraphics(s); // perf6: quality (Auto / preset), AA, pixel ratio (preset cap × scale × dynamic)
   hud.setShowFps(s.showFps || params.get('fps') === '1');
   if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY };
 }
@@ -83,7 +84,7 @@ let menuCam = true;
 
 const autotest = params.get('autotest');
 const boatParam = params.get('boat') as BoatType | null;
-const debugCam = params.get('debugcam') === '1';
+const debugCam = params.get('debugcam') === '1' || BENCH; // perf6: ?bench=1 drives a detached camera
 const offline = params.get('offline') === '1';
 const serverUrl = params.get('server');
 
@@ -136,7 +137,7 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   const server = transport.kind === 'ws' ? transport.label : 'local';
   game = new Game({
     scene, camera, env, transport, name: settings.name, token: autotest ? '' : loadToken(server), debug, input, hud, debugCam,
-    onReady: () => { if (!scripted) markReady(); },
+    onReady: () => { if (!scripted) markReady(); if (BENCH) void world.ready.then(() => setTimeout(() => perfHost.startBench(), 1000)); }, // perf6
     reconnect: transport.kind === 'ws' ? () => new WsTransport(transport.label) : undefined,
     onToken: autotest ? undefined : (t) => saveToken(server, t),
   });
@@ -166,13 +167,17 @@ async function boot(): Promise<void> {
   if (envOnly) return;
   const ls = new LoadingScreen(uiRoot);
   const ui = new URLSearchParams(location.search).get('shot') === 'loading';
-  ls.set('world', 0, 'Charting the islands'); ls.set('assets', 0);
-  let worldDone = false; let fake = 0;
-  const tick = setInterval(() => { if (!worldDone) { fake += (0.92 - fake) * 0.06; ls.set('world', fake); } }, 100);
+  // perf6: weighted parts (world build dominates), world progress from this machine's last boot time, shader warm-up
+  ls.set('world', 0, 'Charting the islands', 6); ls.set('assets', 0, undefined, 2); ls.set('shaders', 0, undefined, 2);
+  let worldDone = false; const tB = performance.now(); const expect = perfHost.expectedWorldMs();
+  const tick = setInterval(() => { if (!worldDone) ls.set('world', Math.min(0.95, (performance.now() - tB) / expect)); }, 100);
   const assets = preload(CRITICAL_ASSETS, (d, n) => ls.set('assets', d / n, worldDone ? 'Mustering the crew' : undefined));
-  await world.ready; worldDone = true; ls.set('world', 1, 'Mustering the crew');
-  await assets; clearInterval(tick);
-  ls.set('assets', 1, 'Casting off');
+  await world.ready; worldDone = true; ls.set('world', 1, 'Mustering the crew'); const tW = performance.now();
+  await assets; clearInterval(tick); const tA = performance.now();
+  ls.set('assets', 1, 'Readying the guns');
+  await perfHost.prepare((f) => ls.set('shaders', f)); // far LODs + shader warm-up (water, cave, gunfire)
+  perfHost.bootDone({ worldMs: tW - tB, assetsMs: tA - tB, shadersMs: performance.now() - tA });
+  ls.set('shaders', 1, 'Casting off');
   if (ui) return; // ?shot=loading: keep the screen up for screenshots
   ls.hide();
 }
@@ -192,13 +197,13 @@ function enterMode(): void {
       startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
     }
   } else if (gameParams) {
-    const debug: DebugJoin = {
+    const debug: DebugJoin = BENCH ? { boat: 'skiff', start: 'sea', patrol: 90 } : { // perf6: bench scene
       boat: boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : undefined,
       start: (params.get('start') as DebugJoin['start']) ?? undefined,
       near: params.get('near') ?? undefined,
     };
     startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
-    if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
+    if (debugCam && !BENCH) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
   } else {
     menu.show(true); audio.setMusic('menu'); // polish5
   }
@@ -210,7 +215,9 @@ let avatarLab: AvatarLab | null = null;
 function markReady(): void {
   world.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => { window.__ready = true; })), () => { window.__ready = true; });
 }
-boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
+const booting = boot(); // perf6: keep holding frames until the loading screen is done (assets, LODs, shader warm-up)
+env.holdRender(Promise.all([world.ready, booting])); // (frames behind the loading screen only slowed the boot down)
+booting.then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
 
 // ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });
@@ -218,6 +225,8 @@ const timer = new THREE.Timer();
 let elapsed = 0;
 let firstFrame = true;
 renderer.setAnimationLoop((now) => {
+  if (perfHost.skipFrame(now)) return; // perf6: frame cap
+  perfHost.frameStart(now); // perf6
   timer.update(now); const dt = Math.min(timer.getDelta(), 0.1); elapsed += dt;
   if (game) {
     game.update(dt);
@@ -233,6 +242,7 @@ renderer.setAnimationLoop((now) => {
   }
   controls?.update();
   avatarLab?.update(dt);
+  perfHost.beforeEnv(dt); // perf6
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
   { const cf = world.caveFactor; const z = cf > 0.6 ? 'cave' : cf > 0.25 ? 'interior' : 'open'; if (z !== reverbZone) { reverbZone = z; audio.setReverbZone(z); } }
@@ -243,6 +253,7 @@ renderer.setAnimationLoop((now) => {
     console.info('[frame stats]', JSON.stringify({ calls: r.calls, tris: r.triangles, cave: world.caveStats(), caveK: +world.caveFactor.toFixed(2), cam: camera.position.toArray().map((v) => +v.toFixed(1)) }));
   }
   audio.update(dt, camera, game);
+  perfHost.frameEnd(dt); // perf6
   if (firstFrame && booted) {
     firstFrame = false;
     if (!game && !autotest) markReady(); // menu / environment-only views / loading screen shot

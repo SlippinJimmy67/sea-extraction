@@ -11,6 +11,7 @@ import { caveSkyOpenNear } from '@shared/sim/caveRoof'; // cave4
 import { hash2 } from '@shared/rng';
 import { Noise2D } from '@shared/noise';
 import { buildModel, grassTuft, vegMaterials, vegUniforms, type Part } from './vegetationMeshes';
+import { currentSpec, onQualityChange } from './perfQuality'; // perf6
 
 /** [hi-LOD distance, max draw distance, far-model distance] per kind (m). */
 const RANGES: Record<ScatterKind, [number, number, number?]> = {
@@ -18,18 +19,35 @@ const RANGES: Record<ScatterKind, [number, number, number?]> = {
   beach_rock: [45, 260], boulder: [80, 700], driftwood: [50, 200], seaweed: [70, 70],
 };
 
-interface Batch { meshes: THREE.InstancedMesh[]; cap: number; count: number; }
+/** perf6: approximate canopy / rock radius (m, at scale 1) for the view-cone test. */
+const RADIUS: Record<ScatterKind, number> = { palm: 9, jungle_tree: 12, mangrove: 8, bush: 3, fern: 2, beach_rock: 3, boulder: 5, driftwood: 3, seaweed: 2 };
+
+/**
+ * perf6: all part meshes of a batch share ONE instance matrix / colour buffer (was one copy per part, re-filled and
+ * re-uploaded per part). Shadows: the visible meshes no longer cast; `shadow` proxies (layer 1, seen only by the sun's
+ * shadow camera) draw the first `nNear` instances of the same buffer, i.e. only plants within the preset's
+ * vegetation-shadow range cast (they were all casting, out to 1.1 km, wherever the shadow box reached).
+ */
+interface Batch { meshes: THREE.InstancedMesh[]; shadow: THREE.InstancedMesh[]; cap: number; count: number; matrix: THREE.InstancedBufferAttribute; color: THREE.InstancedBufferAttribute }
 interface Group { kind: ScatterKind; variant: number; items: ScatterItem[]; mats: Float32Array; cols: Float32Array; hi: Batch; lo: Batch; far: Batch | null; }
 
-function makeBatch(parts: Part[], cap: number, root: THREE.Object3D, name: string): Batch {
+function makeBatch(parts: Part[], cap: number, root: THREE.Object3D, name: string, shadowProxies: boolean): Batch {
+  const c = Math.max(1, cap);
+  const matrix = new THREE.InstancedBufferAttribute(new Float32Array(c * 16), 16); matrix.setUsage(THREE.DynamicDrawUsage);
+  const color = new THREE.InstancedBufferAttribute(new Float32Array(c * 3), 3); color.setUsage(THREE.DynamicDrawUsage);
   const meshes = parts.map((p) => {
-    const m = new THREE.InstancedMesh(p.geometry, p.material, Math.max(1, cap));
-    m.count = 0; m.frustumCulled = false; m.castShadow = p.shadow; m.receiveShadow = true; m.name = name;
-    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, cap) * 3), 3); m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    const m = new THREE.InstancedMesh(p.geometry, p.material, 1);
+    m.instanceMatrix = matrix; m.instanceColor = color;
+    m.count = 0; m.frustumCulled = false; m.castShadow = false; m.receiveShadow = true; m.name = name;
     root.add(m); return m;
   });
-  return { meshes, cap, count: 0 };
+  const shadow = shadowProxies ? parts.filter((p) => p.shadow).map((p) => {
+    const m = new THREE.InstancedMesh(p.geometry, p.material, 1);
+    m.instanceMatrix = matrix; m.count = 0; m.frustumCulled = false; m.castShadow = true; m.receiveShadow = false; m.name = name + '_shadow';
+    m.layers.set(1); m.visible = false;
+    root.add(m); return m;
+  }) : [];
+  return { meshes, shadow, cap, count: 0, matrix, color };
 }
 
 export interface VegetationSystem { group: THREE.Group; update(dt: number, camera: THREE.Camera): void; }
@@ -73,8 +91,8 @@ export function createVegetation(): VegetationSystem {
         m4.compose(p, q, s).toArray(mats, k * 16);
       });
       const name = `${kind}_${v}`;
-      groups.push({ kind, variant: v, items: its, mats, cols, hi: makeBatch(model.hi, its.length, root, name), lo: makeBatch(model.lo, its.length, root, name + '_lo'),
-        far: model.far ? makeBatch(model.far, its.length, root, name + '_far') : null });
+      groups.push({ kind, variant: v, items: its, mats, cols, hi: makeBatch(model.hi, its.length, root, name, true), lo: makeBatch(model.lo, its.length, root, name + '_lo', false),
+        far: model.far ? makeBatch(model.far, its.length, root, name + '_far', false) : null });
     }
   }
 
@@ -124,35 +142,50 @@ export function createVegetation(): VegetationSystem {
 
   const cam = new THREE.Vector3(), last = new THREE.Vector3(1e9, 0, 0); let timer = 0;
   const lastGrass = new THREE.Vector3(1e9, 0, 0);
+  // perf6: view-cone culling (refilled when the view turns), preset draw range / shadow range
+  const fwd = new THREE.Vector3(), lastFwd = new THREE.Vector3(); let lastFov = 0; let spec = currentSpec(); let dirty = false;
+  onQualityChange((_q, p) => { spec = p; dirty = true; lastGrass.set(1e9, 0, 0); });
+  let deferred = new Int32Array(1024);
+  const CONE_MARGIN = 0.32; // rad beyond the view's half-diagonal: turn this far before a refill is needed
+  let cosCone = -1;
   function refill() {
+    const vr = spec.vegRange;
     for (const g of groups) {
-      const [hiD, maxD, farD] = RANGES[g.kind];
+      const [hiD, maxD0, farD] = RANGES[g.kind];
+      const maxD = g.kind === 'fern' || g.kind === 'seaweed' ? maxD0 : maxD0 * vr;
       const hi2 = hiD * hiD, max2 = maxD * maxD, far2 = g.far && farD ? farD * farD : Infinity;
-      let nh = 0, nl = 0, nf = 0;
-      const hiArr = g.hi.meshes[0].instanceMatrix.array as Float32Array; const loArr = g.lo.meshes[0].instanceMatrix.array as Float32Array;
-      const hiCol = g.hi.meshes[0].instanceColor!.array as Float32Array; const loCol = g.lo.meshes[0].instanceColor!.array as Float32Array;
-      const farArr = g.far ? g.far.meshes[0].instanceMatrix.array as Float32Array : null; const farCol = g.far ? g.far.meshes[0].instanceColor!.array as Float32Array : null;
+      const shR = Math.min(hiD, g.kind === 'boulder' ? Math.max(spec.vegShadow * 1.4, 60) : spec.vegShadow); const sh2 = shR * shR;
+      const near = Math.max(shR, 28); const near2 = near * near; const rad = RADIUS[g.kind];
+      let nh = 0, nl = 0, nf = 0, nd = 0;
+      if (deferred.length < g.items.length) deferred = new Int32Array(g.items.length);
+      const hiArr = g.hi.matrix.array as Float32Array; const loArr = g.lo.matrix.array as Float32Array;
+      const hiCol = g.hi.color.array as Float32Array; const loCol = g.lo.color.array as Float32Array;
+      const farArr = g.far ? g.far.matrix.array as Float32Array : null; const farCol = g.far ? g.far.color.array as Float32Array : null;
       for (let k = 0; k < g.items.length; k++) {
-        const it = g.items[k]; const dx = it.x - cam.x, dz = it.z - cam.z, dy = (it.y - cam.y) * 0.5;
+        const it = g.items[k]; const dx = it.x - cam.x, dz = it.z - cam.z, dy0 = it.y - cam.y, dy = dy0 * 0.5;
         const d2 = dx * dx + dz * dz + dy * dy;
         if (d2 > max2) continue;
-        if (d2 < hi2) { hiArr.set(g.mats.subarray(k * 16, k * 16 + 16), nh * 16); hiCol.set(g.cols.subarray(k * 3, k * 3 + 3), nh * 3); nh++; }
+        if (d2 > near2) { // outside the always-kept bubble: view cone test (sphere of the plant's radius)
+          const d = Math.sqrt(dx * dx + dz * dz + dy0 * dy0);
+          if (dx * fwd.x + dy0 * fwd.y + dz * fwd.z < d * cosCone - rad * it.scale) continue;
+        }
+        if (d2 < hi2) {
+          if (d2 < sh2) { hiArr.set(g.mats.subarray(k * 16, k * 16 + 16), nh * 16); hiCol.set(g.cols.subarray(k * 3, k * 3 + 3), nh * 3); nh++; }
+          else deferred[nd++] = k;
+        }
         else if (d2 > far2 && farArr && farCol) { farArr.set(g.mats.subarray(k * 16, k * 16 + 16), nf * 16); farCol.set(g.cols.subarray(k * 3, k * 3 + 3), nf * 3); nf++; }
         else { loArr.set(g.mats.subarray(k * 16, k * 16 + 16), nl * 16); loCol.set(g.cols.subarray(k * 3, k * 3 + 3), nl * 3); nl++; }
       }
+      const nShadow = nh; // near hi instances first (shadow casters), then the rest of the hi band
+      for (let i = 0; i < nd; i++) { const k = deferred[i]; hiArr.set(g.mats.subarray(k * 16, k * 16 + 16), nh * 16); hiCol.set(g.cols.subarray(k * 3, k * 3 + 3), nh * 3); nh++; }
       const batches: [Batch, number][] = [[g.hi, nh], [g.lo, nl]]; if (g.far) batches.push([g.far, nf]);
       for (const [b, n] of batches) {
         b.count = n;
-        b.meshes.forEach((m, i) => {
-          if (i > 0) {
-            (m.instanceMatrix.array as Float32Array).set((b.meshes[0].instanceMatrix.array as Float32Array).subarray(0, n * 16));
-            (m.instanceColor!.array as Float32Array).set((b.meshes[0].instanceColor!.array as Float32Array).subarray(0, n * 3));
-          }
-          m.count = n; m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, n * 16); m.instanceMatrix.needsUpdate = true;
-          const ic = m.instanceColor!; ic.clearUpdateRanges(); ic.addUpdateRange(0, n * 3); ic.needsUpdate = true;
-          m.visible = n > 0;
-        });
+        b.matrix.clearUpdateRanges(); b.matrix.addUpdateRange(0, n * 16); b.matrix.needsUpdate = true;
+        b.color.clearUpdateRanges(); b.color.addUpdateRange(0, n * 3); b.color.needsUpdate = true;
+        for (const m of b.meshes) { m.count = n; m.visible = n > 0; }
       }
+      for (const m of g.hi.shadow) { m.count = nShadow; m.visible = nShadow > 0; }
     }
   }
   function refillGrass() {
@@ -160,10 +193,12 @@ export function createVegetation(): VegetationSystem {
     const cj0 = Math.floor((cam.z - GRANGE) / GCELL), cj1 = Math.floor((cam.z + GRANGE) / GCELL);
     const counts = [0, 0];
     const far = cam.y > 160; // no grass from high up
+    const gr = Math.min(GRANGE, spec.grassRange), gd = spec.grassDensity; // perf6: preset grass radius / density
     if (!far) for (let cj = cj0; cj <= cj1; cj++) for (let ci = ci0; ci <= ci1; ci++) {
       const arr = grassCell(ci, cj);
       for (let k = 0; k < arr.length; k += 9) {
-        const dx = arr[k] - cam.x, dz = arr[k + 2] - cam.z; if (dx * dx + dz * dz > GRANGE * GRANGE) continue;
+        const dx = arr[k] - cam.x, dz = arr[k + 2] - cam.z; if (dx * dx + dz * dz > gr * gr) continue;
+        if (gd < 1 && hash2(Math.floor(arr[k] * 7), Math.floor(arr[k + 2] * 7), 5) > gd) continue;
         const v = arr[k + 8]; const m = grassMeshes[v]; const n = counts[v]; if (n >= GCAP) continue;
         e.set(0, arr[k + 3], 0); q.setFromEuler(e); const sc = arr[k + 4]; s.set(sc, sc, sc); p.set(arr[k], arr[k + 1], arr[k + 2]);
         m4.compose(p, q, s); m.setMatrixAt(n, m4); tc.setRGB(arr[k + 5], arr[k + 6], arr[k + 7]); m.setColorAt(n, tc);
@@ -183,7 +218,15 @@ export function createVegetation(): VegetationSystem {
       vegUniforms.uTime.value += dt;
       camera.getWorldPosition(cam);
       timer += dt;
-      if (cam.distanceToSquared(last) > 16 || timer > 1.0) { refill(); last.copy(cam); timer = 0; }
+      // perf6: view cone (half-diagonal of the frustum + margin); refill when moved 4 m, turned past the margin, zoomed
+      camera.getWorldDirection(fwd);
+      const pc = camera as THREE.PerspectiveCamera; const fov = pc.isPerspectiveCamera ? pc.fov : 60;
+      const turned = fwd.dot(lastFwd) < Math.cos(CONE_MARGIN * 0.6) || Math.abs(fov - lastFov) > 4;
+      if (dirty || turned || cam.distanceToSquared(last) > 16 || timer > 1.0) {
+        const tv = Math.tan(THREE.MathUtils.degToRad(fov) / 2); const th = tv * (pc.isPerspectiveCamera ? pc.aspect : 1.8);
+        const half = Math.atan(Math.hypot(tv, th)) + CONE_MARGIN; cosCone = half >= Math.PI ? -1 : Math.cos(half);
+        refill(); last.copy(cam); lastFwd.copy(fwd); lastFov = fov; timer = 0; dirty = false;
+      }
       if (cam.distanceToSquared(lastGrass) > 25) { refillGrass(); lastGrass.copy(cam); }
     },
   };

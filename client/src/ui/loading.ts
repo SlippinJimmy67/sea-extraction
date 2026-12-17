@@ -4,6 +4,7 @@ export class LoadingScreen {
   private bar: HTMLElement;
   private label: HTMLElement;
   private parts = new Map<string, number>();
+  private weights = new Map<string, number>(); // perf6
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div'); this.root.className = 'loading';
@@ -19,11 +20,12 @@ export class LoadingScreen {
     this.label = this.root.querySelector('.loading-label') as HTMLElement;
   }
 
-  /** Progress of one named part (0..1); the bar shows the mean over all registered parts. */
-  set(part: string, v: number, label?: string): void {
+  /** Progress of one named part (0..1); the bar shows the weighted mean over all registered parts (perf6: weights). */
+  set(part: string, v: number, label?: string, weight?: number): void {
     this.parts.set(part, Math.max(0, Math.min(1, v)));
-    let sum = 0; for (const x of this.parts.values()) sum += x;
-    const p = this.parts.size ? sum / this.parts.size : 0;
+    if (weight !== undefined || !this.weights.has(part)) this.weights.set(part, weight ?? this.weights.get(part) ?? 1);
+    let sum = 0, wsum = 0; for (const [k, x] of this.parts) { const w = this.weights.get(k) ?? 1; sum += x * w; wsum += w; }
+    const p = wsum ? sum / wsum : 0;
     this.bar.style.width = `${(p * 100).toFixed(1)}%`;
     (this.root.querySelector('.loading-pct') as HTMLElement).textContent = `${Math.round(p * 100)}%`;
     if (label) this.label.textContent = label;

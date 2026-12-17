@@ -167,6 +167,8 @@ export function createSkyMesh(uniforms: AtmosphereUniforms): THREE.Mesh {
     side: THREE.BackSide, depthWrite: false, depthTest: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false; mesh.renderOrder = -1000; mesh.name = 'sky';
+  // perf6: drawn after every other opaque object (was first, at -1000): it sits at the far plane and doesn't write depth,
+  // so only the pixels where sky actually shows run its scattering shader instead of the whole screen
+  mesh.frustumCulled = false; mesh.renderOrder = 1000; mesh.name = 'sky';
   return mesh;
 }
