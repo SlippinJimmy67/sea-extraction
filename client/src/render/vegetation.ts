@@ -5,7 +5,7 @@
  * instance buffers are re-filled with distance culling + LOD selection when the camera moves.
  */
 import * as THREE from 'three';
-import { getScatter, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
+import { getScatter, inClearing, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
 import { sampleHeight, surfaceAt } from '@shared/world';
 import { hash2 } from '@shared/rng';
 import { buildModel, grassTuft, vegMaterials, vegUniforms, type Part } from './vegetationMeshes';
@@ -50,6 +50,7 @@ export function createVegetation(): VegetationSystem {
         const h1 = hash2(k, 11, v + kind.length), h2 = hash2(k, 12, v);
         const foliage = kind === 'jungle_tree' || kind === 'palm' || kind === 'bush' || kind === 'fern' || kind === 'mangrove';
         if (foliage) { tint.setRGB(0.86 + h1 * 0.3, 0.9 + h1 * 0.18 - h2 * 0.08, 0.78 + h2 * 0.22).multiplyScalar(0.85 + h2 * 0.3); if (h1 > 0.9) tint.setRGB(1.25, 1.12, 0.7); }
+        else if (kind === 'boulder' && h2 < 0.45 && (it.island === 'hollow' || it.island === 'lighthouse' || it.island === 'fort')) tint.setRGB(2.15, 0.85 + h1 * 0.3, 0.8 + h1 * 0.35); // grey basalt
         else tint.setScalar(0.85 + h1 * 0.3);
         tint.toArray(cols, k * 3);
         // palms lean along yaw (model leans to +x); others random yaw, slight tilt for rocks/driftwood
@@ -87,6 +88,7 @@ export function createVegetation(): VegetationSystem {
         const r0 = hash2(gi, gj, 7), r1 = hash2(gi, gj, 8), r2 = hash2(gi, gj, 9);
         const x = ci * GCELL + (i + r0) * step, z = cj * GCELL + (j + r1) * step;
         const h = sampleHeight(x, z); if (h < 1.25) continue;
+        if (inClearing(x, z, -0.3)) continue;
         const sl = Math.hypot(sampleHeight(x + 1, z) - sampleHeight(x - 1, z), sampleHeight(x, z + 1) - sampleHeight(x, z - 1)) / 2;
         if (sl > 0.75) continue;
         const sf = surfaceAt(x, z);
