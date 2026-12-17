@@ -7,8 +7,10 @@
  */
 import { EXTRACT_POINTS, HOMESTEADS, LOOT_SPOTS, POIS, type LootKind as PoiLootKind } from '../pois';
 import { homeSpawn } from './spawn';
+import { extraLootSpots } from '../extraLoot'; // econ5: driftwood piles + homestead beach wrecks
 
-export type ContainerKind = 'crate_wood' | 'crate_military' | 'chest' | 'crate_ammo' | 'barrel' | 'toolbox';
+/** econ5: 'driftwood' = beach driftwood pile (2-3 planks, ~2 s search, quick respawn; shared/extraLoot.ts). */
+export type ContainerKind = 'crate_wood' | 'crate_military' | 'chest' | 'crate_ammo' | 'barrel' | 'toolbox' | 'driftwood';
 export interface LootSpot {
   id: string;
   island: string;
@@ -49,6 +51,7 @@ function buildDefault() {
     const m = KIND_MAP[l.kind];
     return { id: l.id, island: poi?.islandId ?? l.poiId, x: l.x, y: l.y, z: l.z, yaw: (i * 2.39996) % (Math.PI * 2), tier: l.tier, kind: m.kind, name: m.name, placed: true };
   });
+  spots.push(...extraLootSpots()); // econ5: separate data list (no POI layout edits); the client draws their props
   const extract: ExtractPoint[] = EXTRACT_POINTS.map((e) => ({ id: e.id, home: e.islandId, x: e.x, z: e.z, r: Math.max(e.radius, EXTRACT_R) }));
   const stash: StashPoint[] = HOMESTEADS.map((h) => {
     const sp = homeSpawn(h.islandId);

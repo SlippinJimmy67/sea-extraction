@@ -3,7 +3,7 @@
  * stash. Click to quick-move, drag between slots, right-click to drop. Unsearched slots show as unknown until the
  * server reveals them one by one (rarity colour flash). All changes are requests; the server's `inv` push redraws.
  */
-import { ITEMS, RARITY_COLOR, weaponOf, type ItemStack } from '@shared/items';
+import { ITEMS, RARITY_COLOR, weaponOf, rangeNote, type ItemStack } from '@shared/items';
 import type { InvLoc, InvOp, InvView } from '@shared/protocol';
 // prog3: item icons, crafted-mod labels and "Used in: …" in tooltips
 import { itemIcon } from './icons';
@@ -21,7 +21,7 @@ function statLine(s: ItemStack): string {
   const w = d.weapon;
   if (w) {
     if (w.cls === 'melee') return `${w.damage} dmg · melee`;
-    return `${w.pellets > 1 ? `${w.pellets}×` : ''}${w.damage} dmg · ${w.rpm} rpm · ${w.mag} rd · ${ITEMS[w.ammo!]?.name ?? ''}`;
+    return `${w.pellets > 1 ? `${w.pellets}×` : ''}${w.damage} dmg · ${w.rpm} rpm · ${w.mag} rd · ${ITEMS[w.ammo!]?.name ?? ''} · ${rangeNote(w)}`; // econ5
   }
   if (d.heal) return `+${d.heal.hp} health · ${d.heal.time}s`;
   if (d.armor) return d.desc ?? '';

@@ -26,7 +26,7 @@ export interface RoleCfg {
 
 export const ROLES: Record<BotRole, RoleCfg> = {
   deckhand: { name: 'Pirate Deckhand', sight: 75, cone: 0.95, coneAlert: 1.35, react: [0.55, 0.9], aimErr: 1.25, turnRate: 4.2, trackLag: 0.22, engage: 45, prefer: 11, leash: 95, retreatHp: 30, missFirst: 2 },
-  gunner: { name: 'Pirate Gunner', sight: 95, cone: 0.95, coneAlert: 1.4, react: [0.45, 0.85], aimErr: 1.0, turnRate: 3.6, trackLag: 0.18, engage: 70, prefer: 22, leash: 70, retreatHp: 35, missFirst: 2 },
+  gunner: { name: 'Pirate Gunner', sight: 95, cone: 0.95, coneAlert: 1.4, react: [0.45, 0.85], aimErr: 1.0, turnRate: 3.6, trackLag: 0.18, engage: 35 /* econ5: was 70 (SMG chip damage from 70 m); out of range they close in */, prefer: 22, leash: 70, retreatHp: 35, missFirst: 2 },
   marksman: { name: 'Pirate Marksman', sight: 230, cone: 0.7, coneAlert: 1.1, react: [0.6, 0.9], aimErr: 0.55, turnRate: 2.2, trackLag: 0.2, engage: 220, prefer: 90, leash: 25, retreatHp: 30, missFirst: 1 },
   captain: { name: 'Pirate Captain', sight: 100, cone: 1.0, coneAlert: 1.45, react: [0.4, 0.75], aimErr: 0.85, turnRate: 3.8, trackLag: 0.16, engage: 80, prefer: 20, leash: 60, retreatHp: 40, missFirst: 2 },
 };

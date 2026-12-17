@@ -13,6 +13,8 @@ import { BTN, SIM_HZ } from '../../shared/sim/types';
 import { baseLayout, syncBaseColliders } from '../../shared/baseLayout';
 import { BOATS } from '../../shared/boats';
 import { ITEMS, totalValue, weaponOf, type ItemStack } from '../../shared/items';
+import { raidBudget } from '../../shared/progression';
+import { homeSpawn as homeSpawnOf } from '../../shared/sim/spawn';
 import { RAID, REFUEL_FULL_S, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
 import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
 import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
@@ -97,7 +99,7 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
   const L = baseLayout(prof.home)!;
   prof.stash.length = 0;
-  give(prof, [['scrap', 50], ['plank', 30], ['engine_parts', 3], ['plate_kit', 2], ['cloth', 10], ['motor_kit', 2]]);
+  give(prof, [['scrap', 50], ['plank', 30], ['engine_parts', 3], ['plate_kit', 2], ['cloth', 10], ['motor_kit', 2], ['pipe', 6]]);
   const home0 = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
   check(home0.type === 'raft' && home0.fuel === undefined, 'new players launch the raft (no fuel meter)');
   g.prog.onOp(pid, { k: 'buyBoat', type: 'skiff' }); h.run(2);
@@ -207,6 +209,10 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   for (const s of stash) pb.stash.push({ ...s });
   const V = totalValue(pb.stash);
   const LB = baseLayout(pb.home)!;
+  // econ5: the owner is past the new-player shield; the raider carries Pry Bars (one is used up per raid).
+  pb.prog!.shieldOff = true;
+  const pry = () => g.clientInventory(A)!.give({ id: 'pry_bar', n: 1 }, false);
+  pry();
   check(RAID.HOLD_S === 45 && RAID.GRACE_S === 15 && RAID.COOLDOWN_S === 1200 && RAID.LOSS === 0.3 && RAID.TIMEOUT_S === 300, 'raid rules: 15 s grace, 45 s hold, 5 min timeout, 20 min cooldown, 30%');
   g.prog.raids.graceS = 1; g.prog.raids.holdS = 3;
   const [vx, vz, vyaw] = front(LB.vault, 1.4);
@@ -235,7 +241,8 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   const lost = V - totalValue(pb.stash); const gained = totalValue(g.clientInventory(A)!.all()) - carriedBefore;
   check(expected.target === Math.round(V * 0.3) && lost === expected.target, `owner lost exactly 30% of ${V} by value (${lost} = ${expected.target})`);
   check(gained === lost, `raider carries exactly what the owner lost (${gained})`);
-  check(g.clientInventory(A)!.all().some((s) => s.id === 'scrap') && !g.clientInventory(A)!.all().some((s) => s.id === 'smg'), 'materials taken first, the gun stays home');
+  check(g.clientInventory(A)!.all().some((s) => s.id === 'scrap') && g.clientInventory(A)!.all().some((s) => s.id === 'ammo_pistol'), 'taken from every stack (scrap and ammo both)');
+  check(g.clientInventory(A)!.count('pry_bar') === 0, 'the Pry Bar was used up');
   check(pa.prog!.raidLog.at(-1)?.role === 'attacker' && pa.prog!.raidLog.at(-1)?.result === 'success' && pb.prog!.raidLog.at(-1)?.role === 'defender' && pb.prog!.raidLog.at(-1)?.value === lost, 'raid log on both sides');
   store.flushSync(); await new Promise((r) => setTimeout(r, 60));
   const store2 = new FileStore(dir);
@@ -243,8 +250,10 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   check(totalValue(db.stash) === V - lost && db.prog?.raidLog.at(-1)?.result === 'success' && (db.prog?.raidCooldownUntil ?? 0) > Date.now(), 'defender loss + log + cooldown persisted to disk');
   check(da.prog?.raidLog.at(-1)?.role === 'attacker', 'attacker log persisted to disk');
   // Cooldown: landing again doesn't start a raid.
-  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  pry(); arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(!g.prog.raids.raids.has(pb.home), '20 min cooldown: no new raid');
+  check(g.clientInventory(A)!.count('pry_bar') === 1, 'no raid, no Pry Bar used');
+  pb.prog!.raidTaken = []; // (the per-victim daily cap is tested in 3c)
   g.prog.skewMs = (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
   arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(g.prog.raids.raids.has(pb.home), 'raidable again after the cooldown');
@@ -261,7 +270,7 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   // for good) it is called off ('offline'), nothing changes hands.
   g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
   h.run(SIM_HZ * 7); // raider respawns
-  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  pry(); arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(g.prog.raids.raids.has(pb.home), 'raid running again');
   const ownerStash = totalValue(pb.stash);
   own.client.close(); h.run(SIM_HZ * 2);
@@ -276,6 +285,100 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   check(!g.prog.raids.raids.has(pb.home), 'can\'t raid an offline owner');
   check(Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz) >= RAID.WARD_R, `warded plot pushes intruders out (${Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz).toFixed(1)} m from centre)`);
   att.client.close();
+}
+
+// ───────────────────────── 3c. raid fairness (econ5) ─────────────────────────
+{
+  const h = new Harness({ seed: 15 });
+  const att = h.client('reaver'); const own = h.client('homesteader'); openAll(); h.run(30);
+  const g = h.server; const A = att.client.myId, B = own.client.myId;
+  const pa = g.profileOf(A)!, pb = g.profileOf(B)!;
+  const LB = baseLayout(pb.home)!; const [vx, vz, vyaw] = front(LB.vault, 1.4);
+  g.prog.raids.graceS = 1; g.prog.raids.holdS = 3; g.prog.raids.breachScale = 0.1;
+  pb.stash.length = 0; for (const s of [{ id: 'scrap', n: 50 }, { id: 'ammo_pistol', n: 60 }, { id: 'plank', n: 30 }]) pb.stash.push({ ...s });
+  const inv = () => g.clientInventory(A)!;
+  const reset = () => { g.debugPlace(A, LB.cx + 150, LB.cz, 0); h.run(2); const r = g.prog.raids.raids.get(pb.home); if (r) g.prog.raids.debugEnd(pb.home); g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear(); h.run(SIM_HZ * 7); };
+  // New-player shield: a fresh owner can't be raided.
+  check(pb.prog!.playS < RAID.SHIELD_PLAY_S && pb.prog!.bench === 1, 'fresh owner: under 3 h, Scrap bench');
+  inv().give({ id: 'pry_bar', n: 1 }, false);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home) && inv().count('pry_bar') === 1, 'new-player shield: no raid, Pry Bar kept');
+  check(g.prog.raids.views().find((b) => b.home === pb.home)?.shield === true && (g.prog.view(B)?.raidGuard?.shieldS ?? 0) > 0, 'shield shown in the base view and the owner\'s raid guard');
+  g.debugPlace(A, LB.cx + 150, LB.cz, 0); h.run(2); // off the plot first
+  pb.prog!.playS = RAID.SHIELD_PLAY_S; h.run(SIM_HZ + 2);
+  check(g.prog.view(B)?.raidGuard?.shieldS === 0, 'shield ends after 3 h of play');
+  // No Pry Bar: no raid.
+  inv().bag.forEach((s, i) => { if (s?.id === 'pry_bar') inv().bag[i] = null; });
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home), 'no Pry Bar, no raid');
+  // Pry Bar: raid starts, bar used up, the raider's own shield drops.
+  check(RECIPE_BY_ID.get('pry_bar')?.cost.length === 1 && RECIPE_BY_ID.get('pry_bar')!.cost[0].id === 'scrap' && RECIPE_BY_ID.get('pry_bar')!.cost[0].n === 10 && RECIPE_BY_ID.get('pry_bar')!.tier === 1, 'Pry Bar: 10 scrap at the Scrap bench');
+  inv().give({ id: 'pry_bar', n: 2 }, false);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home) && inv().count('pry_bar') === 1 && pa.prog!.shieldOff, 'raid starts with a Pry Bar (one used up); raiding dropped the raider\'s own shield');
+  g.prog.raids.debugEnd(pb.home); reset();
+  // Gate + walls buy time: gate 1 must be pried first; walls 2 add 10 s to the hold.
+  pb.prog!.base.gate = 1; pb.prog!.base.walls = 2; g.prog.raids.dirty = true; h.run(8);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  const r = g.prog.raids.raids.get(pb.home)!;
+  check(!!r && r.gateNeed === Math.round(RAID.GATE_BREACH_S[1] * 0.1 * SIM_HZ) && r.holdNeed === (3 + RAID.WALL_HOLD_S[2]) * SIM_HZ, `gate level 1 → ${RAID.GATE_BREACH_S[1]} s prying (×0.1 here), walls level 2 → +${RAID.WALL_HOLD_S[2]} s on the vault`);
+  g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(SIM_HZ * 3);
+  check(g.prog.raids.vaultOf(A)!.p === 0 && g.prog.raids.vaultOf(A)!.gate === 0, 'holding the vault does nothing while the gate holds');
+  const [gx, gz] = [LB.gate.x, LB.gate.z];
+  g.debugPlace(A, gx + 1, gz, 0); h.run(Math.round(RAID.GATE_BREACH_S[1] * 0.1 * SIM_HZ) + 4);
+  check(g.prog.raids.views().find((b) => b.home === pb.home)?.raid?.phase === 'open' && g.prog.raids.vaultOf(A)!.gate === undefined, 'prying at the gate opens it');
+  g.debugPlace(A, vx, vz, vyaw); h.run(SIM_HZ * 4);
+  check(g.prog.raids.raids.has(pb.home) && g.prog.raids.vaultOf(A)!.p > 0.2 && g.prog.raids.vaultOf(A)!.p < 1, `walls: still cracking after the base 3 s (${Math.round(g.prog.raids.vaultOf(A)!.p * 100)}%)`);
+  g.prog.raids.debugEnd(pb.home); reset();
+  pb.prog!.base.gate = 0; pb.prog!.base.walls = 0; g.prog.raids.dirty = true;
+  // Daily cap: a success takes exactly 30%; the next one only what was banked since; never more than 2 a day.
+  pb.prog!.raidTaken = [];
+  const V0 = totalValue(pb.stash);
+  inv().give({ id: 'pry_bar', n: 3 }, false);
+  arrive(h, A, LB, vx, vz, vyaw); g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(SIM_HZ * 5);
+  const lost1 = V0 - totalValue(pb.stash);
+  check(lost1 === Math.round(V0 * 0.3) && pb.prog!.raidTaken.length === 1, `raid 1 took exactly 30% (${lost1} of ${V0})`);
+  reset();
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home) && g.prog.raids.views().find((b) => b.home === pb.home)?.capped === true, 'nothing banked since: raid-capped (30% a day already taken)');
+  pb.stash.push({ id: 'scrap', n: 50 }); const V1 = totalValue(pb.stash);
+  const budget = raidBudget(pb.prog!, V1, Date.now() + g.prog.skewMs).budget;
+  check(budget === Math.round(0.3 * (V1 + lost1)) - lost1, `banking more re-opens a budget of 30% of the new value (${budget})`);
+  arrive(h, A, LB, vx, vz, vyaw); g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(SIM_HZ * 5);
+  const lost2 = V1 - totalValue(pb.stash);
+  check(lost2 === budget && lost1 + lost2 <= Math.round(0.3 * (V1 + lost1)) + 1, `raid 2 took only the budget (${lost2}); 24 h total ${lost1 + lost2} ≤ 30%`);
+  reset(); pb.stash.push({ id: 'scrap', n: 50 }, { id: 'plank', n: 30 });
+  check(raidBudget(pb.prog!, totalValue(pb.stash), Date.now() + g.prog.skewMs).raids === 2, 'two raids in the last 24 h');
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home), 'third raid in 24 h refused (max 2 per victim per day)');
+  g.debugPlace(A, LB.cx + 150, LB.cz, 0); h.run(2);
+  g.prog.skewMs += 24 * 3600 * 1000; g.prog.raids.cooldown.clear(); h.run(2);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home), 'a day later: raidable again');
+  g.prog.raids.onInput(A, 0, BTN.USE); // the raider idles: the raid stays open while the owner sails home
+  // Sail home: owner far out, pack drops in a sack, home boat comes back (hold spilled where it was).
+  const boat = g.world.boats.get(g.debugClient(B)!.homeBoat)!;
+  const far = (d: number): [number, number] => { const a = Math.atan2(boat.x - LB.cx, boat.z - LB.cz); return [LB.cx + Math.sin(a) * d, LB.cz + Math.cos(a) * d]; };
+  const [bx2, bz2] = far(260); boat.x = bx2; boat.z = bz2; g.holds.get(boat.id)![0] = { id: 'brass', n: 3 };
+  g.clientInventory(B)!.give({ id: 'electronics', n: 4 }, false);
+  g.debugPlace(B, LB.cx + 20, LB.cz, 0); h.run(2);
+  g.prog.onOp(B, { k: 'sailHome' }); h.run(2);
+  check(!g.prog.raids.sailing.has(B), 'sail home refused near home (walk to the vault)');
+  const [ox, oz] = far(200); g.debugPlace(B, ox, oz, 0); h.run(2);
+  g.prog.onOp(B, { k: 'sailHome' }); h.run(SIM_HZ * 3);
+  (g as unknown as { damagePlayer(v: number, d: number, by: number, head: boolean, from: number[], w: string): void }).damagePlayer(B, 2, A, false, [0, 0, 0], 'smg');
+  check(!g.prog.raids.sailing.has(B), 'a hit cancels the channel');
+  g.prog.onOp(B, { k: 'sailHome' }); h.run(SIM_HZ * (RAID.SAIL_HOME_S - 1));
+  const midB = playerWorldPos(g.world.players.get(B)!, g.world.boats);
+  check(Math.hypot(midB[0] - LB.cx, midB[2] - LB.cz) > 150, 'still out there before the 10 s are up');
+  h.run(SIM_HZ * 1 + 5);
+  const pB = playerWorldPos(g.world.players.get(B)!, g.world.boats);
+  const sacks = [...g.containers.values()].filter((k) => k.kind === 'sack');
+  check(Math.hypot(pB[0] - LB.cx, pB[2] - LB.cz) < RAID.PLOT_R, `owner landed home after ${RAID.SAIL_HOME_S} s`);
+  check(g.debugCount(B, 'electronics') === 0 && sacks.some((k) => k.items.some((s) => s?.id === 'electronics') && Math.hypot(k.x - ox, k.z - oz) < 5), 'the pack dropped in a sack where they were');
+  check(!!g.clientInventory(B)!.eq.find((s) => s && s.id === 'pipe_pistol') || g.clientInventory(B)!.eq.some((s) => !!s), 'equipped gear stays on');
+  check(Math.hypot(boat.x - homeSpawnOf(pb.home).bx, boat.z - homeSpawnOf(pb.home).bz) < 2 && !g.holds.get(boat.id)!.some((x) => x) && sacks.some((k) => k.floating && k.items.some((s) => s?.id === 'brass')), 'home boat back at the mooring, its hold spilled where it lay');
+  att.client.close(); own.client.close();
 }
 
 // ───────────────────────── 3b. base walls are solid, the gate is a choke ─────────────────────────
@@ -335,7 +438,16 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   const r = computeRaidTake(st);
   check(r.value === r.target && r.target === Math.round(totalValue(st) * 0.3), `exact by value when 1-value items exist (${r.value}/${r.total})`);
   check(totalValue(r.keep) + r.value === r.total && st[1].n === 7, 'conservation + input untouched');
-  check(!r.take.some((s) => s.id === 'helmet_diving' || s.id === 'revolver'), 'gear taken last');
+  const got = (id: string) => r.take.filter((s) => s.id === id).reduce((a, s) => a + s.n, 0);
+  check(st.every((s) => got(s.id) >= Math.floor(s.n * 0.3)), `every stack gives at least 30% (floor) of its units (${st.map((s) => `${s.id} ${got(s.id)}/${s.n}`).join(', ')})`);
+  check(!r.take.some((s) => s.id === 'helmet_diving'), 'the most valuable single item isn\'t singled out (no highest-value-first)');
+  // econ5: proportional — a materials-only stash loses 30% of EACH stack, to the unit.
+  const mats: ItemStack[] = [{ id: 'scrap', n: 50 }, { id: 'plank', n: 30 }, { id: 'cloth', n: 20 }, { id: 'pipe', n: 10 }, { id: 'engine_parts', n: 7 }, { id: 'brass', n: 4 }];
+  const m = computeRaidTake(mats); const mg = (id: string) => m.take.filter((s) => s.id === id).reduce((a, s) => a + s.n, 0);
+  check(m.value === m.target && mats.every((s) => Math.abs(mg(s.id) - s.n * 0.3) <= 1), `proportional per stack (${mats.map((s) => `${s.id} ${mg(s.id)}/${s.n}`).join(', ')}) = ${m.value}/${m.total}`);
+  check(mg('engine_parts') <= 3 && mg('brass') <= 2, 'rare parts lose their share, not everything first');
+  const part = computeRaidTake(mats, 0.1);
+  check(part.target === Math.round(totalValue(mats) * 0.1) && Math.abs(part.value - part.target) <= 1, `partial fraction (daily budget) lands within 1 (even-valued stash) (${part.value}/${part.target})`);
   const odd = computeRaidTake([{ id: 'rig_alloy', n: 1 }]);
   check(odd.value === 0 && odd.target === 21, 'single 70-value item vs 21 target: closest whole-unit total (nothing)');
   const gearOnly = computeRaidTake([{ id: 'revolver', n: 1 }, { id: 'machete', n: 1 }, { id: 'pipe_pistol', n: 1 }, { id: 'vest_scrap', n: 1 }]);
@@ -363,7 +475,7 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   check(v.contracts.length === 5 && v.contracts[0].id === 'loot_cay' && v.contracts[0].done && !v.contracts[0].claimed && v.contracts[1].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: reward to claim + next chain step + 3 dailies');
   g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
   check(count(prof, 'scrap') === startScrap && prof.prog!.claims.length === 1, 'claiming away from the radio board is refused');
-  const LR = baseLayout(prof.home)!; const [rx, rz, ryaw] = front(LR.radio, 1.2); g.debugPlace(pid, rx, rz, ryaw); h.run(3);
+  const LR = baseLayout(prof.home)!; const [rx, rz, ryaw] = front(LR.radio, 1.2); g.debugPlace(pid, rx, rz, ryaw); h.run(SIM_HZ); // econ5: past the double-send window
   g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
   check(count(prof, 'scrap') === startScrap + 8 && prof.prog!.claims.length === 0, 'claimed at the radio board: paid once into the stash');
   // A finished daily waits too; unclaimed ones survive the day rollover.

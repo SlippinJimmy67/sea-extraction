@@ -31,6 +31,14 @@ export class RaidHud {
   private alarmStart = 0; private alarmGrace = 15; private alarmBy = '';
   private cardT = 0;
   private tripAt = -1;
+  /** econ5: "Sail home" (H during your raid alarm): request / cancel the 10 s channel. */
+  onSailHome: ((cancel: boolean) => void) | null = null;
+  private sailEnd = 0; private alarmHint: HTMLElement;
+  private keyH = (e: KeyboardEvent) => {
+    if (e.code !== 'KeyH' || e.repeat || !this.alarm.classList.contains('show')) return;
+    const t = e.target as HTMLElement | null; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    this.onSailHome?.(this.sailEnd > 0);
+  };
 
   constructor(parent: HTMLElement) {
     this.root = el('div', '', parent); this.root.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
@@ -39,6 +47,8 @@ export class RaidHud {
     el('div', 'k', this.alarm, 'Raid alarm');
     this.alarmH = el('h2', '', this.alarm); this.alarmP = el('p', '', this.alarm);
     this.alarmBar = el('b', '', el('div', 'bar', this.alarm));
+    this.alarmHint = el('p', 'hint', this.alarm); this.alarmHint.style.cssText = 'font-size:14px;opacity:.85;margin-top:6px;';
+    addEventListener('keydown', this.keyH);
     this.vault = el('div', 'pg-vault', this.root);
     this.vaultHd = el('div', 'hd', this.vault); this.vaultBar = el('b', '', el('div', 'bar', this.vault)); this.vaultP = el('p', '', this.vault);
     this.card = el('div', 'pg-card', this.root);
@@ -97,12 +107,16 @@ export class RaidHud {
         this.toast(`<small>Raid</small> Alarm raised on ${e.owner}'s homestead · the vault unlocks after the grace`, 'rust', 6);
         return;
       case 'raidEnd': {
-        this.alarmUntil = 0;
+        this.alarmUntil = 0; this.sailEnd = 0;
         if (e.mine === 'defender') this.toast(e.result === 'success' ? `<small>Raid</small> ${e.attacker} cracked your vault · −${e.value} value. Hunt them down before they extract.` : `<small>Raid</small> You held off ${e.attacker}${e.why ? ` (${e.why})` : ''}${e.value ? ` · their gear (+${e.value}) is in your stash` : ''}`, e.result === 'success' ? 'err' : 'ok', 8);
         else if (e.mine === 'attacker') this.toast(e.result === 'success' ? `<small>Vault cracked</small> +${e.value} value in your pack · get it home to keep it` : `<small>Raid failed</small> ${e.why === 'left' ? 'You left the plot' : e.why === 'timeout' ? 'Out of time' : e.why === 'offline' ? `${e.owner} went offline · raid called off` : 'You fell'}`, e.result === 'success' ? 'ok' : 'err', 8);
         return;
       }
       case 'horn': hornAt(e.x, e.y, e.z); return;
+      case 'sailHome': // econ5
+        if (e.state === 'start') this.sailEnd = performance.now() + e.s * 1000;
+        else { this.sailEnd = 0; if (e.state === 'done') this.toast('<small>Raid</small> You\'re home · your pack waits in a sack where you were', 'ok', 6); else this.toast('Sail home cancelled', 'rust', 3); }
+        return;
     }
   }
 
@@ -128,7 +142,7 @@ export class RaidHud {
   }
 
   /** Per frame. `bases` for the owner banner, `vault` = own crack progress, fuel / craft bars. */
-  update(o: { myHome: string; bases: BaseView[]; vault: { p: number; home: string } | null; fuel: { v: number; cap: number } | null; craft: { name: string; p: number; left: number } | null; uiOpen: boolean }): void {
+  update(o: { myHome: string; bases: BaseView[]; vault: { p: number; home: string; gate?: number } | null; fuel: { v: number; cap: number } | null; craft: { name: string; p: number; left: number } | null; uiOpen: boolean }): void {
     // Owner alarm.
     const mine = o.bases.find((b) => b.home === o.myHome);
     const raid = mine?.raid ?? null;
@@ -139,16 +153,21 @@ export class RaidHud {
       const left = Math.max(0, this.alarmGrace - (performance.now() - this.alarmStart) / 1000);
       this.alarmH.textContent = `${raid?.attacker ?? this.alarmBy} landed on your homestead`;
       if (left > 0 && raid?.phase !== 'open') { this.alarmP.textContent = `Vault locked for ${Math.ceil(left)} s · get home and defend it`; this.alarmBar.style.width = `${(left / this.alarmGrace) * 100}%`; }
+      else if (raid?.phase === 'breach') { const g = raid.gate ?? 0; this.alarmP.textContent = g > 0 ? `They're prying your gate · ${Math.round(g * 100)}%` : 'Your gate is holding · they must pry it open'; this.alarmBar.style.width = `${g * 100}%`; }
       else { const p = raid?.p ?? 0; this.alarmP.textContent = p > 0 ? `Vault under attack · ${Math.round(p * 100)}% cracked` : 'Vault open to attack · stop them at the stash'; this.alarmBar.style.width = `${p * 100}%`; }
+      // econ5: Sail home.
+      const sl = this.sailEnd ? Math.max(0, (this.sailEnd - performance.now()) / 1000) : 0;
+      this.alarmHint.textContent = this.sailEnd ? `Sailing home · ${sl.toFixed(1)} s · any hit cancels (H to stop)` : 'Far out? Press H to sail home (10 s · your pack stays behind in a sack, gear stays on)';
     }
     // Raider vault bar.
     this.vault.classList.toggle('show', !!o.vault && !o.uiOpen);
     if (o.vault) {
       const b = o.bases.find((x) => x.home === o.vault!.home);
-      const grace = b?.raid?.phase === 'grace';
-      this.vaultHd.innerHTML = `<span>${grace ? 'Alarm raised' : 'Cracking vault'}</span><em>${b?.owner ? `${b.owner}'s homestead` : ''} · ${Math.round(o.vault.p * 100)}%</em>`;
-      this.vaultBar.style.width = `${o.vault.p * 100}%`;
-      this.vaultP.textContent = grace ? 'Vault locked during the alarm grace' : 'Hold E at the vault · any hit resets · then sail it home';
+      const grace = b?.raid?.phase === 'grace'; const gate = o.vault.gate; // econ5: gate prying first
+      const pct = gate !== undefined ? gate : o.vault.p;
+      this.vaultHd.innerHTML = `<span>${grace ? 'Alarm raised' : gate !== undefined ? 'Prying the gate' : 'Cracking vault'}</span><em>${b?.owner ? `${b.owner}'s homestead` : ''} · ${Math.round(pct * 100)}%</em>`;
+      this.vaultBar.style.width = `${pct * 100}%`;
+      this.vaultP.textContent = grace ? 'Vault locked during the alarm grace' : gate !== undefined ? 'Hold E at their gate · any hit resets · then the vault' : 'Hold E at the vault · any hit resets · then sail it home';
     }
     // Fuel.
     this.fuel.classList.toggle('show', !!o.fuel);

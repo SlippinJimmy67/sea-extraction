@@ -12,6 +12,7 @@ import { bodyBlocked } from '../../shared/sim/staticWorld';
 import { sampleHeight, ISLANDS } from '../../shared/world';
 import { SIM_HZ } from '../../shared/sim/types';
 import { check, finish } from './_util';
+import { ROLES } from '../../server/src/ai/config';
 import { pirateServer, humanInput, addTestBot, type TestBot } from './_pirates';
 import type { GameServer } from '../../server/src/game';
 
@@ -129,12 +130,12 @@ if (range20) {
 
 // ───────── 4. Accuracy vs a strafing player (SMG gunner) ─────────
 /** Strafing duel: hits / shots over the first 2 s after the first shot, after that (to 10 s), and overall. */
-function duel(r: NonNullable<ReturnType<typeof openRange>>, trials: number, seed: number) {
+function duel(r: NonNullable<ReturnType<typeof openRange>>, trials: number, seed: number, role: 'gunner' | 'captain' = 'gunner') {
   let shots2 = 0, hits2 = 0, shotsLate = 0, hitsLate = 0, shotsAll = 0, hitsAll = 0;
   for (let trial = 0; trial < trials; trial++) {
     const s = pirateServer({ budget: 0, patrols: 0, seed: seed + trial });
     const hu = humanInput(s, [r.bx, r.by, r.bz, r.yaw + Math.PI], 'Strafer'); pump(s, 2);
-    const bot = addTestBot(s, 'gunner', r.ax, r.ay, r.az, r.yaw, ['smg']);
+    const bot = addTestBot(s, role, r.ax, r.ay, r.az, r.yaw, ['smg']);
     let k = trial * 17; let lastShots = 0;
     pump(s, SIM_HZ * 12, () => {
       k++;
@@ -153,13 +154,19 @@ function duel(r: NonNullable<ReturnType<typeof openRange>>, trials: number, seed
 const range50 = openRange(50);
 check(!!range50, 'found an open 50 m range');
 if (range50) {
-  const { shots2, hits2, shotsAll, hitsAll } = duel(range50, 8, 1000);
+  // econ5: gunners no longer engage at 50 m (35 m clamp); the SMG aim model at 50 m is checked on a captain (80 m).
+  const { shots2, hits2, shotsAll, hitsAll } = duel(range50, 8, 1000, 'captain');
   const r2 = hits2 / Math.max(1, shots2), rAll = hitsAll / Math.max(1, shotsAll);
   console.log(`  accuracy @50 m strafing: first 2 s ${hits2}/${shots2} = ${(r2 * 100).toFixed(0)} %, first 10 s ${hitsAll}/${shotsAll} = ${(rAll * 100).toFixed(0)} %`);
   check(shots2 >= 10, 'bots fired in the first 2 s');
   check(r2 < 0.3, `hit rate over the first 2 s well under 50 % (${(r2 * 100).toFixed(0)} %)`);
   check(rAll < 0.45, `still no aimbot over 10 s (${(rAll * 100).toFixed(0)} %)`);
   check(hitsAll > 0, 'but they do land hits eventually');
+}
+// econ5: a gunner never chip-shoots with its SMG from 50 m (engage clamp 35 m; land brains close in instead).
+if (range50) {
+  const d = duel(range50, 3, 3000, 'gunner');
+  check(d.shotsAll === 0, `gunner holding 50 m out fires no shots (${d.shotsAll}); engage ${ROLES.gunner.engage} m`);
 }
 // A 1v1 against a gunner at 30 m is a real threat once it has settled, while the opening shots still miss.
 const range30 = openRange(30);

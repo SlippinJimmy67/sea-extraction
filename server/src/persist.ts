@@ -1,7 +1,18 @@
-/** OWNER: gameplay worker. Node persistence: server/data/players/<id>.json with atomic writes (tmp + rename). */
+/**
+ * OWNER: gameplay worker. Node persistence: server/data/players/<id>.json with atomic writes (tmp + rename).
+ * econ5: rollback safety —
+ *  - daily snapshots: the first save of each UTC day (and server start) copies players/ to backups/<YYYY-MM-DD>/;
+ *    the last BACKUP_DAYS days are kept, older ones deleted;
+ *  - an append-only ledger (ledger.jsonl: one JSON object per line) of raids, crafts, dockyard trades, contract
+ *    claims and boat claims, so a bad raid take or a craft dupe can be traced and rolled back by hand.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { PlayerStore, Profile } from './game';
+import type { LedgerEntry, PlayerStore, Profile } from './game';
+
+/** Daily profile snapshots kept. */
+export const BACKUP_DAYS = 7;
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 export class FileStore implements PlayerStore {
   private dir: string;
@@ -10,14 +21,51 @@ export class FileStore implements PlayerStore {
   /** token → profile id (built by scanning the profile files once; kept up to date on save). */
   private tokens = new Map<string, string>();
 
-  constructor(dataDir: string) {
+  private root: string;
+  private backupDir: string;
+  private ledgerFile: string;
+  private snapDay = '';
+  /** Clock (tests skew it to cross days). */
+  now: () => number = () => Date.now();
+
+  constructor(dataDir: string, clock?: () => number) {
+    if (clock) this.now = clock;
+    this.root = dataDir;
     this.dir = path.join(dataDir, 'players');
+    this.backupDir = path.join(dataDir, 'backups');
+    this.ledgerFile = path.join(dataDir, 'ledger.jsonl');
     fs.mkdirSync(this.dir, { recursive: true });
     for (const f of fs.readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
       try { const raw = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8')) as Partial<Profile>; if (raw?.token && raw.id) this.tokens.set(String(raw.token), String(raw.id)); } catch { /* skip corrupt */ }
     }
+    this.snapshot();
   }
+
+  /** econ5: today's snapshot of players/ (once per UTC day) + rotation to the last BACKUP_DAYS days. */
+  snapshot(): void {
+    const day = dayOf(this.now()); if (day === this.snapDay) return;
+    this.snapDay = day;
+    try {
+      if (!fs.readdirSync(this.dir).some((f) => f.endsWith('.json'))) return; // nothing to back up yet
+      const dst = path.join(this.backupDir, day);
+      if (!fs.existsSync(dst)) {
+        fs.mkdirSync(dst, { recursive: true });
+        for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.json')) fs.copyFileSync(path.join(this.dir, f), path.join(dst, f));
+      }
+      const days = fs.readdirSync(this.backupDir).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+      for (const d of days.slice(0, Math.max(0, days.length - BACKUP_DAYS))) fs.rmSync(path.join(this.backupDir, d), { recursive: true, force: true });
+    } catch (e) { console.error('[persist] snapshot failed:', e); }
+  }
+  /** econ5: snapshot days on disk (tests / admin). */
+  backups(): string[] { try { return fs.readdirSync(this.backupDir).sort(); } catch { return []; } }
+
+  /** econ5: append one ledger line (raids, crafts, trades). Synchronous append: never lost on a crash after it. */
+  ledger(e: LedgerEntry): void {
+    try { fs.appendFileSync(this.ledgerFile, `${JSON.stringify({ t: this.now(), ...e })}\n`); } catch (err) { if (!this.closed) console.error('[persist] ledger append failed:', err); }
+  }
+  ledgerPath(): string { return this.ledgerFile; }
+  dataDir(): string { return this.root; }
 
   findByToken(token: string): Profile | null {
     const id = this.tokens.get(token);
@@ -48,6 +96,7 @@ export class FileStore implements PlayerStore {
 
   save(p: Profile): void {
     if (p.token) this.tokens.set(p.token, p.id);
+    if (dayOf(this.now()) !== this.snapDay) this.snapshot(); // econ5: first save of a new day snapshots yesterday's state
     this.pending.set(p.id, structuredClone(p));
     this.ver.set(p.id, (this.ver.get(p.id) ?? 0) + 1);
     this.pendingVer.set(p.id, this.ver.get(p.id)!);
