@@ -86,7 +86,7 @@ export class ProgressionClient {
       this.hud.event(e, (x, y, z) => this.horn(x, y, z));
       if (e.e === 'crafted') audio.play('sfx_ui_confirm', { vol: 0.8 });
       if (e.e === 'error') audio.play('sfx_ui_error', { vol: 0.6 });
-      if (e.e === 'blueprint' && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
+      if ((e.e === 'blueprint' || e.e === 'boatClaimed') && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
       if (e.e === 'raidAlert') audio.play('sfx_ui_error', { vol: 1, rate: 0.7 });
       if (e.e === 'contract') audio.play('sfx_ui_confirm', { vol: 0.7, rate: 1.2 });
     }

@@ -348,6 +348,8 @@ export type ProgEvent =
   | { e: 'warded'; home: string }
   | { e: 'contract'; title: string; reward: ItemStack[] }
   | { e: 'bought'; type: BoatType }
+  /** A commandeered pirate boat brought to its taker's dock: unlocked (fresh) or stripped for `salvage`. */
+  | { e: 'boatClaimed'; type: BoatType; by: string; mine: boolean; fresh: boolean; salvage: ItemStack[] }
   | { e: 'upgraded'; type: BoatType; slot: BoatSlot; level: number }
   | { e: 'error'; text: string }
   | { e: 'notice'; text: string };

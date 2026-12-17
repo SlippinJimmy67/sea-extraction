@@ -18,7 +18,8 @@ import {
 } from '../../shared/progression';
 import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe, type BasePart } from '../../shared/crafting';
 import { baseLayout, nearStation, syncBaseColliders, clearBaseColliders, STATION_REACH } from '../../shared/baseLayout';
-import { extractAt } from '../../shared/sim/lootSpots';
+import { extractAt, lootProvider } from '../../shared/sim/lootSpots';
+const extractPointOf = (home: string) => lootProvider().extractPoints().find((e) => e.home === home) ?? null;
 import { SIM_HZ, type BoatState } from '../../shared/sim/types';
 import type { ServerMsg } from '../../shared/protocol';
 import { RaidSystem, type RaidHost } from './raids';
@@ -35,7 +36,25 @@ export interface ProgHost extends RaidHost {
   /** Re-apply upgrades to the live home boat (stats, hull, hold size). */
   refit(pid: number): void;
   rng(): number;
+  /** Pirate boat `boatId` was commandeered by this player (0 = not stolen). */
+  stolenBy(boatId: number): number;
+  /** Forget a stolen pirate boat (claimed). */
+  releaseStolen(boatId: number): void;
+  boat(id: number): BoatState | undefined;
+  /** Anyone seated in or standing on the boat. */
+  boatOccupied(id: number): boolean;
+  /** Empty the boat's hold (returns its stacks). */
+  takeHold(id: number): ItemStack[];
+  removeBoat(id: number): void;
 }
+
+/** Parts you strip from a stolen boat whose type you already own. */
+const SALVAGE: Partial<Record<BoatType, ItemStack[]>> = {
+  skiff: [{ id: 'scrap', n: 10 }, { id: 'plank', n: 6 }],
+  runner: [{ id: 'scrap', n: 14 }, { id: 'engine_parts', n: 1 }],
+  trawler: [{ id: 'scrap', n: 14 }, { id: 'plank', n: 10 }, { id: 'cloth', n: 4 }],
+  tug: [{ id: 'scrap', n: 20 }, { id: 'engine_parts', n: 2 }],
+};
 
 interface Job { pid: number; recipe: Recipe; done: number; total: number; }
 
@@ -56,6 +75,8 @@ export class ProgressionServer {
   private pending = new Map<number, ProgEvent[]>();
   private viewDirty = new Set<number>();
   private lastVault = new Map<number, string>();
+  /** Claimed stolen boats waiting for everyone to step off before they're hauled into the dockyard: boat → pid. */
+  private hauling = new Map<number, number>();
   /** Wall-clock skew for tests (cooldowns, daily rollover). */
   skewMs = 0;
 
@@ -125,11 +146,28 @@ export class ProgressionServer {
     }
     if (value > prog.bestTrip) prog.bestTrip = value;
     this.event(pid, { k: 'extract', value, items: moved });
-    if (boatUnderfoot && boatUnderfoot.id !== this.h.homeBoat(pid)?.id && onBoatExtracted(prof, boatUnderfoot.type)) {
-      boatUnderfoot.owner = pid;
-      this.notice(pid, `${BOATS[boatUnderfoot.type].name} brought home: she's yours now. Pick her at the dockyard.`);
-    }
     this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+    if (boatUnderfoot) this.checkClaim(pid, boatUnderfoot);
+  }
+
+  /**
+   * A pirate boat this player commandeered is at their own dock: it's theirs. A new type is unlocked at the dockyard
+   * (full-screen "Boat claimed" card + server-wide announcement); a type they already own is stripped for parts.
+   * Either way the boat is hauled into the dockyard (removed) once everyone has stepped off; its hold goes to the stash.
+   */
+  checkClaim(pid: number, b: BoatState): void {
+    if (this.hauling.has(b.id) || this.h.stolenBy(b.id) !== pid || this.h.homeBoat(pid)?.id === b.id) return;
+    const prof = this.h.profileOf(pid); if (!prof?.prog) return;
+    // At the dock end or the mooring beside it (a bit wider than the unload circle: a long hull noses in).
+    const ex = extractPointOf(prof.home); if (!ex || Math.hypot(b.x - ex.x, b.z - ex.z) > ex.r + 8) return;
+    this.h.releaseStolen(b.id);
+    this.hauling.set(b.id, pid);
+    const fresh = onBoatExtracted(prof, b.type);
+    const salvage = fresh ? [] : (SALVAGE[b.type] ?? [{ id: 'scrap', n: 8 }]).map((s) => ({ ...s }));
+    for (const s of salvage) addToList(prof.stash, s);
+    for (const c of this.h.humans()) this.push(c.pid, { e: 'boatClaimed', type: b.type, by: prof.name, mine: c.pid === pid, fresh, salvage });
+    this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+    this.h.log(`boat claimed: ${prof.name} ${b.type}${fresh ? ' (unlocked)' : ' (salvaged)'}`);
   }
 
   /** The stash changed (inventory moves at the stash): refresh counts shown at the bench / dockyard. */
@@ -264,6 +302,25 @@ export class ProgressionServer {
       if (t >= j.done) this.finishJob(j, prof);
     }
     this.raids.step();
+    // Stolen pirate boats brought to your own dock: claim them (unlock the type), haul them in once empty.
+    if (t % 15 === 0) {
+      for (const c of this.h.humans()) {
+        const pp = this.h.pos(c.pid); if (!pp?.p.boat) continue;
+        const b = this.h.boat(pp.p.boat); if (b) this.checkClaim(c.pid, b);
+      }
+      for (const [id, pid] of [...this.hauling]) {
+        const b = this.h.boat(id); if (!b) { this.hauling.delete(id); continue; }
+        if (this.h.boatOccupied(id)) continue;
+        this.hauling.delete(id);
+        const prof = this.h.profileOf(pid); const cargo = this.h.takeHold(id);
+        if (prof && cargo.length) {
+          for (const s of cargo) addToList(prof.stash, s);
+          this.notice(pid, `Cargo from the ${BOATS[b.type].name} (value ${totalValue(cargo)}) moved into your stash.`);
+          this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+        }
+        this.h.removeBoat(id);
+      }
+    }
     // Refuel motor boats tied up at your own dock.
     if (t % 30 === 0) {
       for (const c of this.h.humans()) {

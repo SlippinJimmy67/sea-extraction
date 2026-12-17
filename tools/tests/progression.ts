@@ -17,7 +17,8 @@ import { RAID, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgr
 import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
 import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
 import { createBoat, stepBoat } from '../../shared/sim/boat';
-import { playerWorldPos, createPlayer, groundHeight } from '../../shared/sim/player';
+import { playerWorldPos, createPlayer, groundHeight, attachToBoat } from '../../shared/sim/player';
+import { lootProvider } from '../../shared/sim/lootSpots';
 import { dynamicColliderCount, raycastStructures } from '../../shared/sim/staticWorld';
 import type { GameServer, Profile } from '../../server/src/game';
 import { check, finish } from './_util';
@@ -148,6 +149,39 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   // Stolen boat hook.
   check(g.boatExtracted(pid, 'runner') && !!prof.prog!.boats.runner && prof.prog!.unlocked.includes('runner'), 'onBoatExtracted unlocks a stolen runner');
   a.client.close();
+}
+
+// ───────────────────────── 2b. stolen pirate boat claimed at your dock ─────────────────────────
+{
+  const h = new Harness({ seed: 11, pirates: { budget: 0, patrols: 0 } });
+  const a = h.client('corsair'); const b = h.client('witness'); openAll(); h.run(20);
+  const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
+  const got: { e: string; mine?: boolean }[] = [];
+  b.client.transport.onMessage = ((orig) => (m) => { if (m.t === 'prog' && m.ev) for (const e of m.ev) got.push(e as { e: string }); orig(m); })(b.client.transport.onMessage);
+  const ex = lootProvider().extractPoints().find((e) => e.home === prof.home)!;
+  const home = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  // A runner commandeered at sea (the patrol AI's hook), sailed to the home dock.
+  const far = g.spawnBoat('runner', ex.x + 300, ex.z, 0); g.pirates!.stolen.set(far.id, { pid, type: 'runner' });
+  g.debugPlace(pid, far.x, far.z, 0); attachToBoat(g.world.players.get(pid)!, far, 0, BOATS.runner.deckY, 0, 0, 0, 0); h.run(20);
+  check(!prof.prog!.unlocked.includes('runner'), 'a stolen boat at sea is not yours yet');
+  far.x = home.x + 6; far.z = home.z + 6; h.run(20);
+  check(!!prof.prog!.boats.runner && prof.prog!.unlocked.includes('runner') && !g.pirates!.stolen.has(far.id), 'stolen runner at your own dock: unlocked at the dockyard');
+  check(got.some((e) => e.e === 'boatClaimed' && e.mine === false), 'server-wide "boat claimed" announcement');
+  check(g.world.boats.has(far.id), 'the boat stays while you are aboard');
+  g.holds.get(far.id)![0] = { id: 'brass', n: 2 };
+  const brass = count(prof, 'brass');
+  g.debugPlace(pid, ex.x, ex.z, 0); h.run(20);
+  check(!g.world.boats.has(far.id) && count(prof, 'brass') === brass + 2, 'stepped off: hauled into the dockyard, its cargo into the stash');
+  // A second runner (type already owned): stripped for parts.
+  const again = g.spawnBoat('runner', home.x + 6, home.z + 6, 0); g.pirates!.stolen.set(again.id, { pid, type: 'runner' });
+  const scrap = count(prof, 'scrap');
+  g.debugPlace(pid, again.x, again.z, 0); attachToBoat(g.world.players.get(pid)!, again, 0, BOATS.runner.deckY, 0, 0, 0, 0); h.run(20);
+  check(count(prof, 'scrap') > scrap, `already owned: salvaged for parts (+${count(prof, 'scrap') - scrap} scrap)`);
+  // Someone else's prize can't be claimed at your dock.
+  const theirs = g.spawnBoat('trawler', home.x + 6, home.z - 6, 0); g.pirates!.stolen.set(theirs.id, { pid: b.client.myId, type: 'trawler' });
+  g.debugPlace(pid, theirs.x, theirs.z, 0); attachToBoat(g.world.players.get(pid)!, theirs, 0, BOATS.trawler.deckY, 0, 0, 0, 0); h.run(20);
+  check(!prof.prog!.boats.trawler, 'only the player who stole a boat can claim it');
+  a.client.close(); b.client.close();
 }
 
 // ───────────────────────── 3. raids ─────────────────────────

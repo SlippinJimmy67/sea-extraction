@@ -122,6 +122,9 @@ ${ICON_CSS}
 .pg-card h1 { margin: 10px 0 6px; font-size: 54px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; line-height: 1; }
 .pg-card .big svg.ic { width: 120px; height: 120px; color: var(--rar, #d39a45); } .pg-card .big svg.ic.wide { width: 240px; height: 120px; }
 .pg-card p { margin: 6px 0 0; font-size: 18px; letter-spacing: .08em; color: var(--ink-dim); }
+.pg-card .big > svg:not(.ic) { width: 240px; height: 128px; margin: 12px 0 2px; }
+.pg-card .pg-salv { margin-top: 12px; display: flex; gap: 18px; justify-content: center; font-size: 16px; letter-spacing: .06em; color: var(--ink); }
+.pg-card .pg-salv svg.ic { width: 26px; height: 26px; vertical-align: middle; margin-right: 6px; }
 .pg-card .go { margin-top: 18px; font-size: 13px; letter-spacing: .24em; text-transform: uppercase; color: var(--ink-faint); }
 .pg-fuel { position: absolute; right: 28px; bottom: 150px; width: 250px; padding: 7px 14px 9px; background: var(--panel); display: none; pointer-events: none; }
 .pg-fuel.show { display: block; }

@@ -582,6 +582,8 @@ export class GameServer {
       if (b.seats.every((s) => s === 0) && ![...w.players.values()].some((q) => q.boat === b.id)) this.removeBoatSpill(b);
       else b.owner = 0;
     }
+    // Other boats they held (a commandeered pirate boat): ownerless now, so they drift off like any derelict.
+    for (const ob of w.boats.values()) if (ob.owner === c.pid) { ob.owner = 0; this.pirates?.stolen.delete(ob.id); }
     if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
     this.prog.left(c.pid); // prog3
     this.clients.delete(c.pid);
@@ -1062,6 +1064,12 @@ export class GameServer {
         const hold = this.holds.get(b.id); if (hold) while (hold.length < boatDef(b).hold) hold.push(null);
       },
       rng: () => this.rng(),
+      stolenBy: (id) => this.pirates?.stolenBy(id) ?? 0,
+      releaseStolen: (id) => { this.pirates?.stolen.delete(id); },
+      boat: (id) => this.world.boats.get(id),
+      boatOccupied: (id) => { const b = this.world.boats.get(id); return !!b && (b.seats.some((x) => x) || [...this.world.players.values()].some((q) => q.boat === id)); },
+      takeHold: (id) => { const hold = this.holds.get(id); if (!hold) return []; const out = hold.filter((x): x is ItemStack => !!x).map((x) => ({ ...x })); hold.fill(null); return out; },
+      removeBoat: (id) => { const b = this.world.boats.get(id); if (b) this.removeBoatSpill(b); },
     };
   }
 }
