@@ -38,6 +38,49 @@ export interface Environment {
   readonly underwater: boolean;
   /** The key light, in case gameplay wants to tweak it. */
   sun: THREE.DirectionalLight;
+  /** True while the WebGL context is lost (driver reset, GPU switch, TDR). Rendering is skipped meanwhile. */
+  readonly contextLost: boolean;
+}
+
+/**
+ * WebGL context loss (driver crash/TDR, GPU switch on laptops, too many contexts). We preventDefault() so the browser
+ * may restore it; three.js re-creates its GL state on restore and re-uploads textures/geometry lazily, and the
+ * environment regenerates what only lived on the GPU (sky reflection cube / PMREM, wake history). A clear overlay
+ * tells the player what is happening, and what to do if the context never comes back.
+ */
+function installContextLossHandling(renderer: THREE.WebGLRenderer, onLost: () => void, onRestored: () => void) {
+  const canvas = renderer.domElement;
+  let overlay: HTMLDivElement | null = null;
+  let giveUpTimer = 0;
+  const show = (title: string, body: string) => {
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.setAttribute('role', 'alert');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;'
+        + 'justify-content:center;gap:10px;background:rgba(8,12,16,0.82);color:#ece6da;font-family:inherit;text-align:center;'
+        + 'letter-spacing:0.06em;pointer-events:auto;';
+      document.body.appendChild(overlay);
+    }
+    overlay.innerHTML = '';
+    const h = document.createElement('div'); h.textContent = title; h.style.cssText = 'font-size:22px;font-weight:700;text-transform:uppercase;';
+    const b = document.createElement('div'); b.textContent = body; b.style.cssText = 'font-size:14px;opacity:0.8;max-width:520px;line-height:1.5;';
+    overlay.append(h, b);
+  };
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault(); // allow the browser to restore the context
+    console.warn('[env] WebGL context lost');
+    onLost();
+    show('Graphics device reset', 'Restoring the renderer…');
+    clearTimeout(giveUpTimer);
+    giveUpTimer = window.setTimeout(() => show('Graphics device lost',
+      'The GPU did not come back. Please restart Saltwake. If this keeps happening, update your graphics driver or lower the quality setting.'), 6000);
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    console.info('[env] WebGL context restored');
+    clearTimeout(giveUpTimer);
+    onRestored();
+    overlay?.remove(); overlay = null;
+  }, false);
 }
 
 interface QualityPreset { shadowMap: number; shadowExtent: number; ocean: OceanQuality; wakeRes: number; wakeSize: number }
@@ -180,6 +223,16 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
 
   let underwater = false;
   let lastT = 0;
+  let contextLost = false;
+  installContextLossHandling(renderer, () => { contextLost = true; }, () => {
+    contextLost = false;
+    // GPU-only content is gone (three re-creates the GL objects lazily; the old ones died with the context, so no
+    // dispose() here): re-render the sky reflection cube + PMREM and re-apply sizes. Wake history restarts empty.
+    envRT = null;
+    applyTimeOfDay();
+    const size = renderer.getSize(new THREE.Vector2());
+    post.resize(size.x, size.y);
+  });
 
   // Boats are registered during the game update, before env.update() knows this frame's wave time: queue them, then
   // find the stern's water particle (re-displace the bow, step back one hull length, invert the displacement there).
@@ -203,7 +256,9 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     get quality() { return quality; },
     get timeOfDay() { return tod; },
     get underwater() { return underwater; },
+    get contextLost() { return contextLost; },
     update(dt, t, camera) {
+      if (contextLost) return;
       // main.ts clamps dt; for wake trails use the real elapsed time so low frame rates don't leave gaps
       const realDt = lastT > 0 ? THREE.MathUtils.clamp(t - lastT, 0, 0.5) : dt;
       lastT = t;
@@ -229,6 +284,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       underwater = camera.position.y < waveHeight(camera.position.x, camera.position.z, t) + 0.05;
     },
     render(camera) {
+      if (contextLost) { wakes.endFrame(); return; }
       if (camera !== currentCam) { post.setCamera(camera); currentCam = camera; }
       camera.updateMatrixWorld();
       post.update(camera, lastT, underwater);
