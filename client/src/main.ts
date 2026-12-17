@@ -116,7 +116,7 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   const server = transport.kind === 'ws' ? transport.label : 'local';
   game = new Game({
     scene, camera, env, transport, name: settings.name, token: autotest ? '' : loadToken(server), debug, input, hud, debugCam,
-    onReady: () => { if (!scripted) window.__ready = true; },
+    onReady: () => { if (!scripted) markReady(); },
     reconnect: transport.kind === 'ws' ? () => new WsTransport(transport.label) : undefined,
     onToken: autotest ? undefined : (t) => saveToken(server, t),
   });
@@ -164,7 +164,7 @@ function enterMode(): void {
     const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null, () => game);
     if (!plan) { console.error(`unknown autotest ${autotest}`); }
     else {
-      const script = new ScriptedInput(plan.steps, () => { requestAnimationFrame(() => { window.__ready = true; }); });
+      const script = new ScriptedInput(plan.steps, () => markReady());
       const near = params.get('near');
       if (near) plan.debug.near = near;
       startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
@@ -183,6 +183,10 @@ function enterMode(): void {
   booted = true;
 }
 let booted = false;
+/** Screenshot handshake: `__ready` only once the world (terrain, vegetation, POI buildings) is in the scene. */
+function markReady(): void {
+  world.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => { window.__ready = true; })), () => { window.__ready = true; });
+}
 boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
 
 // ---- Frame loop ----
@@ -213,7 +217,7 @@ renderer.setAnimationLoop((now) => {
   audio.update(dt, camera, game);
   if (firstFrame && booted) {
     firstFrame = false;
-    if (!game && !autotest) window.__ready = true; // menu / environment-only views / loading screen shot
+    if (!game && !autotest) markReady(); // menu / environment-only views / loading screen shot
   }
 });
 

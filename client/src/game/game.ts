@@ -361,6 +361,6 @@ export class Game {
     let bx = tmp3[0], bz = tmp3[2];
     for (let i = 0; i < 3; i++) { const d = gerstner(bx, bz, this.displayT, gd); bx = tmp3[0] - d[0]; bz = tmp3[2] - d[2]; }
     const dx = fwd >= 0 ? s.vx / speed : fx, dz = fwd >= 0 ? s.vz / speed : fz;
-    this.o.env.addWake(bx, bz, dx, dz, speed, def.beam * 0.75);
+    this.o.env.addWake(bx, bz, dx, dz, speed, def.beam * 0.75, def.length);
   }
 }
