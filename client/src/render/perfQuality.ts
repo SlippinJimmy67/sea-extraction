@@ -70,14 +70,14 @@ export function classifyGpu(name: string, vendor = ''): { kind: GpuInfo['kind'];
   // discrete first (an "Intel Arc A770" is discrete, "Arc(TM) Graphics" in a Core Ultra is integrated)
   if (/geforce|nvidia|quadro|rtx|gtx|tesla/.test(s)) {
     const m = s.match(/(?:rtx|gtx)\s*(\d{3,4})/); const num = m ? +m[1] : 0;
-    // GTX 9xx / 10xx / 16xx, MX parts: mid; RTX 2060+ : high
-    if (/\bmx\s?\d/.test(s) || (num && num < 1000) || /gt\s?\d{3,4}\b/.test(s)) return { kind: 'discrete', tier: 1, suggested: 'medium' };
+    // MX parts, GT, GTX below 1060: medium; GTX 1060+ / 16xx / RTX: high
+    if (/\bmx\s?\d/.test(s) || (num && num < 1060) || /\bgt\s?\d{3,4}\b/.test(s)) return { kind: 'discrete', tier: 1, suggested: 'medium' };
     return { kind: 'discrete', tier: num >= 2000 || /rtx/.test(s) ? 3 : 2, suggested: 'high' };
   }
   if (/radeon/.test(s) && /\b(rx|pro|r9|r7|vii|hd \d{4})/.test(s) && !/radeon\(tm\) graphics|vega \d\b/.test(s)) return { kind: 'discrete', tier: 2, suggested: 'high' };
   if (/intel.*arc.*a\d{3}|arc\(tm\) a\d{3}/.test(s)) return { kind: 'discrete', tier: 2, suggested: 'high' };
   // integrated
-  if (/iris\s*xe|arc\(tm\)\s*graphics|arc graphics|radeon\s*(\(tm\)\s*)?(680m|780m|880m|890m|8\d0m|7\d0m)|apple m\d|apple gpu/.test(s)) return { kind: 'integrated', tier: 2, suggested: 'medium' };
+  if (/iris(\(r\))?\s*xe|arc\(tm\)\s*graphics|arc graphics|radeon\s*(\(tm\)\s*)?(680m|780m|880m|890m|8\d0m|7\d0m)|apple m\d|apple gpu/.test(s)) return { kind: 'integrated', tier: 2, suggested: 'medium' };
   if (/intel|uhd|hd graphics|iris|radeon\(tm\) graphics|radeon graphics|vega|adreno|mali|powervr/.test(s)) return { kind: 'integrated', tier: 1, suggested: 'low' };
   return { kind: 'unknown', tier: 1, suggested: 'medium' };
 }
@@ -131,7 +131,7 @@ export class AdaptiveQuality {
 
   frame(dt: number): void {
     this.clock += dt;
-    if (!this.active || document.hidden) return;
+    if (!this.active || (typeof document !== 'undefined' && document.hidden)) return;
     if (this.settle > 0) { this.settle -= dt; return; }
     if (dt > 0.25) return; // hitch (load, alt-tab): not a steady-state signal
     this.acc += dt; this.n++;
