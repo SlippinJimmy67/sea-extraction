@@ -49,6 +49,9 @@ export const CAVE_HALLS: Hall[] = [
   { x: 44, z: -42, rx: 27, rz: 19, rot: -0.45, floor: 4, ...HALL, hMax: 26 }, // NE bay: the Quartermaster's den
   { x: -40, z: 18, rx: 24, rz: 21, rot: 0.3, floor: 3, ...HALL, hMax: 28 },  // SW bay: smugglers' camp
   { x: -28, z: -40, rx: 21, rz: 15, rot: -0.5, floor: 3, ...HALL, hMax: 24 }, // NW bay: under the ravine crack
+  { x: -57, z: 1, rx: 10, rz: 17, rot: 0.1, floor: 12, hMin: 9, hMax: 22, w: 8, bank: 1.2 },   // west gallery: balcony + marksman ledge
+  { x: 65, z: -9, rx: 9, rz: 25, rot: 0.15, floor: 11, hMin: 8, hMax: 20, w: 7, bank: 1.2 },    // east gallery: the shelf where the adit arrives
+  { x: -131, z: 46, rx: 7.5, rz: 5, rot: 0.35, floor: 1.0, hMin: 3.6, hMax: 5.6, w: 2, bank: 0.3 }, // smugglers' store room off the stair tunnel
 ];
 
 const ADIT: Params = { hMin: 3.3, hMax: 4.4, w: 1.0, bank: 0.25 };
@@ -60,7 +63,7 @@ export const CAVE_TUNNELS: Tunnel[] = [
   { id: 'adit', pts: [[157, 18, 3, 2.7], [140, 18, 3.2, 2.7], [124, 14, 4.2, 2.8], [110, 6, 5.4, 2.7], [100, 1, 6.6, 2.5], [88, -6, 8.2, 2.8], [77, -14, 10, 3], [69, -17, 11, 3.4]], ...ADIT },
   { id: 'gallery', pts: [[124, 14, 4.2, 2.4], [119, 0, 4.6, 2.4], [108, -10, 6, 2.6], [96, -12, 7.4, 2.4], [88, -6, 8.2, 2.6]], ...ADIT, hMin: 3.0, hMax: 3.8 },
   // Ravine Crack (north): from the ravine floor (y ~33) east then south down a tight squeeze to the NW ledge
-  { id: 'ravine', pts: [[-10, -103.5, 32.6, 2.6], [-1, -102, 32.2, 2.2], [7, -95, 30.4, 1.7], [9, -86, 27.2, 1.3], [6, -77, 23.6, 1.5], [-2, -69, 19.4, 2.0], [-11, -62, 15, 2.4], [-18, -56, 11.8, 2.8], [-22, -51, 10, 3.2]], ...ROCKT },
+  { id: 'ravine', pts: [[-10, -103.5, 32.6, 2.8], [-1, -102, 32.2, 2.6], [7, -95, 30.4, 2.3], [9, -86, 27.2, 2.05], [6, -77, 23.6, 2.15], [-2, -69, 19.4, 2.4], [-11, -62, 15, 2.6], [-18, -56, 11.8, 2.9], [-22, -51, 10, 3.2]], ...ROCKT },
   // Smugglers' Stair (west): door behind the waterfall, a store gallery, a carved stair up to the west balcony
   { id: 'stair', pts: [[-179, 36, 0.4, 2.4], [-162, 37, 0.6, 2.3], [-147, 42, 0.8, 2.4], [-132, 46, 1.0, 3.4], [-118, 39, 1.2, 2.4], [-104, 27, 7.6, 2.2], [-91, 16, 9.4, 2.3], [-76, 9, 11.4, 2.5], [-62, 8, 12, 3]], ...ROCKT },
 ];
@@ -81,7 +84,7 @@ const TERRACES: Terr[] = [
   { h: 11, e: [34, -4, 6.5, 5.5, 0.3] },                                    // east bridge pillar
   { h: 11, e: [-12, 2, 6.5, 6, 0.2] },                                      // west bridge spur
   { h: 12, c: [[-62, -4], [-60, 8], [-56, 16]], r: 6 },                     // west balcony (Smugglers' Stair arrives here)
-  { h: 19.5, e: [-63, -11, 5, 4.4, 0.1] },                                  // marksman ledge
+  { h: 19.5, e: [-60.5, -10.5, 4.4, 3.8, 0.1] },                             // marksman ledge
   { h: 10, e: [-24, -50, 10, 7, -0.4] },                                    // NW ledge (Ravine Crack arrives here)
 ];
 /** Ramps: a (x, z, y) -> b (x, z, y), half width. */
@@ -93,6 +96,8 @@ const RAMPS: [[number, number, number], [number, number, number], number][] = [
   [[-16, 9, 11], [-27, 14, 3.2], 2.0],    // west spur -> west floor
   [[-51, 17, 12], [-42, 24, 3.2], 2.2],   // west balcony -> SW bay floor
   [[-17, -45, 10], [-8, -38, 3.4], 2.2],  // NW ledge -> north causeway
+  [[7.5, 37.2, -1.6], [0, 38.6, 3.4], 2.3], // slipway: lagoon -> camp bank (swimmers climb out)
+  [[7, -31, -1.6], [7, -37.5, 3.4], 2.3],  // slipway: sinkhole pool -> north causeway
 ];
 
 // ───────────────────────── geometry helpers ─────────────────────────
@@ -147,8 +152,9 @@ export function caveFieldExact(x: number, z: number, out: CaveSample = sOut): Ca
   }
   fref /= wsum; hMin /= wsum; hMax /= wsum; w /= wsum; bank /= wsum;
   // ragged walls (shared by physics and the mesh: both read dV from the grid)
-  const big = hMax > 12 ? 1 : 0.35;
-  dV += (nz.fbm(x * 0.045 + 3.1, z * 0.045 - 7.7, 3) * 3.2 * big + nz.noise(x * 0.21, z * 0.21) * 0.45) ;
+  // (tunnels get much less: a 2 m squeeze must stay 2 m)
+  const big = sstep(6, 14, hMax) * 0.82 + 0.18;
+  dV += nz.fbm(x * 0.045 + 3.1, z * 0.045 - 7.7, 3) * 3.2 * big + nz.noise(x * 0.21, z * 0.21) * (0.2 + 0.25 * big);
 
   // floor
   let F = fref + (nz.fbm(x * 0.06 - 4, z * 0.06 + 9, 3) * 0.55 + nz.noise(x * 0.5, z * 0.5) * 0.06) * (hMax > 12 ? 1 : 0.4);
@@ -297,7 +303,10 @@ function prop(key: string, x: number, z: number, rot = 0, o: Partial<CaveProp> =
 function cache(x: number, z: number, rot: number, tier: number, kind: LootKind, y?: number): void { CAVE_CACHES.push({ x, z, rot, tier, kind, y: y ?? fy(x, z) }); }
 function light(x: number, y: number, z: number, kind: CaveLightKind = 'lantern', power = 1, range = 14): void { CAVE_LIGHTS.push({ x, y, z, kind, power, range }); }
 /** Hanging lamp ('@lamp' piece: rope from the ceiling) + its light. */
-function lamp(x: number, z: number, y: number, rope = 3): void { prop('@lamp', x, z, 0, { y, sy: rope, noCol: true }); light(x, y - 0.35, z, 'lantern', 1, 15); }
+function lamp(x: number, z: number, y: number, _rope = 3): void {
+  const C = caveCeil(x, z); const ly = Math.min(y, C - 0.7); const rope = Math.max(0.4, C - ly - 0.1);
+  prop('@lamp', x, z, 0, { y: ly, sy: rope, noCol: true }); light(x, ly - 0.35, z, 'lantern', 1, 15);
+}
 /** Lantern post standing on the floor + its light. */
 function post(x: number, z: number, rot = 0, y?: number): void { const gy = y ?? fy(x, z); prop('lantern_post', x, z, rot, { y: gy }); light(x + Math.sin(rot) * 0.35, gy + 2.25, z + Math.cos(rot) * 0.35, 'lantern', 1, 14); }
 function box(x: number, z: number, rot: number, hx: number, hz: number, y0: number, y1: number, walk: boolean, mat: SurfaceMat = 'wood', ramp?: [number, number]): void {
@@ -327,7 +336,7 @@ function ropeBridge(a: [number, number, number], b: [number, number, number], sa
 
 function buildContent(): void {
   // ── Smugglers' dock on the lagoon's west shore + camp ──
-  const DY = 0.9;
+  const DY = 1.3;
   for (let i = 0; i < 4; i++) prop('boardwalk', 2.5 + 2 + i * 4, 30.5, Math.PI / 2, { y: DY });
   prop('boardwalk', 20.6, 28.5, 0, { y: DY }); prop('boardwalk', 20.6, 32.5, 0, { y: DY });
   prop('dock_posts', 22.2, 30.5, 0, { y: DY - 0.3, noCol: true });
@@ -336,6 +345,7 @@ function buildContent(): void {
   prop('net_pile', 9.5, 31.4, 0.6, { y: DY, noCol: true }); prop('oil_drum_blue', 20, 26.8, 0, { y: DY });
   prop('dinghy', 14, 35.5, Math.PI / 2 + 0.15, { y: -0.12, noCol: true });
   cache(21, 30.5, 1.2, 3, 'crate', DY);
+  span('walkway', [[0.6, 2.95, 30.5], [4.6, DY, 30.5]], 2.2, false); // gangway down from the bank
   // camp on the bank behind the dock
   prop('shack', -12, 31, face(1, -0.15)); cache(-12.6, 30.4, face(1, 0), 4, 'military', fy(-12, 31) + 0.39);
   prop('tarp_camp', -3, 22, face(1, 0.4), { noCol: true }); prop('campfire', 0.5, 25.5, 0, { noCol: true }); light(0.5, fy(0.5, 25.5) + 0.7, 25.5, 'fire', 1.3, 16);
@@ -352,8 +362,8 @@ function buildContent(): void {
   prop('crate_wood', -44, 28, 0.3); prop('crate_wood', -43, 29.2, 1.4, { y: fy(-44, 28) + 0.46 }); prop('barrel', -46, 26, 0); prop('oil_drum', -45, 30.5, 0);
   prop('tarp_camp', -38, 30, face(0, -1), { noCol: true }); post(-36, 26, face(-1, 0));
   prop('crate_military', -58, 12, 0.2, { y: 12 }); prop('barrel', -57.5, 14, 0, { y: 12 }); post(-55, 4, face(1, 0), 12);
-  cache(-64.5, -13, 0.4, 4, 'military', 19.5); prop('sandbag_wall', -60.5, -10.5, face(1, 0.2), { y: 19.5 });
-  lamp(-61, -9, 24, 2);
+  cache(-60.2, -11.4, 0.4, 4, 'military', fy(-60.2, -11.4)); prop('sandbag_wall', -57.6, -9.4, face(1, 0.3), { y: fy(-57.6, -9.4) });
+  lamp(-60, -12, 23.5, 2);
   // ── North: NW ledge (ravine arrival), causeway around the sinkhole pool, timber walkway along the north wall ──
   cache(-28, -53, 0.8, 3, 'chest', 10); post(-19, -48, face(1, 0.6), 10); prop('crate_wood', -26, -47, 0.6, { y: 10 });
   prop('@outcrop', -2, -42, 2.1, { s: 2, sy: 0.7, y: fy(-2, -42) - 0.4 }); prop('@outcrop', 16, -44, 0.3, { s: 2.4, sy: 0.8, y: fy(16, -44) - 0.4 });
@@ -404,7 +414,7 @@ function buildContent(): void {
   cache(110, -9.2, 0.2, 3, 'military'); prop('crate_wood', 114, -5, 0.8); prop('barrel', 98, -13, 0);
   lamp(142, 18, 6.4, 1.6); lamp(118, 10, 7.6, 1.6); lamp(92, -4, 11.2, 1.6); lamp(113, -6, 8.4, 1.4); lamp(78, -14, 13.6, 1.6);
   // ── Ravine crack: shoring, a niche cache, a dim lamp at the squeeze ──
-  cache(-4.5, -71.2, 1.2, 3, 'crate'); lamp(8.5, -90, 32.8, 1.2); lamp(-9, -63.5, 18.6, 1.4);
+  cache(-0.6, -72.6, 1.2, 3, 'crate'); lamp(8.5, -90, 32.8, 1.2); lamp(-9, -63.5, 18.6, 1.4);
   for (const [x, z, yaw] of [[2, -100, 1.9], [8.4, -88, 0.1], [2, -72, 0.9]] as const) CAVE_TIMBERS.push([x, fy(x, z), z, yaw, 1.3]);
   // ── Smugglers' Stair: the store gallery, carved steps, wall torches ──
   cache(-133, 49, 0.3, 3, 'chest'); cache(-129, 43.4, 1.0, 3, 'sack');
@@ -433,15 +443,15 @@ function buildContent(): void {
   // ── Garrison (12 with the director's tier-4 doubling): the Quartermaster + gunners in the den, posts on every route ──
   CAVE_BOTS.push({ role: 'captain', x: 49, z: -45, y: DEN });
   CAVE_BOTS.push({ role: 'gunner', x: 36, z: -38, y: DEN, patrol: [[36, -38], [44, -36], [40, -46]] });
-  CAVE_BOTS.push({ role: 'marksman', x: -62.5, z: -10, y: 19.5 });
-  CAVE_BOTS.push({ role: 'deckhand', x: 10, z: 30.5, y: DY, patrol: [[12, 30.5], [-4, 24], [-14, 12], [-2, 16]] });
+  CAVE_BOTS.push({ role: 'marksman', x: -59, z: -9.6, y: fy(-59, -9.6) });
+  CAVE_BOTS.push({ role: 'deckhand', x: -3, z: 24, y: fy(-3, 24), patrol: [[-3, 24], [-14, 12], [-2, 16], [-8, 30]] });
   CAVE_BOTS.push({ role: 'gunner', x: 66, z: -8, y: 11, patrol: [[66, -8], [69, -18], [63, 8]] });
-  CAVE_BOTS.push({ role: 'deckhand', x: -20, z: -46, y: 10, patrol: [[-20, -46], [-8, -38], [12, -40]] });
-  CAVE_BOTS.push({ role: 'gunner', x: -12, z: 3, y: 11, patrol: [[-12, 3], [-26, 14]] });
+  CAVE_BOTS.push({ role: 'deckhand', x: -20, z: -46, y: 10, patrol: [[-20, -46], [-28, -50], [-4, -49.5]] });
+  CAVE_BOTS.push({ role: 'gunner', x: -12, z: 3, y: 11, patrol: [[-12, 3], [-14, -2]] });
   // marksman ledge ladder: at the ledge cliff foot on the balcony, facing the ledge
   {
-    const lx = -63, ly0 = 12; let z = -2; while (caveFloor(lx, z - 1.05) < 19 && z > -9) z -= 0.1;
-    CAVE_LADDERS.push({ x: lx, z: Math.round(z * 100) / 100, y0: ly0, y1: 19.6, face: Math.PI });
+    const lx = -60.5, ly0 = 12; let z = -2; while (caveFloor(lx, z - 1.05) < 19 && z > -9) z -= 0.1;
+    CAVE_LADDERS.push({ x: lx, z: Math.round(z * 100) / 100, y0: Math.min(ly0, fy(lx, z + 0.6)), y1: fy(lx, z - 1.05) + 0.1, face: Math.PI });
   }
 }
 function mulberry(seed: number): () => number {
