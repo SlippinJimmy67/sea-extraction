@@ -11,6 +11,7 @@ const { app, BrowserWindow, Menu, ipcMain, protocol, net, shell, screen } = requ
 const path = require('node:path');
 const fs = require('node:fs');
 const { fork } = require('node:child_process');
+const net_ = require('node:net');
 const { pathToFileURL } = require('node:url');
 
 const DEFAULT_PORT = 7777;
@@ -73,7 +74,17 @@ function startServer(port) {
   });
   const entry = { child, port, ready: /** @type {Promise<{port:number}>} */ (Promise.resolve({ port })) };
   entry.ready = new Promise((resolve, reject) => {
-    let settled = false; let tail = '';
+    let settled = false; let tail = ''; let probing = false;
+    // The server logs "listening" right after creating its socket; confirm the port really
+    // accepts connections (and the child didn't die on EADDRINUSE) before telling the client.
+    const probe = (tries = 0) => {
+      if (settled || child.exitCode !== null) return;
+      const sock = net_.connect({ host: '127.0.0.1', port }, () => {
+        sock.destroy();
+        setTimeout(() => { if (child.exitCode === null) done(null); }, 150);
+      });
+      sock.on('error', () => { sock.destroy(); if (tries < 40) setTimeout(() => probe(tries + 1), 100); else done(new Error(`Server not reachable on port ${port}`)); });
+    };
     const done = (err) => {
       if (settled) return; settled = true; clearTimeout(timer);
       if (err) { reject(err); } else resolve({ port });
@@ -84,7 +95,7 @@ function startServer(port) {
       const s = buf.toString();
       for (const l of s.split(/\r?\n/)) if (l.trim()) log('[server]', l);
       tail = (tail + s).slice(-2000);
-      if (/listening on/.test(tail)) done(null);
+      if (!probing && /listening on/.test(tail)) { probing = true; probe(); }
     };
     child.stdout.on('data', onData);
     child.stderr.on('data', (b) => { onData(b); });
