@@ -44,10 +44,10 @@ export function setAtmosphereForSun(u: AtmosphereUniforms, sunDir: THREE.Vector3
   const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.06); // 0 night, 1 day
   u.uNight.value = 1 - day;
   u.uSunDir.value.copy(sunDir).normalize();
-  const sunNoon = new THREE.Color(1.0, 0.95, 0.88), sunGold = new THREE.Color(1.0, 0.66, 0.36);
+  const sunNoon = new THREE.Color(1.0, 0.95, 0.88), sunGold = new THREE.Color(1.0, 0.6, 0.31);
   u.uSunColor.value.copy(lerpC(sunNoon, sunGold, Math.pow(gold, 1.3))).multiplyScalar(day * (3.2 - 0.6 * gold));
-  const zen = lerpC(new THREE.Color(0.06, 0.18, 0.48), new THREE.Color(0.07, 0.17, 0.4), gold);
-  const hor = lerpC(new THREE.Color(0.58, 0.70, 0.84), new THREE.Color(0.92, 0.64, 0.42), Math.pow(gold, 1.4));
+  const zen = lerpC(new THREE.Color(0.06, 0.18, 0.48), new THREE.Color(0.085, 0.175, 0.36), gold);
+  const hor = lerpC(new THREE.Color(0.58, 0.70, 0.84), new THREE.Color(0.95, 0.63, 0.38), Math.pow(gold, 1.4));
   const nightZen = new THREE.Color(0.004, 0.008, 0.02), nightHor = new THREE.Color(0.02, 0.03, 0.05);
   // the whole sky dims as the sun sinks (keeps golden hour rich instead of washed out)
   const bright = 0.5 + 0.5 * THREE.MathUtils.smoothstep(elev, -0.02, 0.4);

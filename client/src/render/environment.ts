@@ -3,7 +3,7 @@
  * Sets up renderer settings, sky, sun, fog, ocean, wakes, post-processing.
  * main.ts calls createEnvironment once, then env.update(dt, t, camera) and env.render(camera) every frame.
  *
- * URL params: ?tod=0..1 (0.25 sunrise, 0.5 noon, 0.75 sunset; default 0.72 late afternoon),
+ * URL params: ?tod=0..1 (0.25 sunrise, 0.5 noon, 0.75 sunset; default GOLDEN_TOD = locked golden afternoon, sun ~9.5°),
  *             ?quality=low|medium|high (default medium), ?wakedemo=1 (fake boat circling to show wakes).
  */
 import * as THREE from 'three';
@@ -47,6 +47,13 @@ const PRESETS: Record<Quality, QualityPreset> = {
   high: { shadowMap: 4096, shadowExtent: 130, ocean: { angular: 384, rings: 400 }, wakeRes: 1024, wakeSize: 400 },
 };
 
+/**
+ * The game's one art-directed lighting state (GDD §2: late-afternoon golden key). Sun ≈ 9.5° above the horizon,
+ * azimuth ≈ 230° (toward -x/-z), so long warm shadows and a sun-glitter path on the sea. Everything (sky, fog, water,
+ * fill lights, grade) is tuned for this; ?tod= still overrides it for debugging.
+ */
+export const GOLDEN_TOD = 0.7255;
+
 function sunFromTod(tod: number, out: THREE.Vector3) {
   const dayT = (tod - 0.25) / 0.5; // 0 sunrise .. 1 sunset
   const elev = THREE.MathUtils.degToRad(62) * Math.sin(Math.PI * dayT);
@@ -57,7 +64,7 @@ function sunFromTod(tod: number, out: THREE.Vector3) {
 export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Environment {
   const params = new URLSearchParams(location.search);
   let quality: Quality = (['low', 'medium', 'high'] as const).find((q) => q === params.get('quality')) ?? 'medium';
-  let tod = params.has('tod') ? THREE.MathUtils.clamp(Number(params.get('tod')), 0, 1) : 0.72;
+  let tod = params.has('tod') ? THREE.MathUtils.clamp(Number(params.get('tod')), 0, 1) : GOLDEN_TOD;
   const preset = () => PRESETS[quality];
 
   renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
@@ -82,7 +89,8 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true; scene.add(sun); scene.add(sun.target);
   sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04; sun.shadow.radius = 2.5;
-  const hemi = new THREE.HemisphereLight(0xbcd6ea, 0x2a3a3a, 0.35); scene.add(hemi);
+  // sky/ground fill: keeps shade (jungle floor, cliff faces away from the sun) readable instead of near-black
+  const hemi = new THREE.HemisphereLight(0xbcd6ea, 0x4a3f2a, 0.9); scene.add(hemi);
 
   // --- water ---
   const depth = bakeWaterDepth(1024, 2600);
@@ -103,9 +111,12 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     sun.color.copy(atmo.uSunColor.value).multiplyScalar(1 / Math.max(1e-3, Math.max(atmo.uSunColor.value.r, atmo.uSunColor.value.g, atmo.uSunColor.value.b)));
     const day = 1 - atmo.uNight.value;
     sun.intensity = 3.4 * day * THREE.MathUtils.smoothstep(sunDir.y, -0.02, 0.1) + 0.0;
-    hemi.color.copy(atmo.uSkyZenith.value).lerp(atmo.uSkyHorizon.value, 0.4).multiplyScalar(1.6);
-    hemi.groundColor.set(0x23343a).multiplyScalar(0.6 + 0.4 * day);
-    hemi.intensity = 0.25 + 0.2 * day;
+    // sky fill: zenith/horizon mix, normalised so the fill brightness doesn't swing with the sky palette
+    hemi.color.copy(atmo.uSkyZenith.value).lerp(atmo.uSkyHorizon.value, 0.45);
+    hemi.color.multiplyScalar(0.95 / Math.max(1e-3, Math.max(hemi.color.r, hemi.color.g, hemi.color.b)));
+    // warm ground bounce (sunlit sand / foliage), the main thing lifting jungle shade
+    hemi.groundColor.setRGB(0.42, 0.33, 0.2).multiplyScalar(0.35 + 0.65 * day);
+    hemi.intensity = 0.35 + 1.05 * day;
     // reflection cube + PMREM: only rebuilt when the sun moved noticeably (setTimeOfDay may be called every frame)
     if (envRT && lastEnvSun.angleTo(sunDir) < 0.008) return;
     lastEnvSun.copy(sunDir);
@@ -113,7 +124,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     if (envRT) envRT.dispose();
     envRT = pmrem.fromCubemap(cubeRT.texture);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.55 + 0.25 * day;
+    scene.environmentIntensity = 0.6 + 0.3 * day;
   }
 
   function applyQuality() {

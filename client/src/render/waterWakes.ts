@@ -4,7 +4,7 @@
  *  - A camera-centred, world-aligned accumulation render target (ping-pong, half float). Every frame the old content is
  *    scrolled with the window, diffused a little (the trail widens) and decayed; then each boat stamps the strip its
  *    STERN swept this frame. Channels:
- *      R = foam density (narrow propwash core + two thin hull-side wash lines), decays in ~3 s
+ *      R = foam density (narrow propwash core + two thin hull-side wash lines), decays in ~4 s
  *      G = disturbed / aerated water (wider, rougher normals, lighter colour), decays slower
  *      B = freshness: 1 where a stern just passed, exp-decaying. age = -ln(B)*FRESH_TAU, and its gradient points
  *          along the trail toward the boat, which the ocean shader uses to stretch the foam into streaks.
@@ -19,6 +19,8 @@ export const WAKE_FRESH_TAU = 3.0;
 
 export interface WakeSystem {
   texture: () => THREE.Texture;
+  /** RG = trail direction (xz, encoded *0.5+0.5) of the newest stamp at each texel; used to stretch foam streaks. */
+  dirTexture: () => THREE.Texture;
   origin: THREE.Vector2; // world xz of texture uv (0,0)
   worldSize: number;
   resolution: number;
@@ -42,6 +44,11 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
   });
   let rtA = makeRT(res), rtB = makeRT(res);
+  const makeDirRT = (r: number) => new THREE.WebGLRenderTarget(r, r, {
+    type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
+  });
+  let dirA = makeDirRT(res), dirB = makeDirRT(res);
   let R = res, W = worldSize;
   const origin = new THREE.Vector2(-W / 2, -W / 2);
   const prevOrigin = origin.clone();
@@ -72,6 +79,19 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
     depthTest: false, depthWrite: false,
   });
   const fadeScene = new THREE.Scene(); fadeScene.add(new THREE.Mesh(quadGeo, fadeMat));
+  // direction target: only scrolled (newest stamp overwrites, nothing decays)
+  const scrollMat = new THREE.ShaderMaterial({
+    uniforms: { uPrev: { value: null as THREE.Texture | null }, uShift: { value: new THREE.Vector2() } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: /* glsl */`
+      uniform sampler2D uPrev; uniform vec2 uShift; varying vec2 vUv;
+      void main(){
+        vec2 uv = vUv + uShift;
+        gl_FragColor = (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? vec4(0.5, 0.5, 0.0, 1.0) : texture2D(uPrev, uv);
+      }`,
+    depthTest: false, depthWrite: false,
+  });
+  const scrollScene = new THREE.Scene(); scrollScene.add(new THREE.Mesh(quadGeo, scrollMat));
 
   // Stamps: instanced unit quads, oriented & sized in the vertex shader. One per boat per frame, covering the strip the
   // stern swept since last frame (plus a little overlap so there are no gaps at low frame rates).
@@ -106,10 +126,10 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
         float x = abs(vLocal.x) / hb;          // lateral, in half beams
         float ends = smoothstep(-hb*0.8, 0.0, a) * (1.0 - smoothstep(len, len + hb*0.4, a));
         // propwash: narrow churned core right behind the transom
-        float core = exp(-x*x/0.16);
+        float core = exp(-x*x/0.45);
         // hull-side wash: two thin lines where the water that flowed along the hull rejoins
         float side = exp(-pow((x - 0.95)/0.1, 2.0));
-        float foam = max(core, side*0.42) * s;
+        float foam = max(core, side*0.5) * s;
         float dist = (1.0 - smoothstep(0.7, 1.6, x)) * max(s, 0.35);
         float fresh = 1.0 - smoothstep(1.1, 1.65, x);
         gl_FragColor = vec4(foam, dist, fresh, 1.0) * ends;
@@ -119,6 +139,20 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
   });
   const stampMesh = new THREE.Mesh(stampGeo, stampMat); stampMesh.frustumCulled = false;
   const stampScene = new THREE.Scene(); stampScene.add(stampMesh);
+  const dirStampMat = new THREE.ShaderMaterial({
+    uniforms: stampMat.uniforms,
+    vertexShader: stampMat.vertexShader.replace('varying vec2 vLocal; varying vec4 vB;', 'varying vec2 vLocal; varying vec4 vB; varying vec2 vDir;').replace('vLocal = vec2(across, -along);', 'vDir = dir; vLocal = vec2(across, -along);'),
+    fragmentShader: /* glsl */`
+      varying vec2 vLocal; varying vec4 vB; varying vec2 vDir;
+      void main(){
+        float hb = vB.y;
+        if(abs(vLocal.x) > hb*1.6 || vLocal.y < -hb*0.5) discard;
+        gl_FragColor = vec4(vDir*0.5 + 0.5, 0.0, 1.0);
+      }`,
+    depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+  });
+  const dirStampMesh = new THREE.Mesh(stampGeo, dirStampMat); dirStampMesh.frustumCulled = false;
+  const dirStampScene = new THREE.Scene(); dirStampScene.add(dirStampMesh);
 
   const boats = Array.from({ length: MAX_WAKE_BOATS }, () => new THREE.Vector4());
   const boats2 = Array.from({ length: MAX_WAKE_BOATS }, () => new THREE.Vector4());
@@ -130,6 +164,7 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
 
   const sys: WakeSystem = {
     texture: () => rtA.texture,
+    dirTexture: () => dirA.texture,
     origin, get worldSize() { return W; }, get resolution() { return R; },
     boats, boats2, boatCount,
     add(x, z, dirX, dirZ, speed, width, length, sx, sz) {
@@ -155,10 +190,12 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
       renderer.autoClear = false;
       // 1) scroll + spread + decay into rtB
       fadeMat.uniforms.uPrev.value = rtA.texture; fadeMat.uniforms.uShift.value.set(shiftX, shiftY);
-      (fadeMat.uniforms.uDecay.value as THREE.Vector3).set(Math.exp(-lastDt / 2.6), Math.exp(-lastDt / 4.5), Math.exp(-lastDt / WAKE_FRESH_TAU));
+      (fadeMat.uniforms.uDecay.value as THREE.Vector3).set(Math.exp(-lastDt / 4.0), Math.exp(-lastDt / 6.0), Math.exp(-lastDt / WAKE_FRESH_TAU));
       // diffusion scaled so the trail widens by ~2-3 m over its life regardless of texture resolution
       fadeMat.uniforms.uSpread.value = Math.min(1, lastDt * 0.9 * (0.8 / texel) ** 2); fadeMat.uniforms.uTexel.value = 1 / R;
       renderer.setRenderTarget(rtB); renderer.render(fadeScene, quadCam);
+      scrollMat.uniforms.uPrev.value = dirA.texture; scrollMat.uniforms.uShift.value.set(shiftX, shiftY);
+      renderer.setRenderTarget(dirB); renderer.render(scrollScene, quadCam);
       // 2) stamps
       if (reqs.length) {
         for (let i = 0; i < reqs.length; i++) {
@@ -169,18 +206,21 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
         }
         iA.needsUpdate = true; iB.needsUpdate = true; stampGeo.instanceCount = reqs.length;
         stampMat.uniforms.uSize.value = W;
-        renderer.render(stampScene, quadCam);
+        renderer.setRenderTarget(rtB); renderer.render(stampScene, quadCam);
+        renderer.setRenderTarget(dirB); renderer.render(dirStampScene, quadCam);
       }
       renderer.setRenderTarget(prevTarget); renderer.autoClear = prevAuto;
       const tmp = rtA; rtA = rtB; rtB = tmp;
+      const tmpD = dirA; dirA = dirB; dirB = tmpD;
       reqs.length = 0;
     },
     endFrame() { boatCount.value = 0; },
     setResolution(res2, size2) {
       if (res2 === R && size2 === W) return;
-      rtA.dispose(); rtB.dispose(); rtA = makeRT(res2); rtB = makeRT(res2); R = res2; W = size2; firstFrame = true;
+      rtA.dispose(); rtB.dispose(); rtA = makeRT(res2); rtB = makeRT(res2);
+      dirA.dispose(); dirB.dispose(); dirA = makeDirRT(res2); dirB = makeDirRT(res2); R = res2; W = size2; firstFrame = true;
     },
-    dispose() { rtA.dispose(); rtB.dispose(); },
+    dispose() { rtA.dispose(); rtB.dispose(); dirA.dispose(); dirB.dispose(); },
   };
   return sys;
 }

@@ -110,8 +110,8 @@ class GradeEffect extends Effect {
         outputColor = vec4(c, inputColor.a);
       }`, {
       uniforms: new Map<string, THREE.Uniform>([
-        ['uShadowTint', new THREE.Uniform(new THREE.Vector3(0.9, 0.97, 1.08))],
-        ['uHighTint', new THREE.Uniform(new THREE.Vector3(1.08, 1.0, 0.86))],
+        ['uShadowTint', new THREE.Uniform(new THREE.Vector3(0.95, 0.99, 1.04))],
+        ['uHighTint', new THREE.Uniform(new THREE.Vector3(1.1, 1.0, 0.84))],
         ['uSat', new THREE.Uniform(1.14)],
         ['uContrast', new THREE.Uniform(0.3)],
       ]),
