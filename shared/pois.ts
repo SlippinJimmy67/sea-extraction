@@ -158,6 +158,8 @@ TEMPLATES.stilt_house_b = TEMPLATES.stilt_house; TEMPLATES.stilt_house_c = TEMPL
 export const POIS: PoiDef[] = [];
 export const POI_PIECES: PlacedPiece[] = [];
 export const LOOT_SPOTS: LootSpot[] = [];
+const PIECE_COLS = new Map<PlacedPiece, [number, number]>();
+const PIECE_LOOT = new Map<PlacedPiece, number>();
 export const BOT_SPAWNS: BotSpawn[] = [];
 export const EXTRACT_POINTS: ExtractPoint[] = [];
 export const LADDERS: Ladder[] = [];
@@ -206,7 +208,9 @@ class Site {
     const p: PlacedPiece = { key, x, y, z, rotY, scale: s, poi: this.poi, seed: (hashId(this.poi) + this.k++ * 7919) >>> 0 };
     if (sy !== 1) p.sy = sy; if (o.rx) p.rotX = o.rx; if (o.rz) p.rotZ = o.rz;
     POI_PIECES.push(p);
+    const c0 = COLLIDERS.length;
     if (tpl && !o.noCol) addTemplate(tpl, x, y, z, rotY, s, sy, this.poi);
+    PIECE_COLS.set(p, [c0, COLLIDERS.length]);
     const cr = o.clear ?? (tpl ? Math.hypot(ext[0], ext[1]) * s + 0.6 : 0);
     if (cr > 0) POI_CLEARINGS.push([x, z, cr]);
     return p;
@@ -229,6 +233,7 @@ class Site {
   cache(lx: number, lz: number, rot: number, tier: number, kind: LootKind, y?: number): void {
     const key = kind === 'crate' ? 'crate_wood' : kind === 'military' ? 'crate_military' : kind === 'sack' ? 'loot_sack' : kind === 'strongbox' ? 'crate_ammo' : 'chest';
     const p = this.put(key, lx, lz, rot, y !== undefined ? { y } : {});
+    PIECE_LOOT.set(p, LOOT_SPOTS.length);
     LOOT_SPOTS.push({ id: `${this.poi}_${this.n++}`, poiId: this.poi, x: r2(p.x), y: r2(p.y), z: r2(p.z), tier, kind });
   }
   bot(role: BotRole, lx: number, lz: number, patrol?: [number, number][], y?: number): void {
@@ -252,6 +257,7 @@ const face = (dx: number, dz: number) => Math.atan2(dx, dz);
 /** Yaw for a model whose long +X axis should run along local direction (dx, dz). */
 const alongX = (dx: number, dz: number) => Math.atan2(-dz, dx);
 
+export function footprintOf(key: string): [number, number] { return footprint(TEMPLATES[key]); }
 function footprint(tpl: Tpl | undefined): [number, number] {
   if (!tpl) return [0.4, 0.4];
   let mx = 0.3, mz = 0.3;
@@ -738,6 +744,76 @@ function buildHollowCave(S: Site): void {
   buildCays();
   // cave4: the cave's content goes last so every existing spot / spawn keeps its index (loot yaw, ids)
   { const isl = islandById('hollow'); if (isl) buildHollowCave(Site.island('hollow', isl)); }
+})();
+
+// ───────────────────────── prop grounding (first15) ─────────────────────────
+/** Long, low props drawn conformed to the ground under each vertex (client) instead of as a rigid model. */
+export const DRAPE_KEYS: ReadonlySet<string> = new Set(['sandbag_wall', 'palisade', 'fence_wood', 'fence_rope']);
+/** Pieces that are not loose ground props (procedural forms, buildings / structures with foundations, boats, water / hanging things). */
+export const GROUND_SKIP = /^@|^(rig_|freighter_|wreck_hull|boardwalk|dock|stone_steps|mine_rails|cave_mouth|adit_frame|timber_frame|hoist|lighthouse|water_tower|stilt_house|shack|stone_house|tower_wood|tower_stone|wall_|gate|fort_|container|dinghy|boat_|buoy|net_pile|rope_coil)/;
+/**
+ * Seat every loose rigid prop on what is under it: the highest of terrain / rock over the cave / walkable structure
+ * tops (other than its own colliders) under its centre and inner corners, within reach of where it was authored.
+ * A prop left hovering (the deck it was put on ends short of it) or sunk into a slope is moved, with its colliders
+ * and its loot spot. Big gaps (> 1.6 m: a prop authored on a structure that is not there) are left for the
+ * prop-grounding test to report.
+ */
+const ownCols = new Set<StaticCollider>();
+/** Support under (x, z) for piece `p` (terrain, rock over the cave, walkable tops other than p's own) at most `lim` high. */
+export function pieceSupport(p: PlacedPiece, x: number, z: number, lim: number): number {
+  ownCols.clear(); const [c0, c1] = PIECE_COLS.get(p) ?? [0, 0]; for (let i = c0; i < c1; i++) ownCols.add(COLLIDERS[i]);
+  const t = carvedHeight(x, z); let best = t <= lim + 2.4 ? t : -Infinity; // rock high overhead (the sea arch) is no support
+  const rt = caveRoofTop(x, z); if (rt > best && rt <= lim) best = rt;
+  for (const c of COLLIDERS) {
+    if (!c.walk || ownCols.has(c) || c.y1 > lim + 1e-6 || c.y1 <= best) continue;
+    if (Math.abs(c.x - x) > 40 || Math.abs(c.z - z) > 40) continue;
+    const t = colliderTopAt(c, x, z); if (t > best && t <= lim + 1e-6) best = t;
+  }
+  return best;
+}
+/** Highest support under a piece's centre + inner corners (`at` = piece centre). */
+export function pieceRest(p: PlacedPiece, x = p.x, z = p.z, lim = p.y + 0.3, min = false): number {
+  const [ex, ez] = footprint(TEMPLATES[p.key]); const c = Math.cos(p.rotY), sn = Math.sin(p.rotY);
+  let top = min ? Infinity : -Infinity;
+  for (const [fx, fz] of [[0, 0], [-0.7, -0.7], [0.7, -0.7], [0.7, 0.7], [-0.7, 0.7]]) {
+    const lx = ex * fx * p.scale, lz = ez * fz * p.scale;
+    const h = pieceSupport(p, x + lx * c + lz * sn, z - lx * sn + lz * c, lim);
+    top = min ? Math.min(top, h) : Math.max(top, h);
+  }
+  return top;
+}
+/**
+ * Seat every loose rigid prop on what is under it (terrain / rock over the cave / walkable structure tops other than
+ * its own colliders). A prop sunk into a slope or a deck (up to 0.6 m) is raised; one hovering past the edge of the
+ * deck it was authored on is first slid (≤ 3 m) to the nearest spot where all of it rests at its height, else dropped
+ * to the ground (≤ 3.5 m). Its colliders and loot spot move with it. Anything else is left for tools/tests/prop-grounding.ts.
+ */
+/** Props the grounding pass moved (diagnostics: tools/tests/prop-grounding.ts --moved). */
+export const PROPS_GROUNDED: { poi: string; key: string; x: number; y: number; z: number; dx: number; dy: number; dz: number }[] = [];
+(function groundProps() {
+  for (const p of POI_PIECES) {
+    if (GROUND_SKIP.test(p.key) || DRAPE_KEYS.has(p.key)) continue;
+    let dx = 0, dz = 0, dy = 0;
+    const top = pieceRest(p, p.x, p.z, p.y + 0.6);
+    if (top - p.y > 0.12) { // sunk: raise onto it (a steep slope can take a second step)
+      dy = top - p.y; const t2 = pieceRest(p, p.x, p.z, p.y + dy + 0.6); if (t2 - p.y - dy > 0.12 && t2 - p.y < 1.2) dy = t2 - p.y;
+    }
+    else if (p.y - top > 0.12) {
+      // hovering: slide onto the structure it was meant to stand on, else drop to what is under it
+      let found = false;
+      for (let r = 0.25; r <= 3 && !found; r += 0.25) for (let a = 0; a < 16 && !found; a++) {
+        const px = p.x + Math.cos((a / 16) * Math.PI * 2) * r, pz = p.z + Math.sin((a / 16) * Math.PI * 2) * r;
+        if (Math.abs(pieceRest(p, px, pz, p.y + 0.3, true) - p.y) < 0.1) { dx = px - p.x; dz = pz - p.z; found = true; }
+      }
+      if (!found && p.y - top <= 3.5) dy = top - p.y;
+    }
+    if (!dx && !dz && !dy) continue;
+    PROPS_GROUNDED.push({ poi: p.poi, key: p.key, x: r2(p.x), y: r2(p.y), z: r2(p.z), dx: r2(dx), dy: r2(dy), dz: r2(dz) });
+    p.x += dx; p.z += dz; p.y += dy;
+    const [c0, c1] = PIECE_COLS.get(p) ?? [0, 0];
+    for (let i = c0; i < c1; i++) { const k = COLLIDERS[i]; k.x += dx; k.z += dz; k.y0 += dy; k.y1 += dy; if (k.shape === 'box' && k.ramp) k.ramp = [k.ramp[0] + dy, k.ramp[1] + dy]; }
+    const li = PIECE_LOOT.get(p); if (li !== undefined) { const l = LOOT_SPOTS[li]; l.x = r2(p.x); l.y = r2(p.y); l.z = r2(p.z); }
+  }
 })();
 
 // ───────────────────────── queries ─────────────────────────

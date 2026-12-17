@@ -380,18 +380,50 @@ export function palisade() {
   for (const y of [0.6, 1.8]) m.add(box(4.1, 0.14, 0.1), 'wood', T([0, y, 0.2]));
   return m;
 }
-/** Sandbag wall: 3 m (x), two and a half courses (0.95 tall), 0.7 deep. */
+/**
+ * One filled sandbag (~0.6 x 0.22 x 0.38): a pillow whose top sags into the course below, flattened where it bears,
+ * pinched corners where the sack is folded / tied, and a lumpy fill. Every bag is its own shape (seeded).
+ */
+function sandbag(r) {
+  const L = 0.3 * (0.92 + r() * 0.16), H = 0.095 * (0.85 + r() * 0.3), W = 0.2 * (0.9 + r() * 0.18);
+  const g = new THREE.SphereGeometry(1, 14, 9); const p = g.getAttribute('position');
+  const lump = [r() * 6, r() * 6, r() * 6]; const tie = r() < 0.5 ? 1 : -1; const slump = (r() - 0.5) * 0.5;
+  for (let k = 0; k < p.count; k++) {
+    let x = p.getX(k), y = p.getY(k), z = p.getZ(k);
+    // squarish pillow: push the sides out toward a rounded box
+    const sq = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e);
+    x = sq(x, 0.35); z = sq(z, 0.4); // packed bags are boxy: flat ends and sides pressed against their neighbours
+    y = sq(Math.max(-0.7, Math.min(0.85, y)), 0.7); // flat bottom (bears on the course below), fuller top
+    const ex = Math.abs(x); // the folded end is squarer, the tied end pinches a little
+    const pinch = 1 - (x * tie > 0 ? 0.22 : 0.08) * Math.pow(ex, 5);
+    y *= pinch; z *= pinch;
+    y -= 0.22 * (1 - x * x) * Math.max(0, y); // sag along the middle of the top
+    const n = Math.sin(x * 3.1 + lump[0]) * Math.sin(z * 2.7 + lump[1]) * Math.sin(y * 2.3 + lump[2]);
+    const f = 1 + n * 0.06;
+    p.setXYZ(k, x * L * f, y * H * f + slump * x * H * 0.4, z * W * f);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Sandbag wall: 3 m (x), four courses (~0.9 tall), 0.7 deep: running bond, every bag turned, sized and seated differently. */
 export function sandbagWall() {
   const m = new Model('sandbag_wall'); const r = rng(31);
+  let y = 0;
   for (let row = 0; row < 4; row++) {
-    const n = row === 3 ? 4 : 5; const off = row % 2 ? 0.3 : 0;
+    const top = row === 3; const n = top ? 4 : 5; const off = row % 2 ? 0.3 : 0;
+    const rowH = 0.2 + r() * 0.03;
     for (let i = 0; i < n; i++) {
-      const x = -1.2 + off + i * 0.6 + (r() - 0.5) * 0.05; if (x > 1.3) continue;
-      const g = new THREE.SphereGeometry(0.33, 10, 6); g.scale(1, 0.34, 0.62);
-      const p = g.getAttribute('position'); for (let k = 0; k < p.count; k++) { const y = p.getY(k); p.setY(k, Math.max(-0.07, Math.min(0.07, y)) + y * 0.25); } // flattened bag faces
-      g.computeVertexNormals();
-      m.add(g, 'sackcloth', T([x, 0.11 + row * 0.215, (r() - 0.5) * 0.06 - row * 0.03], [(r() - 0.5) * 0.08, (r() - 0.5) * 0.2, (r() - 0.5) * 0.06]));
+      if (top && r() < 0.2) continue; // a gap in the top course
+      const x = -1.2 + off + i * 0.6 + (r() - 0.5) * 0.12; if (x > 1.35) continue;
+      for (const zz of top ? [0] : [-0.17, 0.17]) { // two bags deep below the top course
+        const sc = 0.92 + r() * 0.16;
+        const g = sandbag(r);
+        m.add(g, 'sandbag', T([x + (r() - 0.5) * 0.05, y + 0.1 * sc + (r() - 0.5) * 0.02, zz + (r() - 0.5) * 0.06 - row * 0.025],
+          [(r() - 0.5) * 0.12, (r() - 0.5) * 0.35 + (r() < 0.15 ? Math.PI / 2 * 0.25 : 0), (r() - 0.5) * 0.12], sc));
+      }
     }
+    y += rowH;
   }
   return m;
 }

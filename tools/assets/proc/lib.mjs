@@ -31,6 +31,7 @@ export const MATS = {
   canvas: { tex: 'hessian_230', rep: 0.6, tint: [0.96, 0.9, 0.78] },
   burlap: { tex: 'hessian_230', rep: 0.35 },
   sackcloth: { tex: 'hessian_230', rep: 0.5, tint: [0.7, 0.64, 0.5], rough: 0.95 },
+  sandbag: { tex: 'hessian_230', rep: 0.18, tint: [0.6, 0.6, 0.56], rough: 1 },
   tape: { tex: 'hessian_230', rep: 0.08, tint: [0.25, 0.24, 0.22], rough: 0.9 },
   rope: { tex: 'hessian_230', rep: 0.05, tint: [0.75, 0.62, 0.42] },
   net: { tex: 'hessian_230', rep: 0.15, tint: [0.35, 0.38, 0.33] },

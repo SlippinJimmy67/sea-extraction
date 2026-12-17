@@ -386,7 +386,7 @@ function buildContent(): void {
   prop('table_wood', -4, 26.5, 0.3); prop('crate_wood', -6.5, 18.5, 0.4); prop('crate_wood', -7.4, 19.6, 1.1, { y: fy(-6.5, 18.5) + 0.46 });
   prop('barrel', -8.6, 17.6, 0); prop('barrel', -9.4, 18.6, 0); prop('crate_military', -5, 16.2, 0.9);
   cache(-2.6, 20.4, 0.5, 3, 'sack');
-  prop('sandbag_wall', 3.2, 19.5, face(0.6, -1)); prop('sandbag_wall', -16, 22, face(1, -0.2));
+  prop('sandbag_wall', 3.2, 19.5, 1.8); // first15: along the slope's contour prop('sandbag_wall', -16, 22, face(1, -0.2));
   // ── West bank: rock cover, the spur up to the rope bridge ──
   for (const [x, z, s, r] of [[-26, -6, 2.6, 0.4], [-34, 6, 2.2, 1.9], [-20, -20, 3, 2.6], [-40, -16, 2.4, 4.1], [-8, -24, 1.8, 0.9], [-30, 30, 2.4, 5.2]] as const) prop('@outcrop', x, z, r, { s, sy: 0.75, y: fy(x, z) - 0.4 });
   prop('crate_wood', -24, -10, 0.2); prop('crate_wood_small', -23, -11.2, 1.0); prop('mine_cart', -30, -26, 1.2);
@@ -411,7 +411,8 @@ function buildContent(): void {
   // ── The Quartermaster's den (NE bay, platform y 8) ──
   const DEN = 8;
   // palisade front facing the lagoon, gate over the ramp head
-  for (const [x, z, r] of [[30, -44, 1.0], [32.5, -40.5, 0.92], [36.5, -33.5, 0.68], [39.4, -30.5, 0.4], [43.4, -29.6, 0.05]] as const) prop('palisade', x, z, r, { y: DEN });
+  // first15: every panel stands fully on the platform (the old line hung its stakes over the drop to the lagoon)
+  for (const [x, z, r] of [[32.5, -44, 1.0], [32.5, -40.5, 0.92], [37.5, -34.6, 0.68], [40.7, -33.2, 0.4], [44.1, -33.5, 0.05]] as const) prop('palisade', x, z, r, { y: DEN });
   prop('sandbag_wall', 39, -38, face(-1, 1)); prop('sandbag_wall', 44, -34, face(-0.4, 1));
   prop('shack', 52, -48, face(-1, 0.7), { y: DEN, s: 1.15 });
   cache(52.6, -48.4, face(-1, 0.7), 4, 'strongbox', DEN + 0.45);

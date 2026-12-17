@@ -13,6 +13,7 @@ import { createWaterfall } from './caveFalls'; // cave4
 import { buildRockGeos, unpackGeo, type PackedGeo } from './poiRocks';
 import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
+import { DRAPE_KEYS, drapeOffset } from '@shared/propGround'; // first15
 import { Noise2D } from '@shared/noise';
 import { mulberry32 } from '@shared/rng';
 import { loadAsset } from '../assets/loader';
@@ -139,6 +140,18 @@ function pieceMatrix(p: PlacedPiece, out = new THREE.Matrix4()): THREE.Matrix4 {
   return out.compose(new THREE.Vector3(p.x, p.y, p.z), new THREE.Quaternion().setFromEuler(e), new THREE.Vector3(p.scale, p.scale * (p.sy ?? 1), p.scale));
 }
 
+/** first15: conform a long, low prop to the ground / deck under each vertex (every bag and stake sits on its support). */
+const drapeCache = new Map<number, number>();
+function drapeGeometry(g: THREE.BufferGeometry, p: PlacedPiece): void {
+  const pos = g.getAttribute('position') as THREE.BufferAttribute; drapeCache.clear();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i); const k = Math.round(x * 10) * 100003 + Math.round(z * 10);
+    let d = drapeCache.get(k); if (d === undefined) { d = drapeOffset(x, z, p.x, p.z, p.y); drapeCache.set(k, d); }
+    pos.setY(i, pos.getY(i) + d);
+  }
+  pos.needsUpdate = true; g.computeBoundingSphere();
+}
+
 /** Yield to the browser only when this slice has run for a while (keeps frames flowing without stalling the build). */
 let sliceStart = 0;
 const yieldFrame = async () => { if (performance.now() - sliceStart > 12) { await new Promise<void>((res) => setTimeout(res, 0)); sliceStart = performance.now(); } };
@@ -214,9 +227,12 @@ export function createPois(): PoiSystem {
         else { if (isAssetKey(p.key) && MANIFEST[p.key].source === 'polyhaven') continue; src = parts.get(p.key) ?? []; }
         const size = isAssetKey(p.key) ? Math.max(...(MANIFEST[p.key].size ?? [1, 1, 1])) * p.scale : 99;
         const bucket = size >= 3.4 ? buckets.big : buckets.small;
-        pieceMatrix(p, m4);
+        // first15: sandbag walls face either way (seeded), so neighbouring walls don't repeat
+        if (p.key === 'sandbag_wall' && p.seed % 2) pieceMatrix({ ...p, rotY: p.rotY + Math.PI }, m4); else pieceMatrix(p, m4);
+        const drape = DRAPE_KEYS.has(p.key);
         for (const part of src) {
           const g = part.geometry.clone(); g.applyMatrix4(m4);
+          if (drape) drapeGeometry(g, p);
           const a = bucket.get(part.material) ?? []; a.push(g); bucket.set(part.material, a);
         }
       }
