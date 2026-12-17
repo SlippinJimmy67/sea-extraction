@@ -58,10 +58,12 @@ export class WorkbenchUI {
 
   open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); }
   close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.onClose(); }
-  set(v: ProgView | null): void { this.view = v; this.recv = performance.now(); if (this.isOpen) this.render(); }
+  set(v: ProgView | null): void { this.view = v; this.recv = this.clock(); if (this.isOpen) this.render(); }
+  /** Seconds clock for the job countdown (the net's server clock, so it tracks the sim rather than wall time). */
+  clock: () => number = () => performance.now() / 1000;
   private recv = 0;
   /** Seconds left on the running job (interpolated locally between server views). */
-  jobLeft(): number { const j = this.view?.job; return j ? Math.max(0, j.t - (performance.now() - this.recv) / 1000) : 0; }
+  jobLeft(): number { const j = this.view?.job; return j ? Math.max(0, j.t - (this.clock() - this.recv)) : 0; }
   key(code: string): boolean { if (code === 'Enter') { this.craft(); return true; } return false; }
   select(id: string): void { const r = RECIPES.find((x) => x.id === id); if (r) { this.tab = r.cat; this.sel = id; if (this.isOpen) this.render(); } }
 

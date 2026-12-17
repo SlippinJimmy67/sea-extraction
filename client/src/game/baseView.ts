@@ -18,7 +18,7 @@ import { boxBlocker, registerStaticBlocker } from '@shared/sim/colliders';
 const MAT = {
   wood: new THREE.MeshStandardMaterial({ color: 0x6f5236, roughness: 0.92, vertexColors: true }),
   dark: new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 0.95, vertexColors: true }),
-  rust: new THREE.MeshStandardMaterial({ color: 0x8b4a2b, roughness: 0.8, metalness: 0.25, vertexColors: true }),
+  rust: new THREE.MeshStandardMaterial({ color: 0x5c4a40, roughness: 0.85, metalness: 0.35, vertexColors: true }),
   iron: new THREE.MeshStandardMaterial({ color: 0x55605d, roughness: 0.62, metalness: 0.55, vertexColors: true }),
   brass: new THREE.MeshStandardMaterial({ color: 0xa8843f, roughness: 0.4, metalness: 0.8, vertexColors: true }),
   canvas: new THREE.MeshStandardMaterial({ color: 0xb9a888, roughness: 1, vertexColors: true }),

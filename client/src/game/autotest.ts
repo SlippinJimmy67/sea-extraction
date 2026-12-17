@@ -1,6 +1,7 @@
 /**
  * OWNER: gameplay worker. Scripted input runs for headless screenshots:
  *   ?autotest=walk|wade|crouch|boat|board|deck|aim|swim|shoot|loot|extract|inventory|dock|rig|fort|village
+ *   prog3: ?autotest=craft|dockyard|skiff|raid|raided|ward (progression presets, server/src/progDebug.ts)
  * Combat / loot runs use debug kits and a strafing target dummy; `each` hooks keep the aim on the target.
  */
 import { BTN } from '@shared/sim/types';
@@ -137,6 +138,34 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     case 'swim': return {
       debug: { start: 'water', boat: boat ?? 'raft' },
       steps: [{ dur: 0.5 }, { dur: 1.2, look: [1430, 0] }, { dur: 2.5, mz: 1 }],
+    };
+    // prog3: progression runs (debug presets in server/src/progDebug.ts)
+    case 'craft': return { // homestead bench T2 with a rich stash: E → workbench, pick the Coachgun (blueprint learned), craft; ends mid-craft
+      debug: { prog: 'craft' },
+      steps: [
+        { dur: 0.6 }, { dur: 0.2, tap: BTN.INTERACT }, { dur: 0.4, run: () => game()?.gameplay.prog.bench.select('shotgun') },
+        { dur: 0.3, run: () => game()?.net.progOp({ k: 'craft', recipe: 'shotgun' }) }, { dur: 2.0 },
+      ],
+    };
+    case 'dockyard': return { // dockyard with an upgraded skiff moored alongside: E → boat path + upgrade slots
+      debug: { prog: 'dockyard' },
+      steps: [{ dur: 0.6 }, { dur: 0.2, tap: BTN.INTERACT }, { dur: 0.6 }],
+    };
+    case 'skiff': return { // the same upgraded skiff seen from the dock (plating, twin outboard, crates, jerrycans)
+      debug: { prog: 'dockyard' },
+      steps: [{ dur: 1.0 }, { dur: 0.8, look: [-900, 200] }, { dur: 0.6 }],
+    };
+    case 'raid': return { // raider on an online owner's plot: horn + grace (3 s in this preset), then hold E at the vault (bar)
+      debug: { prog: 'raid' },
+      steps: [{ dur: 1.0 }, { dur: 3.4 }, { dur: 4.0, btn: BTN.INTERACT }],
+    };
+    case 'raided': return { // the defender's view: alarm banner, vault being cracked by a raider in front
+      debug: { prog: 'raided' },
+      steps: [{ dur: 1.2 }, { dur: 2.5 }],
+    };
+    case 'ward': return { // an offline homestead: fog dome; motoring in gets pushed back out
+      debug: { prog: 'ward', start: 'helm', boat: 'skiff' },
+      steps: [{ dur: 1.0 }, { dur: 2.5, mz: 1 }, { dur: 0.6 }],
     };
     default: return null;
   }

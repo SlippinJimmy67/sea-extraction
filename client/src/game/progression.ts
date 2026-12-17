@@ -39,7 +39,7 @@ export class ProgressionClient {
     injectProgStyle();
     scene.add(this.world.root);
     this.hud = new RaidHud(uiRoot);
-    this.bench = new WorkbenchUI(uiRoot); this.dock = new DockyardUI(uiRoot); this.radio = new RadioUI(uiRoot);
+    this.bench = new WorkbenchUI(uiRoot); this.bench.clock = () => net.serverTime(); this.dock = new DockyardUI(uiRoot); this.radio = new RadioUI(uiRoot);
     const closed = () => { this.input.uiOpen = false; (this.input as { requestLock?: () => void }).requestLock?.(); };
     this.bench.onClose = closed; this.dock.onClose = closed; this.radio.onClose = closed;
     this.bench.onCraft = (recipe) => { net.progOp({ k: 'craft', recipe }); audio.play('sfx_ui_click', { vol: 0.6 }); };
