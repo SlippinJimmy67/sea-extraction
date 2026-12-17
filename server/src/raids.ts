@@ -33,7 +33,7 @@ import { baseLayout } from '../../shared/baseLayout';
 import { HOME_ISLANDS } from '../../shared/sim/spawn';
 import { SIM_HZ, type PlayerState } from '../../shared/sim/types';
 import type { Vec3 } from '../../shared/sim/math';
-import type { Profile } from './game';
+import type { LedgerEntry, Profile } from './game';
 
 // ───────────────────────── the 30% take (pure, tested) ─────────────────────────
 const unitValue = (s: ItemStack) => ITEMS[s.id]?.value ?? 0;
@@ -123,6 +123,8 @@ export interface RaidHost {
   takeCarried(pid: number, id: string, n: number): number;
   /** econ5: "Sail home" lands: pack → sack where they stand, home boat (hold spilled) → mooring, player → dock. */
   sailHome(pid: number): void;
+  /** econ5: append-only ledger line (rollback trail). */
+  ledger(e: LedgerEntry): void;
 }
 
 interface Raid {
@@ -352,6 +354,7 @@ export class RaidSystem {
       this.sailing.delete(pid);
       this.h.sailHome(pid);
       this.h.event(pid, { e: 'sailHome', state: 'done', s: 0 });
+      this.h.ledger({ k: 'sailHome', who: r.ownerProfile.id, home: r.home });
       this.h.log(`raid: ${r.ownerName} sailed home to defend ${r.home}`);
     }
     if (t % 60 === 0) this.dirty = true; // cooldown counters
@@ -390,6 +393,7 @@ export class RaidSystem {
       this.h.dropSack(dock.x, dock.y, dock.z, overflow, `${r.ownerName}'s loot`);
     }
     this.h.log(`raid success: ${r.attackerName} took ${res.value}/${res.total} (target ${res.target}) from ${r.ownerName}; overflow ${overflow.length} stacks`);
+    this.h.ledger({ k: 'raid', who: att.id, result: 'success', home: r.home, owner: owner.id, value: res.value, total: res.total, target: res.target, take: res.take, overflow });
     this.end(r, 'success', res.value);
     void att;
   }
@@ -411,6 +415,7 @@ export class RaidSystem {
     this.h.event(r.attacker, { ...base, mine: 'attacker' });
     this.h.stashChanged(r.owner); this.h.stashChanged(r.attacker);
     this.h.log(`raid end ${r.home}: ${result}${why ? ` (${why})` : ''} value ${value}`);
+    if (result === 'fail') this.h.ledger({ k: 'raid', who: att.id, result, home: r.home, owner: owner.id, value, ...(why ? { why } : {}) });
   }
 
   /** Tests / admin. */

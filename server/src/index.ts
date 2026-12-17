@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { GameServer } from './game';
+import { GameServer, debugAllowed } from './game'; // econ5: debugAllowed
 import { FileStore } from './persist';
 import { decodeClient, encode, DEFAULT_SERVER_PORT } from '../../shared/protocol';
 import { getShoalGrid } from '../../shared/waves';
@@ -23,6 +23,7 @@ function warmWorld(): void {
 export function startServer(opts: { port: number; dataDir: string; debug?: boolean }) {
   warmWorld();
   const store = new FileStore(opts.dataDir);
+  if (opts.debug) console.warn('[saltwake] DEBUG JOINS ENABLED (SALTWAKE_DEBUG=1): clients can request free kits and staged profiles'); // econ5
   const game = new GameServer({ store, allowDebug: opts.debug, log: (s) => console.log(`[game] ${s}`), pirates: process.env.SALTWAKE_BOTS !== '0' }); // [bots] SALTWAKE_BOTS=0 disables pirates
   if (game.pirates) console.log(`[saltwake] pirate nav baked in ${(game.pirates.prewarmNav() / 1000).toFixed(1)} s`); // [bots]
   const wss = new WebSocketServer({ port: opts.port, maxPayload: 64 * 1024 });
@@ -50,5 +51,5 @@ export function startServer(opts: { port: number; dataDir: string; debug?: boole
 startServer({
   port: Number(process.env.PORT) || DEFAULT_SERVER_PORT,
   dataDir: process.env.SALTWAKE_DATA_DIR ?? path.resolve('server/data'),
-  debug: process.env.SALTWAKE_DEBUG === '1',
+  debug: debugAllowed(process.env),
 });

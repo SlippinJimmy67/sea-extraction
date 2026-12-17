@@ -57,6 +57,10 @@ const SALVAGE: Partial<Record<BoatType, ItemStack[]>> = {
 };
 
 interface Job { pid: number; recipe: Recipe; done: number; total: number; }
+/** econ5: station request limits (per player): burst, refill per second, double-send window (s). */
+export const OP_BURST = 6;
+export const OP_RATE = 3;
+export const OP_DUP_S = 0.4;
 
 /** A boat type taken home (e.g. a stolen pirate boat unloaded at your dock): it's yours now. Returns true if new. */
 export function onBoatExtracted(profile: Profile, boatType: BoatType): boolean {
@@ -87,8 +91,8 @@ export class ProgressionServer {
   // ───────────────────────── lifecycle hooks (called from game.ts) ─────────────────────────
   /** Profile loaded (join): migrate to the current schema, roll today's dailies. */
   prepare(profile: Profile): void { migrateProfile(profile); this.rollDaily(profile); }
-  joined(pid: number): void { this.viewDirty.add(pid); this.raids.dirty = true; }
-  left(pid: number): void { this.cancelJob(pid, true); this.raids.dirty = true; this.lastVault.delete(pid); }
+  joined(pid: number): void { this.viewDirty.add(pid); this.raids.dirty = true; const b = this.buckets.get(pid); if (b) b.lastN = 0; /* econ5: new connection, new sequence */ }
+  left(pid: number): void { this.cancelJob(pid, true); this.raids.dirty = true; this.lastVault.delete(pid); this.buckets.delete(pid); }
 
   onInput(pid: number, btn: number, useBit: number): void { this.raids.onInput(pid, btn, useBit); }
   onDamage(victim: number): void { this.raids.onDamage(victim); }
@@ -168,6 +172,7 @@ export class ProgressionServer {
     for (const c of this.h.humans()) this.push(c.pid, { e: 'boatClaimed', type: b.type, by: prof.name, mine: c.pid === pid, fresh, salvage });
     this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
     this.h.log(`boat claimed: ${prof.name} ${b.type}${fresh ? ' (unlocked)' : ' (salvaged)'}`);
+    this.h.ledger({ k: 'boatClaim', who: prof.id, type: b.type, fresh, salvage }); // econ5
   }
 
   /** The stash changed (inventory moves at the stash): refresh counts shown at the bench / dockyard. */
@@ -198,6 +203,7 @@ export class ProgressionServer {
     if (!op || typeof op !== 'object') return;
     const prof = this.h.profileOf(pid); if (!prof?.prog) return;
     const err = (text: string) => this.push(pid, { e: 'error', text });
+    if (!this.admit(pid, op)) return; // econ5: rate limit + idempotence
     switch (op.k) {
       case 'open': {
         if (op.station !== 'bench' && op.station !== 'dockyard' && op.station !== 'radio') return;
@@ -214,6 +220,7 @@ export class ProgressionServer {
         if (!consumeCost(prof.stash, r.cost)) return err('Missing materials');
         const t = this.h.tick();
         this.jobs.set(pid, { pid, recipe: r, done: t + Math.round(r.time * SIM_HZ), total: r.time });
+        this.h.ledger({ k: 'craft', who: prof.id, phase: 'start', recipe: r.id, cost: r.cost }); // econ5
         this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
         return;
       }
@@ -225,6 +232,7 @@ export class ProgressionServer {
         const miss = offer.cost.filter((c) => countList(prof.stash, c.id) < c.n).map((c) => `${c.n - countList(prof.stash, c.id)} ${ITEMS[c.id].name}`);
         if (miss.length) return err(`Missing: ${miss.join(', ')}`);
         consumeCost(prof.stash, offer.cost);
+        this.h.ledger({ k: 'buyBoat', who: prof.id, type: t, cost: offer.cost }); // econ5
         prof.prog.boats[t] = { up: { ...NO_UPGRADES } };
         if (!prof.prog.unlocked.includes(t)) prof.prog.unlocked = BOAT_TYPES.filter((x) => x === t || prof.prog!.unlocked.includes(x));
         prof.boats = [...prof.prog.unlocked];
@@ -246,6 +254,7 @@ export class ProgressionServer {
         const miss = cost.filter((c) => countList(prof.stash, c.id) < c.n).map((c) => `${c.n - countList(prof.stash, c.id)} ${ITEMS[c.id].name}`);
         if (miss.length) return err(`Missing: ${miss.join(', ')}`);
         consumeCost(prof.stash, cost);
+        this.h.ledger({ k: 'upgrade', who: prof.id, type: t, slot: op.slot, level: lvl + 1, cost }); // econ5
         owned.up[op.slot] = lvl + 1; prof.prog.boats[t] = owned;
         this.push(pid, { e: 'upgraded', type: t, slot: op.slot, level: lvl + 1 });
         this.event(pid, { k: 'upgrade' });
@@ -281,6 +290,36 @@ export class ProgressionServer {
         return;
       }
     }
+  }
+
+  // ───────────────────────── econ5: request hygiene ─────────────────────────
+  /** Per-player token bucket for station requests: OP_BURST at once, refilling OP_RATE per second. */
+  private buckets = new Map<number, { tokens: number; at: number; lastN: number; lastKey: string; lastKeyAt: number; warnAt: number }>();
+  /** Dropped requests (tests / logs). */
+  dropped = 0;
+  /**
+   * Admit a request: (1) a client sequence number `n`, when present, must increase (replays / duplicates dropped);
+   * (2) the same one-shot purchase (buy / upgrade / claim) repeated within OP_DUP_S is a double-send and dropped (one click = one upgrade);
+   * (3) a token bucket caps spam (OP_BURST, OP_RATE/s). 'open' is cheap but still counts.
+   */
+  private admit(pid: number, op: ProgOp): boolean {
+    const t = this.h.tick();
+    let b = this.buckets.get(pid);
+    if (!b) this.buckets.set(pid, (b = { tokens: OP_BURST, at: t, lastN: 0, lastKey: '', lastKeyAt: -1e9, warnAt: -1e9 }));
+    b.tokens = Math.min(OP_BURST, b.tokens + ((t - b.at) / SIM_HZ) * OP_RATE); b.at = t;
+    if (typeof op.n === 'number' && Number.isFinite(op.n)) { if (op.n <= b.lastN) { this.dropped++; return false; } b.lastN = op.n; }
+    if (op.k === 'buyBoat' || op.k === 'upgrade' || op.k === 'claim' || op.k === 'freeSkiff') { // one-shot purchases (crafts queue on purpose)
+      const key = JSON.stringify({ ...op, n: undefined });
+      if (key === b.lastKey && t - b.lastKeyAt < OP_DUP_S * SIM_HZ) { this.dropped++; return false; }
+      b.lastKey = key; b.lastKeyAt = t;
+    }
+    if (b.tokens < 1) {
+      this.dropped++;
+      if (t - b.warnAt > SIM_HZ * 3) { b.warnAt = t; this.push(pid, { e: 'error', text: 'Slow down' }); }
+      return false;
+    }
+    b.tokens -= 1;
+    return true;
   }
 
   private afterBoatChange(pid: number, prof: Profile): void {
@@ -407,13 +446,14 @@ export class ProgressionServer {
     this.event(j.pid, { k: 'craft', recipe: r.id, cat: r.cat });
     this.h.save(prof); this.viewDirty.add(j.pid); this.h.stashChanged(j.pid);
     this.h.log(`craft ${prof.name}: ${r.id}${made?.mods ? ` [${made.mods.join(', ')}]` : ''}`);
+    this.h.ledger({ k: 'craft', who: prof.id, phase: 'done', recipe: r.id, ...(made ? { made } : {}) }); // econ5
   }
 
   private cancelJob(pid: number, refund: boolean): void {
     const j = this.jobs.get(pid); if (!j) return;
     this.jobs.delete(pid);
     const prof = this.h.profileOf(pid);
-    if (refund && prof) { for (const k of j.recipe.cost) addToList(prof.stash, { ...k }); this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid); }
+    if (refund && prof) { for (const k of j.recipe.cost) addToList(prof.stash, { ...k }); this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid); this.h.ledger({ k: 'craft', who: prof.id, phase: 'refund', recipe: j.recipe.id, cost: j.recipe.cost }); }
   }
 
   // ───────────────────────── contracts ─────────────────────────
@@ -472,6 +512,7 @@ export class ProgressionServer {
       c.claimed = true; title = d.title; reward = d.reward;
     }
     for (const s of reward) addToList(prof.stash, { ...s });
+    this.h.ledger({ k: 'claim', who: prof.id, id, reward }); // econ5
     this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward });
     this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
   }

@@ -376,7 +376,9 @@ export function dailyFor(day: string, profileId: string): string[] {
 export function contractText(s: string, home: string): string { return s.replace(/\{cay\}/g, starterGround(home).name); }
 
 // ───────────────────────── protocol payloads (shared/protocol.ts `prog` messages) ─────────────────────────
-export type ProgOp =
+/** econ5: `n` = client sequence number (increasing per connection; the server drops replays / duplicates). */
+export type ProgOp = ProgOpBody & { n?: number };
+export type ProgOpBody =
   | { k: 'craft'; recipe: string }
   | { k: 'buyBoat'; type: BoatType }
   | { k: 'upgrade'; type: BoatType; slot: BoatSlot }

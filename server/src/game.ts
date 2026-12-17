@@ -54,16 +54,30 @@ export interface Profile {
   schema?: number;
   prog?: ProgProfile;
 }
+/** econ5: one append-only ledger line (raids, crafts, trades) for rollback; `t` (wall-clock ms) is added by the store. */
+export interface LedgerEntry { k: 'raid' | 'craft' | 'buyBoat' | 'upgrade' | 'claim' | 'boatClaim' | 'sailHome'; who: string; [key: string]: unknown; }
 /** Persistence backend (Node: JSON files with atomic writes; browser: localStorage). */
 export interface PlayerStore {
   load(id: string): Profile | null;
   save(p: Profile): void;
   /** Profile owning a secret token (or a legacy profile whose id equals the token). */
   findByToken(token: string): Profile | null;
+  /** econ5: append-only ledger (optional: the browser store has none). */
+  ledger?(e: LedgerEntry): void;
+}
+/**
+ * econ5: debug joins / presets (free kits, staged profiles) only with SALTWAKE_DEBUG=1, and never inside the packaged
+ * Electron host (electron/main.cjs forks the server with ELECTRON_RUN_AS_NODE=1 and passes the user's environment
+ * through, so a stray SALTWAKE_DEBUG in the shell must not turn a player's Host button into a cheat server).
+ */
+export function debugAllowed(env: Record<string, string | undefined>): boolean {
+  return env.SALTWAKE_DEBUG === '1' && !env.ELECTRON_RUN_AS_NODE;
 }
 /** In-memory store (tests, fallback). */
 export class MemoryStore implements PlayerStore {
   readonly map = new Map<string, Profile>();
+  readonly lines: LedgerEntry[] = []; // econ5
+  ledger(e: LedgerEntry): void { this.lines.push({ ...e }); }
   load(id: string): Profile | null { const p = this.map.get(id); return p ? structuredClone(p) : null; }
   save(p: Profile): void { this.map.set(p.id, structuredClone(p)); }
   findByToken(token: string): Profile | null { for (const p of this.map.values()) if (p.token === token) return structuredClone(p); return null; }
@@ -193,6 +207,8 @@ export class GameServer {
   /** prog3: crafting / dockyard / contracts / raids. */
   readonly prog: ProgressionServer;
 
+  /** econ5: debug joins / presets honoured (SALTWAKE_DEBUG=1 dedicated servers, offline play, tests only). */
+  get debugAllowed(): boolean { return this.opts.allowDebug === true; }
   get playerCount(): number { let n = 0; for (const c of this.clients.values()) if (!c.npc) n++; return n; }
   get tick(): number { return this.world.tick; }
 
@@ -349,6 +365,8 @@ export class GameServer {
     }
   }
   private boatAge = new Map<number, number>();
+  /** econ5: per viewer, per other player: tick until which they stay sent (terrain line-of-sight grace). */
+  private visibility = new Map<number, Map<number, number>>();
 
   private anyoneNear(x: number, z: number, r: number): boolean {
     for (const p of this.world.players.values()) { const q = playerWorldPos(p, this.world.boats); if (Math.hypot(q[0] - x, q[2] - z) < r) return true; }
@@ -590,6 +608,7 @@ export class GameServer {
     for (const ob of w.boats.values()) if (ob.owner === c.pid) { ob.owner = 0; this.pirates?.stolen.delete(ob.id); }
     if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
     this.prog.left(c.pid); // prog3
+    this.visibility.delete(c.pid); // econ5
     this.clients.delete(c.pid);
     this.broadcastRoster();
     this.log(`leave #${c.pid} ${c.name}`);
@@ -955,16 +974,27 @@ export class GameServer {
     for (const p of w.players.values()) wpos.set(p.id, playerWorldPos(p, w.boats));
     const r2 = INTEREST_RADIUS * INTEREST_RADIUS;
     const events = this.events; this.events = [];
+    const vis = this.visibility; const tick = w.tick;
     for (const c of this.clients.values()) {
       if (!c.session) { c.priv = []; continue; }
       const me = w.players.get(c.pid); if (!me) continue;
       const mp = wpos.get(me.id)!;
       const players: PlayerState[] = [];
+      // econ5 interest management (anti-ESP lite): range cull (400 m); past SEE_ALWAYS_M only what the terrain doesn't
+      // hide from your eyes (kept 0.5 s after last line of sight), and past COARSE_M positions are snapped to a 0.25 m
+      // grid without velocities.
+      let seen = vis.get(c.pid); if (!seen) vis.set(c.pid, (seen = new Map()));
       for (const p of w.players.values()) {
         if (p.id === me.id) continue;
-        const q = wpos.get(p.id)!; const dx = q[0] - mp[0], dz = q[2] - mp[2];
-        if (dx * dx + dz * dz <= r2) players.push(publicState(p));
+        const q = wpos.get(p.id)!; const dx = q[0] - mp[0], dz = q[2] - mp[2]; const d2 = dx * dx + dz * dz;
+        if (d2 > r2) { seen.delete(p.id); continue; }
+        if (d2 > SEE_ALWAYS_M * SEE_ALWAYS_M && !(me.boat && me.boat === p.boat)) {
+          if (terrainLos(mp[0], mp[1] + 1.6, mp[2], q[0], q[1] + 1.5, q[2]) || terrainLos(mp[0], mp[1] + 1.6, mp[2], q[0], q[1] + 0.6, q[2])) seen.set(p.id, tick + LOS_GRACE_TICKS);
+          if ((seen.get(p.id) ?? -1) < tick) continue;
+        }
+        players.push(d2 > COARSE_M * COARSE_M ? coarseState(p) : publicState(p));
       }
+      if (tick % (SIM_HZ * 10) === 0) for (const id of [...seen.keys()]) if (!w.players.has(id)) seen.delete(id);
       const boats = [];
       for (const b of w.boats.values()) {
         const dx = b.x - mp[0], dz = b.z - mp[2];
@@ -1109,6 +1139,7 @@ export class GameServer {
       boatOccupied: (id) => { const b = this.world.boats.get(id); return !!b && (b.seats.some((x) => x) || [...this.world.players.values()].some((q) => q.boat === id)); },
       takeHold: (id) => { const hold = this.holds.get(id); if (!hold) return []; const out = hold.filter((x): x is ItemStack => !!x).map((x) => ({ ...x })); hold.fill(null); return out; },
       removeBoat: (id) => { const b = this.world.boats.get(id); if (b) this.removeBoatSpill(b); },
+      ledger: (e) => { try { this.opts.store.ledger?.(e); } catch { /* never break the game for the ledger */ } }, // econ5
       // econ5: raid hooks (pry bar, sail home)
       carried: (pid, id) => { const c = this.clients.get(pid); return c ? c.inv.count(id) : 0; },
       takeCarried: (pid, id, n) => { const c = this.clients.get(pid); if (!c) return 0; const k = Math.min(n, c.inv.count(id)); if (k > 0) { removeFrom(c.inv.bag, id, k); c.invDirty = true; } return k; },
@@ -1120,6 +1151,28 @@ export class GameServer {
 /** Remote view of a player: no private reserve counts. */
 function publicState(p: PlayerState): PlayerState {
   return roundState({ ...p, res: {}, eq: [...p.eq], mags: [0, 0, 0] });
+}
+
+// ───────────────────────── econ5: interest management (anti-ESP lite) ─────────────────────────
+/** Inside this range everyone in range is sent (sounds, close fights, interpolation warm-up). */
+export const SEE_ALWAYS_M = 110;
+/** Past this range positions are snapped to a 0.25 m grid and velocities dropped. */
+export const COARSE_M = 250;
+const LOS_GRACE_TICKS = Math.round(SIM_HZ * 0.5);
+/** Far remote view: coarse position, no velocity. */
+function coarseState(p: PlayerState): PlayerState {
+  const o = publicState(p); const q = (v: number) => Math.round(v * 4) / 4;
+  o.x = q(o.x); o.z = q(o.z); o.vx = o.vy = o.vz = 0;
+  return o;
+}
+/** Terrain-only line of sight (structures ignored: errs on the side of sending). 6 m steps. */
+export function terrainLos(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+  const d = Math.hypot(bx - ax, bz - az); const n = Math.max(2, Math.ceil(d / 6));
+  for (let i = 1; i < n; i++) {
+    const t = i / n; const x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = ay + (by - ay) * t;
+    if (sampleHeight(x, z) > y + 0.3) return false;
+  }
+  return true;
 }
 
 function attachHelper(p: PlayerState, b: BoatState): PlayerState {

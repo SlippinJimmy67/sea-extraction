@@ -37,6 +37,8 @@ export class ProgressionClient {
 
   constructor(private net: NetClient, uiRoot: HTMLElement, scene: THREE.Object3D, private input: InputSource, private hooks: ProgHooks) {
     injectProgStyle();
+    // econ5: every station request carries an increasing sequence number (the server drops replays / duplicates).
+    { let seq = Date.now() % 1e9; const send = net.progOp.bind(net); net.progOp = (op) => send({ ...op, n: ++seq }); }
     scene.add(this.world.root);
     this.hud = new RaidHud(uiRoot);
     this.bench = new WorkbenchUI(uiRoot); this.bench.clock = () => net.serverTime(); this.dock = new DockyardUI(uiRoot); this.radio = new RadioUI(uiRoot);

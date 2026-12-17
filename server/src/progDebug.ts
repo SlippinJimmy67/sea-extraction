@@ -27,6 +27,7 @@ function front(st: { x: number; z: number; yaw: number }, d: number): [number, n
 }
 
 export function progDebugPreset(g: GameServer, pid: number, preset: string): void {
+  if (!g.debugAllowed) return; // econ5: belt and braces (the join path already drops debug options)
   const me = g.debugClient(pid); const prof = me?.profile; if (!prof?.prog) return;
   const L = baseLayout(prof.home); if (!L) return;
   switch (preset) {
