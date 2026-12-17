@@ -30,6 +30,9 @@ import { weaponOf } from '@shared/items';
 import { PirateFx, pirateAvatarKey, pirateLabel, stylePirate } from './pirates'; // [bots]
 import { syncBoatUpgrades } from './boatUpgrades'; // prog3: visible boat upgrades
 import { boatDef } from '@shared/progression'; // prog3: upgraded hull max
+import { EventsClient } from './events'; // events6: world events
+import { setSquall } from '@shared/waves'; // events6
+import { syncEventColliders } from '@shared/events'; // events6
 
 
 export interface GameOptions {
@@ -86,6 +89,8 @@ export class Game {
   private clock = 0;
   /** polish5: first-run hint cards. */
   readonly tutorial: Tutorial;
+  /** events6: world events (visuals, markers, panel, radio, chart). */
+  readonly events: EventsClient;
 
   constructor(private o: GameOptions) {
     this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug, reconnect: o.reconnect, onToken: o.onToken, timeout: o.transport.kind === 'ws' });
@@ -104,6 +109,8 @@ export class Game {
       waveT: () => this.displayT,
       shout: (e) => this.pirates.shout(e, this.net.botRoles.get(e.id), this.players.get(e.id)?.avatar.object3d.position ?? null, this.myPos, this.net.myId), // [bots]
     });
+    this.events = new EventsClient(this.net, o.camera, o.scene, o.hud.root, o.hud.root.parentElement ?? o.hud.root, { myPos: this.myPos, waveT: () => this.displayT, yaw: () => this.rig.yaw }); // events6
+    this.gameplay.eventsTarget = () => this.events.target; // events6
     const scripted = o.input instanceof ScriptedInput && new URLSearchParams(location.search).get('tutorial') !== '1';
     this.tutorial = new Tutorial(o.hud.root.parentElement ?? o.hud.root, !scripted); // polish5
     this.net.onFirstSnapshot = () => {
@@ -122,6 +129,7 @@ export class Game {
     this.gameplay.dispose();
     this.tutorial.dispose(); // polish5
     this.pirates.dispose(); // [bots]
+    this.events.dispose(); setSquall(null); syncEventColliders([]); // events6
     this.net.close();
     for (const b of this.boats.values()) b.view.dispose();
     for (const p of this.players.values()) { p.avatar.dispose(); p.tag?.remove(); }
@@ -268,6 +276,7 @@ export class Game {
       const rb = me.boat ? this.boats.get(me.boat) : undefined;
       const isl = islandAt(this.myPos.x, this.myPos.z, 1.6);
       const gp = this.gameplay.hudState(me);
+      this.events.update(dt, me); // events6
       const pr = this.gameplay.prompt(it ? it.label : null);
       const shoot = this.gameplay.canShoot(me);
       hud.update(dt, {
@@ -285,6 +294,7 @@ export class Game {
         hotbar: gp.hotbar, slot: gp.slot, weapon: me.mode === 'seat' ? null : gp.weapon, action: gp.action, dead: gp.dead, carried: gp.carried,
         scope: this.rig.scoped && this.rig.aimAmount > 0.85 ? { breath: this.rig.breath, holding: this.rig.holding } : null,
         combat: me.hp > 0 && me.mode !== 'seat' && (me.aim || (this.o.input.buttons() & (BTN.AIM | BTN.FIRE)) !== 0), // polish5
+        markers: this.events.markers, // events6
       });
       // polish5: first-run tutorial probes.
       this.tutorial.update(dt, { mode: me.mode, seat: me.seat, x: this.myPos.x, z: this.myPos.z, dead: me.hp <= 0,

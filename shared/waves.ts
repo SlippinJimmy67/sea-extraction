@@ -22,6 +22,28 @@ export const GRAVITY = 9.81;
 export let seaState = 0.6;
 export function setSeaState(v: number) { seaState = v; }
 
+// ───────────────────────── events6: squall (a moving storm cell of rougher sea) ─────────────────────────
+/**
+ * A localized storm cell crossing the map. Pure function of (state, x, z, t): the server broadcasts the state
+ * before t0 (shared/events.ts), the server sim, client prediction and the ocean shader (client/src/render/ocean.ts,
+ * same formula in GLSL) all multiply the wave amplitude by squallFactor(), so everything floats on the drawn sea.
+ * Centre at time t: (x0 + vx (t - t0), z0 + vz (t - t0)); strength ramps in over `ramp` s after t0 and out before t1.
+ */
+export interface SquallState { x0: number; z0: number; vx: number; vz: number; t0: number; t1: number; r: number; amp: number; ramp: number; }
+export let squall: SquallState | null = null;
+export function setSquall(s: SquallState | null): void { squall = s && [s.x0, s.z0, s.vx, s.vz, s.t0, s.t1, s.r, s.amp, s.ramp].every(Number.isFinite) && s.r > 0 && s.ramp > 0 ? { ...s } : null; }
+const sstep = (a: number, b: number, v: number) => { const k = Math.min(1, Math.max(0, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
+/** Squall strength 0..1 at (x,z,t) (envelope × radial falloff). */
+export function squallStrength(x: number, z: number, t: number, s: SquallState | null = squall): number {
+  if (!s || t <= s.t0 || t >= s.t1) return 0;
+  const env = sstep(s.t0, s.t0 + s.ramp, t) * (1 - sstep(s.t1 - s.ramp, s.t1, t));
+  const dt = t - s.t0; const dx = x - (s.x0 + s.vx * dt), dz = z - (s.z0 + s.vz * dt);
+  const d2 = dx * dx + dz * dz; if (d2 >= s.r * s.r) return 0;
+  return env * (1 - sstep(0.45, 1, Math.sqrt(d2) / s.r));
+}
+/** Wave amplitude multiplier from the squall (exactly 1 outside the cell / without one). */
+export function squallFactor(x: number, z: number, t: number): number { return squall ? 1 + squall.amp * squallStrength(x, z, t) : 1; }
+
 // ───────────────────────── shoaling ─────────────────────────
 /** Rest water depth (m) below which waves flatten; amplitude factor at/above the waterline. */
 export const SHOAL_DEPTH = 5.0;
@@ -86,7 +108,7 @@ const disp: [number, number, number] = [0, 0, 0];
 /** Displacement of a surface point that started at (x,z). Returned array is reused unless `out` is given. */
 export function gerstner(x: number, z: number, t: number, out: [number, number, number] = disp): [number, number, number] {
   let ox = 0, oy = 0, oz = 0;
-  const s = shoalAt(x, z);
+  const s = shoalAt(x, z) * (squall ? squallFactor(x, z, t) : 1); // events6: squall cell
   for (const { dx, dz, k, c, a } of params()) {
     const f = k * (dx * x + dz * z - c * t);
     const cf = Math.cos(f); const as = a * s;

@@ -37,6 +37,8 @@ export class Garrison implements Squad {
   awake = false;
   clearedAt = 0;
   spawned = false;
+  /** events6: a world-event crew (barge): never respawns, removed by the event director. */
+  event = false;
   private _nav: NavGrid | null = null;
   private lastShout = -1e9;
   constructor(readonly director: PirateDirector, readonly id: string, readonly poiId: string, readonly tier: number,
@@ -89,6 +91,9 @@ export class PirateDirector implements Host {
   private heardTick = new Map<number, number>();
   /** Per-tick brain cost (ms, exponential average) for perf reports. */
   costMs = 0;
+  /** events6: world-event crews (barge guards) and a zone patrol boats keep out of (squall). */
+  readonly eventGarrisons: Garrison[] = [];
+  hazard: ((x: number, z: number) => boolean) | null = null;
 
   constructor(readonly server: GameServer, opts: Partial<PirateOptions> = {}) {
     this.opts = { ...DEFAULT_PIRATES, ...opts };
@@ -224,7 +229,7 @@ export class PirateDirector implements Host {
   /** Twice a second: wake / sleep garrisons, respawn cleared ones. */
   private manage(): void {
     const R = this.opts.wakeRadius;
-    for (const g of this.garrisons) {
+    for (const g of [...this.garrisons, ...this.eventGarrisons]) { // events6: + event crews
       let nearest = Infinity;
       for (const h of this.humanList) nearest = Math.min(nearest, Math.hypot(h.x - g.cx, h.z - g.cz));
       // Dead players still count for "someone is near" (no respawn under a corpse-run).
@@ -232,7 +237,7 @@ export class PirateDirector implements Host {
       const wasAwake = g.awake;
       g.awake = g.alive > 0 && (g.awake ? nearest < R + 60 : nearest < R);
       if (g.awake && !wasAwake) void g.nav; // build the grid on first wake
-      if (g.spawned && g.alive === 0) {
+      if (g.spawned && g.alive === 0 && !g.event) { // events6: event crews never respawn
         if (!g.clearedAt) g.clearedAt = this.tick;
         else if (this.tick - g.clearedAt > this.opts.respawnS * SIM_HZ && nearest > this.opts.respawnClear) {
           for (const m of g.members) this.bots.delete(m.pid);
@@ -294,6 +299,23 @@ export class PirateDirector implements Host {
     const p = this.server.world.players.get(pid); if (!p) return;
     const pb = new PatrolBoat(this, this.patrols.length % LANES.length, { pid, dist });
     this.patrols.push(pb);
+  }
+
+  // ───────────────────────── events6: world-event crews ─────────────────────────
+  /** Spawn a pirate crew for a world event (barge): a garrison of its own that never respawns. Ignores the budget. */
+  spawnEventGarrison(key: string, tier: number, plan: { role: BotRole; x: number; y: number; z: number; face: number }[], bounds: [number, number, number, number]): Garrison {
+    const g = new Garrison(this, key, key, tier, plan.map((s) => ({ ...s, patrol: null, leaderIdx: -1 })), (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2, bounds);
+    g.event = true;
+    const budget = this.opts.budget; this.opts.budget = Infinity;
+    try { this.spawnGarrison(g); } finally { this.opts.budget = budget; }
+    this.eventGarrisons.push(g);
+    return g;
+  }
+  /** Remove an event crew (the barge sank / the event ended): the living members vanish with it. */
+  endEventGarrison(g: Garrison): void {
+    const i = this.eventGarrisons.indexOf(g); if (i >= 0) this.eventGarrisons.splice(i, 1);
+    for (const m of g.members) { this.garrisonOf.delete(m.pid); if (this.server.world.players.has(m.pid) && this.server.isNpc(m.pid)) this.server.removeNpc(m.pid); this.bots.delete(m.pid); }
+    g.members.length = 0;
   }
 
   /** Is boat `id` a pirate boat this player took (progression hook: add its type when extracted)? */

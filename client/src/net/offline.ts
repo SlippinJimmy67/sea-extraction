@@ -31,7 +31,7 @@ export function getOfflineServer(): GameServer {
     // [bots] Pirates on in solo play (?pirates=0 turns them off); autotests other than pirates / patrol run without them.
     const q = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
     const at = q.get('autotest');
-    const pirates = q.get('pirates') !== '0' && (!at || at === 'pirates' || at === 'patrol' || at === 'cave_den' || (at === 'cave_at' && q.get('pirates') === '1')) // cave4: the den fight;
+    const pirates = q.get('pirates') !== '0' && (!at || at === 'pirates' || at === 'patrol' || at === 'cave_den' || (at === 'cave_at' && q.get('pirates') === '1') || at === 'barge') // events6: the barge crew // cave4: the den fight;
     server = new GameServer({ store: new LocalStore(), allowDebug: true, log: (s) => console.info(`[offline] ${s}`), pirates });
     server.start();
   }

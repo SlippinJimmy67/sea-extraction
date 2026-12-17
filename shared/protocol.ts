@@ -15,6 +15,7 @@ import type { ContainerKind } from './sim/lootSpots';
 import type { HitKind } from './sim/hitscan';
 import type { HitSurface } from './sim/colliders';
 import type { ProgOp, ProgView, BaseView, ProgEvent, VaultView, Station } from './progression'; // prog3
+import type { WorldEventView, RadioCall } from './events'; // events6
 
 import { PROTOCOL_VERSION, DEFAULT_PORT } from './constants';
 export { PROTOCOL_VERSION };
@@ -49,6 +50,8 @@ export interface DebugJoin {
   boatAt?: number[];
   /** prog3 autotest presets (server/src/progDebug.ts): 'craft' | 'dockyard' | 'raid' | 'raided' | 'ward'. */
   prog?: string;
+  /** events6 autotests: start this world event near you now ('barge' | 'drop' | 'buoy' | 'squall' | 'flare'). */
+  event?: string;
 }
 
 /** Inventory location. eq: 0 primary, 1 secondary, 2 melee, 3 armor, 4 helmet. ext: the open container/hold/stash. */
@@ -98,7 +101,7 @@ export type GameEvent =
   /** [bots] Pirate callout (k = kind: spot / hear / flank / reload / hurt / lost / giveup / hail / boatGiveup / charge / cover / stolen). */
   | { e: 'shout'; id: number; k: string; t: string };
 
-export interface ActionView { kind: 'unload' | 'search'; p: number; }
+export interface ActionView { kind: 'unload' | 'search'; p: number; /** events6: what is being searched ('drop'). */ what?: string; }
 export interface TripSummary { items: ItemStack[]; value: number; stashValue: number; }
 
 export type ServerMsg =
@@ -129,7 +132,12 @@ export type ServerMsg =
    * prog3: progression state (sent when it changes), base/raid states of every homestead, progression events,
    * the vault-cracking progress of the raid you lead, and which station screen the server just opened for you.
    */
-  | { t: 'prog'; view?: ProgView; bases?: BaseView[]; ev?: ProgEvent[]; vault?: VaultView | null; open?: Station };
+  | { t: 'prog'; view?: ProgView; bases?: BaseView[]; ev?: ProgEvent[]; vault?: VaultView | null; open?: Station }
+  /**
+   * events6: world events (shared/events.ts). `list` = every live event (sent whole whenever it changes, and on join);
+   * `radio` = announcements to show as subtitles with a radio crackle.
+   */
+  | { t: 'wev'; list?: WorldEventView[]; radio?: RadioCall[] };
 
 export function encode(m: ClientMsg | ServerMsg): string { return JSON.stringify(m); }
 export function decodeClient(s: string): ClientMsg | null {

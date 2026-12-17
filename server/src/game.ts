@@ -23,7 +23,7 @@ import { BOATS, type BoatType, BOAT_TYPES } from '../../shared/boats';
 import { ISLANDS, sampleHeight } from '../../shared/world';
 import { seaState } from '../../shared/waves';
 import { localToWorld, wrapAngle, clamp, type Vec3 } from '../../shared/sim/math';
-import { lootProvider } from '../../shared/sim/lootSpots';
+import { lootProvider, extractAt as extractAtHome } from '../../shared/sim/lootSpots'; // events6: extractAt
 import { findUse, UNLOAD_TIME } from '../../shared/sim/use';
 import { ITEMS, RESERVE_IDS, totalValue, weaponOf, isItem, itemDef, type ItemStack } from '../../shared/items';
 import {
@@ -42,6 +42,8 @@ import { ProgressionServer, onBoatExtracted, type ProgHost } from './crafting';
 import { eqIdOf } from '../../shared/progressionItems';
 import { boatDef, raidBudget, shieldLeft, RAID, type ProgProfile } from '../../shared/progression'; // econ5: raid guard
 import { progDebugPreset } from './progDebug';
+import { EventDirector, type EventHost, type EventOptions } from './events/director'; // events6
+import { FLARE } from '../../shared/events'; // events6
 
 export interface Profile {
   id: string; name: string; home: string;
@@ -95,6 +97,8 @@ export interface GameServerOptions {
   seed?: number;
   /** [bots] Pirate garrisons + patrol boats (server/src/ai). Off unless set. */
   pirates?: boolean | Partial<PirateOptions>;
+  /** events6: world events (server/src/events). On unless false; `{ schedule: false }` = only debug / test starts. */
+  events?: boolean | Partial<EventOptions>;
 }
 
 /** A bot / NPC brain: produce this tick's command (seq/tick are filled in). Round 3 pirates plug in here. */
@@ -203,7 +207,10 @@ export class GameServer {
     for (const spot of lootProvider().lootSpots()) { const c = makeContainer(this.nextContId++, spot, this.rng); this.containers.set(c.id, c); }
     if (opts.pirates) this.pirates = new PirateDirector(this, opts.pirates === true ? {} : opts.pirates); // [bots]
     this.prog = new ProgressionServer(this.progHost()); // prog3
+    if (opts.events !== false) this.wevents = new EventDirector(this.eventHost(), { seed: (opts.seed ?? 0) ^ 0x2e7e, ...(typeof opts.events === 'object' ? opts.events : {}) }); // events6
   }
+  /** events6: world events (null when disabled). */
+  readonly wevents: EventDirector | null = null;
   /** prog3: crafting / dockyard / contracts / raids. */
   readonly prog: ProgressionServer;
 
@@ -278,6 +285,7 @@ export class GameServer {
     this.combat.history.record(w);
     this.housekeeping();
     this.prog.step(); // prog3
+    this.wevents?.step(); // events6
     if (w.tick % 6 === 0) for (const c of this.clients.values()) {
       // The client's "Hold to unload" prompt needs to know whether the hold underfoot has cargo.
       const p = w.players.get(c.pid); const hn = p && !c.npc ? this.holdCount(c, p) : 0;
@@ -298,6 +306,7 @@ export class GameServer {
     if (p.hp <= 0) return;
     const edge = cmd.btn & ~prev;
     if (!c.npc) this.prog.onInput(c.pid, cmd.btn, BTN.USE); // prog3: vault hold
+    if (!c.npc) this.wevents?.onInput(c.pid, cmd.btn); // events6: smugglers' drop channel
     if (edge & BTN.USE) this.onUse(c, p);
     if (c.action) {
       if (!(cmd.btn & BTN.USE)) c.action = null;
@@ -421,6 +430,7 @@ export class GameServer {
       this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: existing.pid, tick: this.world.tick, home: p.home, seaState, profile: view, token: p.token!, resumed: true });
       this.broadcastRoster(); this.sendLoot(existing); this.pushInv(existing);
       this.prog.joined(existing.pid); // prog3
+      this.wevents?.joined(existing.pid); // events6
       this.log(`resume #${existing.pid} ${p.name}`);
       return;
     }
@@ -457,6 +467,8 @@ export class GameServer {
     if (dbg?.patrol && typeof dbg.patrol === 'number') this.pirates?.debugPatrol(pid, Math.max(40, Math.min(300, dbg.patrol))); // [bots]
     this.prog.joined(pid); // prog3
     if (typeof dbg?.prog === 'string') progDebugPreset(this, pid, dbg.prog); // prog3 autotests
+    this.wevents?.joined(pid); // events6
+    if (typeof dbg?.event === 'string') this.debugEvent(pid, dbg.event); // events6 autotests
     this.log(`join #${pid} ${name} (${profile.id}) home=${profile.home}`);
   }
 
@@ -609,6 +621,7 @@ export class GameServer {
     for (const ob of w.boats.values()) if (ob.owner === c.pid) { ob.owner = 0; this.pirates?.stolen.delete(ob.id); }
     if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
     this.prog.left(c.pid); // prog3
+    this.wevents?.left(c.pid); // events6
     this.visibility.delete(c.pid); // econ5
     this.clients.delete(c.pid);
     this.broadcastRoster();
@@ -627,6 +640,7 @@ export class GameServer {
     const vc = this.clients.get(victim); const kill = p.hp <= 0;
     if (vc?.action) vc.action = null; // damage interrupts unloading
     this.prog.onDamage(victim); // prog3: damage interrupts a vault crack
+    this.wevents?.onDamage(victim); // events6: damage interrupts prying the drop open
     const ev: GameEvent = { e: 'hit', tgt: victim, by, dmg, head, kill, from: [Math.round(from[0] * 10) / 10, Math.round(from[1] * 10) / 10, Math.round(from[2] * 10) / 10], boat: false };
     this.clients.get(by)?.priv.push(ev);
     if (vc && by !== victim) vc.priv.push(ev);
@@ -735,6 +749,7 @@ export class GameServer {
     if (c.npc) return;
     const wp = playerWorldPos(p, this.world.boats);
     const u = findUse(p, wp, this.lootViews(), c.profile?.home ?? '', this.canUnload(c, p));
+    if (!u && p.mode !== 'seat' && this.wevents?.buoyAt(wp[0], wp[2]) && this.canUnload(c, p)) { c.action = { kind: 'unload', ticks: 0 }; return; } // events6: extraction buoy
     if (!u) { this.prog.onUse(c.pid); return; } // prog3: bench / dockyard / radio board
     if (u.kind === 'search') { const k = this.containers.get(u.id); if (k?.spot && k.kind !== 'driftwood' && !k.revealed.has(c.pid) && c.open?.id !== k.id && k.items.some((x) => x)) this.prog.onSearch(c.pid, k.spot.island, k.tier); } // prog3 contracts (econ5: tier; driftwood isn't a cache)
     if (u.kind === 'search') this.openExt(c, p, { kind: this.containers.get(u.id)?.kind === 'sack' ? 'sack' : 'cont', id: u.id });
@@ -789,6 +804,7 @@ export class GameServer {
     if (!moved.length) return;
     const value = totalValue(moved);
     prof.stats!.trips++; prof.stats!.extracted += value;
+    { const wp = playerWorldPos(p, this.world.boats); if (!extractAtHome(prof.home, wp[0], wp[2]) && this.wevents?.buoyAt(wp[0], wp[2])) this.wevents.onBuoyExtract(c.pid, c.name, value); } // events6
     this.opts.store.save(prof);
     const merged: ItemStack[] = []; for (const s of moved) addToList(merged, { id: s.id, n: s.n });
     const trip: TripSummary = { items: merged, value, stashValue: totalValue(prof.stash) };
@@ -1006,7 +1022,8 @@ export class GameServer {
       for (const e of events) { const dx = e.x - mp[0], dz = e.z - mp[2]; if (dx * dx + dz * dz <= r2) ev.push(e.ev); }
       for (const e of c.priv) if (!ev.includes(e)) ev.push(e);
       c.priv = [];
-      const act = c.action ? { kind: c.action.kind, p: Math.min(1, c.action.ticks / (UNLOAD_TIME * SIM_HZ)) } : null;
+      const evAct = !c.action ? this.wevents?.actionOf(c.pid) : null; // events6: prying the smugglers' drop open
+      const act = c.action ? { kind: c.action.kind, p: Math.min(1, c.action.ticks / (UNLOAD_TIME * SIM_HZ)) } : evAct ? { kind: 'search' as const, p: evAct.p, what: evAct.what } : null;
       this.send(c, {
         t: 'snap', tick: w.tick, ack: c.lastSeq, you: clonePlayer(me), players, boats,
         ...(ev.length ? { ev } : {}), ...(act ? { act } : {}), ...(c.deadUntil ? { dead: Math.max(0, (c.deadUntil - w.tick) / SIM_HZ) } : {}),
@@ -1074,6 +1091,70 @@ export class GameServer {
     p.x = sp.px; p.z = sp.pz; p.y = sp.py; p.vx = p.vy = p.vz = 0; p.mode = 'ground'; p.face = p.yaw = sp.pface;
     c.open = null; c.action = null; c.invDirty = true;
   }
+
+  // ───────────────────────── events6: world events host ─────────────────────────
+  /** Start a world event for an autotest / debug join (next to the player where it can be). */
+  debugEvent(pid: number, kind: string): number {
+    const ev = this.wevents; const p = this.world.players.get(pid); if (!ev || !p) return 0;
+    const wp = playerWorldPos(p, this.world.boats);
+    // 'barge,drop+22': several, each optionally fast-forwarded by +N seconds (autotests).
+    let last = 0;
+    for (const part of kind.split(',').slice(0, 5)) {
+      const [k, sh] = part.split('+'); const shift = Math.max(0, Math.min(600, Number(sh) || 0));
+      if (k === 'flare') { const c = this.clients.get(pid); if (c) { c.inv.give({ id: 'rig_alloy', n: 4 }); c.inv.give({ id: 'optics', n: 3 }); c.invDirty = true; } continue; }
+      if (k === 'barge' || k === 'drop' || k === 'buoy' || k === 'squall') { last = ev.start(k, { x: wp[0], z: wp[2] }); if (last && shift) ev.debugShift(last, shift); }
+    }
+    return last;
+  }
+  private eventHost(): EventHost {
+    const self = this;
+    return {
+      tick: () => this.world.tick,
+      humans: () => {
+        const out = [];
+        for (const c of self.clients.values()) {
+          if (c.npc || !c.profile) continue; const p = self.world.players.get(c.pid); if (!p) continue;
+          const wp = playerWorldPos(p, self.world.boats);
+          out.push({ pid: c.pid, name: c.name, x: wp[0], y: wp[1], z: wp[2], boat: p.boat, dead: !!c.deadUntil || p.hp <= 0 });
+        }
+        return out;
+      },
+      cargoValue: (pid) => {
+        const c = this.clients.get(pid); const p = this.world.players.get(pid); if (!c || !p) return 0;
+        let v = totalValue(c.inv.bag.filter((s): s is ItemStack => !!s));
+        const b = p.boat ? this.world.boats.get(p.boat) : undefined;
+        if (b && b.owner === pid) { const h = this.holds.get(b.id); if (h) v += totalValue(h.filter((s): s is ItemStack => !!s)); }
+        return v;
+      },
+      send: (pid, m) => { const c = this.clients.get(pid); if (c) this.send(c, m); },
+      sendAll: (m) => { for (const c of this.clients.values()) if (!c.npc) this.send(c, m); },
+      addContainer: (kind, tier, x, y, z, yaw, name, island) => {
+        const k = makeContainer(this.nextContId++, { id: `ev_${island}_${this.nextContId}`, island, x, y, z, yaw, tier, kind, name }, this.rng);
+        k.respawnAt = Number.MAX_SAFE_INTEGER; // event loot never re-rolls; the director removes it
+        this.containers.set(k.id, k); this.lootDirty = true; return k.id;
+      },
+      removeContainer: (id) => { if (this.containers.delete(id)) this.lootDirty = true; },
+      openFor: (pid, id) => { const c = this.clients.get(pid); const p = this.world.players.get(pid); if (c && p) { c.priv.push({ e: 'reveal', rarity: 'rare' }); this.openExt(c, p, { kind: 'cont', id }); } },
+      removeSacksIn: (x, z, yaw, hx, hz, yMin) => {
+        let n = 0; const cs = Math.cos(yaw), sn = Math.sin(yaw);
+        for (const k of [...this.containers.values()]) {
+          if (k.kind !== 'sack') continue; const dx = k.x - x, dz = k.z - z;
+          const lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+          if (Math.abs(lx) <= hx && Math.abs(lz) <= hz && k.y >= yMin) { this.containers.delete(k.id); n++; this.lootDirty = true; }
+        }
+        return n;
+      },
+      guards: this.pirates ? {
+        spawn: (key, tier, plan, bounds) => this.pirates!.spawnEventGarrison(key, tier, plan, bounds),
+        dismiss: (g) => this.pirates!.endEventGarrison(g as never),
+        alive: (g) => (g as { alive: number }).alive,
+        setHazard: (f) => { this.pirates!.hazard = f; },
+      } : null,
+      log: (m) => this.log(m),
+    };
+  }
+  /** events6: heavy-cargo threshold (HUD). */
+  static readonly FLARE_VALUE = FLARE.value;
 
   private progHost(): ProgHost {
     const humans = function* (self: GameServer) { for (const c of self.clients.values()) if (c.profile && !c.npc) yield { pid: c.pid, profile: c.profile, name: c.name }; };

@@ -43,6 +43,8 @@ export interface HudState {
   combat?: boolean;
   /** feel3: scoped rifle view: breath left 0..1, holding. */
   scope?: { breath: number; holding: boolean } | null;
+  /** events6: world-event markers on the compass (client/src/game/events.ts). */
+  markers?: { x: number; z: number; color: string; label: string; kind: string }[];
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
@@ -278,6 +280,19 @@ export class Hud {
       .sort((a, b) => (a.i.id === s.home ? -1 : b.i.id === s.home ? 1 : a.d - b.d));
     g.font = `600 25px 'Barlow Condensed', sans-serif`;
     const taken: [number, number][] = [];
+    // events6: world-event markers first (coloured diamonds, label + distance win the label slots over islands).
+    for (const m of s.markers ?? []) {
+      const d = Math.hypot(m.x - s.px, m.z - s.pz); if (d < 6) continue;
+      const xx = x(bearing(m.x - s.px, m.z - s.pz)); if (xx < 30 || xx > W - 30) continue;
+      const fade = 1 - Math.min(1, Math.abs(xx - W / 2) / (W / 2)) ** 2;
+      g.save(); g.globalAlpha = Math.max(0.35, fade); g.fillStyle = m.color; g.strokeStyle = 'rgba(10,14,16,0.85)'; g.lineWidth = 3;
+      g.translate(xx, 80); g.rotate(Math.PI / 4); g.strokeRect(-8, -8, 16, 16); g.fillRect(-8, -8, 16, 16); g.restore();
+      if (Math.abs(xx - W / 2) > W * 0.4) continue;
+      const label = `${m.label}  ${d >= 1000 ? (d / 1000).toFixed(1) + 'KM' : Math.round(d) + 'M'}`;
+      const wdt = g.measureText(label).width; const l0 = xx - wdt / 2 - 14, l1 = xx + wdt / 2 + 14;
+      if (taken.some(([a, b]) => l0 < b && l1 > a)) continue;
+      taken.push([l0, l1]); g.fillStyle = m.color; g.globalAlpha = Math.max(0.5, fade); g.fillText(label, xx, 106); g.globalAlpha = 1;
+    }
     for (const m of marks) {
       const xx = x(m.b); if (xx < 30 || xx > W - 30) continue;
       const fade = 1 - Math.min(1, Math.abs(xx - W / 2) / (W / 2)) ** 2;
