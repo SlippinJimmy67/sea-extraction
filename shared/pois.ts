@@ -431,6 +431,7 @@ function buildGull(isl: IslandDef): void {
   const ly = S.ground(6, -4);
   S.put('lighthouse', 6, -4, face(-1, 1), { y: ly });
   S.ladder(...rotAround([6, -4], 2.6, face(-1, -1)), ly + 1, ly + 17.2, face(1, 1));
+  for (let k = 0; k < 3; k++) S.put('rig_ladder', ...rotAround([6, -4], 2.28, face(-1, -1)), face(1, 1) + Math.PI, { y: ly + 1 + k * 5.4, sy: 0.9, noCol: true }); // caged rungs up the tower
   S.put('shack', -12, 12, face(1, -0.6));
   S.put('fence_wood', -18, 6, face(1, 0) + Math.PI / 2); S.put('fence_wood', -18, 9, face(1, 0) + Math.PI / 2);
   S.put('lantern_post', -6, 8, face(1, -1)); S.put('barrel', -15, 14, 0); S.put('crate_wood_small', -9.5, 15.5, 0.3);
