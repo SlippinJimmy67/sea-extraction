@@ -60,7 +60,7 @@ export interface CylCollider {
 }
 export type StaticCollider = BoxCollider | CylCollider;
 
-export interface LootSpot { id: string; poiId: string; x: number; y: number; z: number; tier: number; kind: LootKind; }
+export interface LootSpot { id: string; poiId: string; x: number; y: number; z: number; tier: number; kind: LootKind; /** The layout places the container model here (cache()); plain loot() spots get theirs from the client. */ model?: boolean; }
 export interface BotSpawn { poiId: string; x: number; y: number; z: number; role: BotRole; patrol?: [number, number][]; }
 export interface ExtractPoint { id: string; islandId: string; x: number; y: number; z: number; radius: number; }
 /** Climbable ladder: bottom (x, y0, z) to top y1; `face` = yaw the climber faces (toward the rungs). */
@@ -234,7 +234,7 @@ class Site {
     const key = kind === 'crate' ? 'crate_wood' : kind === 'military' ? 'crate_military' : kind === 'sack' ? 'loot_sack' : kind === 'strongbox' ? 'crate_ammo' : 'chest';
     const p = this.put(key, lx, lz, rot, y !== undefined ? { y } : {});
     PIECE_LOOT.set(p, LOOT_SPOTS.length);
-    LOOT_SPOTS.push({ id: `${this.poi}_${this.n++}`, poiId: this.poi, x: r2(p.x), y: r2(p.y), z: r2(p.z), tier, kind });
+    LOOT_SPOTS.push({ id: `${this.poi}_${this.n++}`, poiId: this.poi, x: r2(p.x), y: r2(p.y), z: r2(p.z), tier, kind, model: true });
   }
   bot(role: BotRole, lx: number, lz: number, patrol?: [number, number][], y?: number): void {
     const [x, z] = this.w(lx, lz);

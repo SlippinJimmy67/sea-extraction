@@ -20,7 +20,7 @@ const jobs = {
     rig_derrick: P.rigDerrick, rig_helipad: P.rigHelipad, rig_module: P.rigModule, rig_flare: P.rigFlare, rig_ladder: P.rigLadder, rig_landing: P.rigLanding,
     rig_pipes: P.rigPipes, container: P.container, boardwalk: P.boardwalk, stone_house: P.stoneHouse, adit_frame: P.aditFrame, hoist: P.hoist,
     timber_frame: P.timberFrame, palisade: P.palisade, cave_mouth: P.caveMouth },
-  props_poi: { tarp_camp: P.tarpCamp, campfire: P.campfire, mine_rails: P.mineRails, mine_cart: P.mineCart, stone_steps: P.stoneSteps, sandbag_wall: P.sandbagWall, dinghy: P.dinghy },
+  props_poi: { tarp_camp: P.tarpCamp, campfire: P.campfire, mine_rails: P.mineRails, mine_cart: P.mineCart, stone_steps: P.stoneSteps, sandbag_wall: P.sandbagWall, dinghy: P.dinghy, driftwood_pile: P.driftwoodPile },
   weapons: { wpn_pipe_pistol: W.pipePistol, wpn_revolver: W.revolver, wpn_smg: W.smg, wpn_shotgun: W.shotgun, wpn_harpoon: W.harpoon, wpn_ar: W.ar, thr_pipe_bomb: W.pipeBomb, thr_molotov: W.molotov },
 };
 const filter = process.argv[2];

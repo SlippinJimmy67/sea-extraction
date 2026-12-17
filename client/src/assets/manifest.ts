@@ -166,6 +166,7 @@ export type AssetKey =
   | 'stilt_house_b'
   | 'stilt_house_c'
   | 'water_tower'
+  | 'driftwood_pile'
   | 'amb_seagulls_1'
   | 'amb_seagulls_2'
   | 'amb_wave_crash'
@@ -389,6 +390,7 @@ export const MANIFEST: Record<AssetKey, AssetEntry> = {
   stilt_house_b: {"url":"assets/buildings/stilt_house_b.glb","kind":"model","category":"buildings","label":"stilt house b","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[6.168,5.893,5.991],"bounds":{"min":[-2.35,-0.303,-2.203],"max":[3.818,5.59,3.788]},"markers":["door","ladder"]},
   stilt_house_c: {"url":"assets/buildings/stilt_house_c.glb","kind":"model","category":"buildings","label":"stilt house c","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[4.818,7.188,5.988],"bounds":{"min":[-2.409,-0.303,-2.2],"max":[2.409,6.885,3.788]},"markers":["door","ladder"]},
   water_tower: {"url":"assets/buildings/water_tower.glb","kind":"model","category":"buildings","label":"water tower","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[5.9,21.199,6.265],"bounds":{"min":[-2.95,-0.1,-3.315],"max":[2.95,21.099,2.95]},"markers":["light"]},
+  driftwood_pile: {"url":"assets/props/driftwood_pile.glb","kind":"model","category":"props","label":"driftwood pile","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.391,0.537,1.869],"bounds":{"min":[-1.15,-0.031,-1.047],"max":[1.241,0.505,0.822]}},
   amb_seagulls_1: {"url":"assets/audio/amb_seagulls_1.ogg","kind":"audio","category":"audio","label":"amb_seagulls_1","source":"oga-solo-seagull","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.5,"loop":false,"positional":true,"duration":3.89},
   amb_seagulls_2: {"url":"assets/audio/amb_seagulls_2.ogg","kind":"audio","category":"audio","label":"amb_seagulls_2","source":"oga-solo-seagull","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.5,"loop":false,"positional":true,"duration":4.82},
   amb_wave_crash: {"url":"assets/audio/amb_wave_crash.ogg","kind":"audio","category":"audio","label":"amb_wave_crash","source":"oga-beach-ocean-waves","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.6,"loop":false,"positional":true,"duration":4},

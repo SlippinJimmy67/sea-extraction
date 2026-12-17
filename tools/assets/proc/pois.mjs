@@ -427,6 +427,31 @@ export function sandbagWall() {
   }
   return m;
 }
+/**
+ * Beach driftwood pile (searchable, "a few planks' worth"): 4-6 sea-bleached, barkless logs and branches, tapered,
+ * with snapped ends and a forked limb, tumbled across each other as the tide left them. ~2.4 x 1.6 m, 0.5 tall.
+ */
+export function driftwoodPile() {
+  const m = new Model('driftwood_pile'); const r = rng(53);
+  const log = (len, rad, x, y, z, yaw, pitch, roll) => {
+    const g = new THREE.CylinderGeometry(rad * (0.55 + r() * 0.2), rad, len, 9, 6);
+    const p = g.getAttribute('position');
+    for (let k = 0; k < p.count; k++) { // gnarl: wavy radius along the log, flattened where it lies
+      const y0 = p.getY(k) / len; const w = 1 + Math.sin(y0 * 9 + r() * 0.3) * 0.08 + Math.sin(y0 * 23) * 0.04;
+      p.setX(k, p.getX(k) * w); p.setZ(k, p.getZ(k) * w * 0.92);
+    }
+    g.computeVertexNormals();
+    m.add(g, 'driftwood', T([x, y, z], [pitch, yaw, Math.PI / 2 + roll]));
+  };
+  log(2.3, 0.13, 0, 0.12, 0, 0.1, 0, 0.02);
+  log(1.8, 0.1, 0.1, 0.13, 0.42, -0.35, 0.05, -0.04);
+  log(1.5, 0.09, -0.2, 0.3, 0.15, 0.6, 0.12, 0.08);
+  log(1.2, 0.07, 0.35, 0.1, -0.45, 1.3, 0, 0.03);
+  log(0.9, 0.06, -0.55, 0.08, -0.35, -1.0, 0, -0.02);
+  log(1.1, 0.05, 0.6, 0.26, 0.2, 2.2, 0.25, 0.1); // a forked limb leaning on the pile
+  log(0.6, 0.035, 0.95, 0.36, 0.05, 2.9, 0.4, 0.2);
+  return m;
+}
 /** Small wooden rowboat / dinghy, 3.6 long, for mooring dressing. */
 export function dinghy() {
   const m = new Model('dinghy');

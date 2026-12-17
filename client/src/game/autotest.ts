@@ -201,6 +201,10 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       debug: { start: 'water', boat: boat ?? 'raft' },
       steps: [{ dur: 1.0 }, { dur: 1.0, look: [-120, -40] }],
     };
+    case 'skiff_sit': return { // first15: standing in the skiff, the free thwart is offered ("E Sit") with its ring
+      debug: { start: 'deck', boat: boat ?? 'skiff' },
+      steps: [{ dur: 1.2 }, { dur: 0.8, look: [0, 60] }],
+    };
     case 'deck': return {
       debug: { start: 'deck', boat: boat ?? 'trawler' },
       steps: [{ dur: 0.6 }, { dur: 1.0, mz: -0.6, look: [300, 0] }, { dur: 1.0 }],

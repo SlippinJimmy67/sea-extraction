@@ -60,6 +60,8 @@ const euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const qBoat = new THREE.Quaternion(), qFace = new THREE.Quaternion();
 const UP = new THREE.Vector3(0, 1, 0);
 
+const seatV = new THREE.Vector3(); const seatE = new THREE.Euler(); // first15
+
 export class Game {
   readonly net: NetClient;
   readonly rig: CameraRig;
@@ -255,6 +257,14 @@ export class Game {
     if (this.fpsAcc > 0.5) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
     if (me && pred) {
       const it = findInteraction(pred.world, me);
+      { // first15: ring on the seat / helm the prompt offers
+        const sb = it && (it.kind === 'seat' || it.kind === 'helm') ? this.boats.get(it.boat) : undefined;
+        const sd = sb ? BOATS[sb.state.type].seats[it!.seat] : undefined;
+        if (sb && sd) {
+          const pz = sb.pose; seatV.set(sd.x, sd.y, sd.z).applyEuler(seatE.set(pz.pitch, pz.yaw, pz.roll, 'YXZ'));
+          this.gameplay.seatAt = { x: pz.x + seatV.x, y: pz.y + seatV.y, z: pz.z + seatV.z };
+        } else this.gameplay.seatAt = null;
+      }
       const rb = me.boat ? this.boats.get(me.boat) : undefined;
       const isl = islandAt(this.myPos.x, this.myPos.z, 1.6);
       const gp = this.gameplay.hudState(me);

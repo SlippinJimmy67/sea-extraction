@@ -21,7 +21,7 @@ import { injectProgStyle } from '../ui/progStyle';
 import { BaseWorldView } from './baseView';
 import { raidLogHtml, raidGuardHtml } from '../ui/raidLog'; // econ5: raid guard line
 
-export interface ProgTarget { kind: Station | 'vault' | 'gate'; label: string; } // econ5: 'gate' = pry an enemy gate
+export interface ProgTarget { kind: Station | 'vault' | 'gate'; label: string; /** first15: where the prompt's highlight goes. */ at?: { x: number; y: number; z: number }; } // econ5: 'gate' = pry an enemy gate
 export interface ProgHooks { boats(): Iterable<BoatState>; myPos: THREE.Vector3; camera: THREE.Camera; }
 
 export class ProgressionClient {
@@ -100,11 +100,11 @@ export class ProgressionClient {
     if (me && me.hp > 0 && me.mode !== 'seat' && me.mode !== 'swim') {
       const L = baseLayout(net.home);
       if (L) {
-        if (nearStation(L.bench, p.x, p.y, p.z)) this.target = { kind: 'bench', label: net.prog?.job ? 'Workbench · crafting' : 'Use workbench' };
-        else if (nearStation(L.dockyard, p.x, p.y, p.z)) this.target = { kind: 'dockyard', label: 'Dockyard · boats & upgrades' };
+        if (nearStation(L.bench, p.x, p.y, p.z)) this.target = { kind: 'bench', label: net.prog?.job ? 'Workbench · crafting' : 'Use workbench', at: L.bench };
+        else if (nearStation(L.dockyard, p.x, p.y, p.z)) this.target = { kind: 'dockyard', label: 'Dockyard · boats & upgrades', at: L.dockyard };
         else if (nearStation(L.radio, p.x, p.y, p.z)) {
           const n = net.prog?.contracts.filter((c) => c.done && !c.claimed).length ?? 0;
-          this.target = { kind: 'radio', label: n ? `Radio board · ${n} reward${n > 1 ? 's' : ''} to claim` : 'Radio board · contracts' };
+          this.target = { kind: 'radio', label: n ? `Radio board · ${n} reward${n > 1 ? 's' : ''} to claim` : 'Radio board · contracts', at: L.radio };
         }
       }
       if (!this.target) {
@@ -112,9 +112,9 @@ export class ProgressionClient {
           if (b.home === net.home || !b.online) continue;
           const BL = baseLayout(b.home); if (!BL) continue;
           // econ5: a barred gate must be pried first (hold E at the gate).
-          if (b.raid?.phase === 'breach' && Math.hypot(BL.gate.x - p.x, BL.gate.z - p.z) < RAID.GATE_REACH && Math.abs(BL.gate.y - p.y) < 3) { this.target = { kind: 'gate', label: 'Hold · Pry the gate open' }; break; }
+          if (b.raid?.phase === 'breach' && Math.hypot(BL.gate.x - p.x, BL.gate.z - p.z) < RAID.GATE_REACH && Math.abs(BL.gate.y - p.y) < 3) { this.target = { kind: 'gate', label: 'Hold · Pry the gate open', at: BL.gate }; break; }
           if (Math.hypot(BL.vault.x - p.x, BL.vault.z - p.z) < RAID.VAULT_REACH && Math.abs(BL.vault.y - p.y) < 2.5) {
-            this.target = { kind: 'vault', label: b.raid ? (b.raid.phase === 'breach' ? 'Vault · pry the gate first' : 'Hold · Crack the vault') : b.shield ? 'Vault (new-player shield)' : b.capped ? 'Vault (raid-capped today)' : b.cooldown > 0 ? 'Vault (raided recently)' : 'Vault' };
+            this.target = { kind: 'vault', label: b.raid ? (b.raid.phase === 'breach' ? 'Vault · pry the gate first' : 'Hold · Crack the vault') : b.shield ? 'Vault (new-player shield)' : b.capped ? 'Vault (raid-capped today)' : b.cooldown > 0 ? 'Vault (raided recently)' : 'Vault', at: BL.vault };
             break;
           }
         }

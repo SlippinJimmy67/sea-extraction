@@ -31,7 +31,8 @@ import type { Avatar } from './characterAvatar';
 import type { Hud, HudHotbarSlot, HudWeapon } from '../ui/hud';
 import type { InputSource } from './input';
 import { ProgressionClient } from './progression';
-import { cameraProxyCollider } from './cameraProxies'; // prog3: crafting / dockyard / contracts / raids
+import { cameraProxyCollider } from './cameraProxies';
+import { PromptHighlight } from './highlight'; // prog3: crafting / dockyard / contracts / raids
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
@@ -64,6 +65,10 @@ export interface GameplayHooks {
 export class Gameplay {
   readonly fx: CombatFx;
   readonly loot = new LootView();
+  /** first15: outline / ring on what the E prompt points at. */
+  readonly highlight = new PromptHighlight();
+  /** first15: world position of the boat seat / helm the sim prompt offers (set by Game each frame). */
+  seatAt: { x: number; y: number; z: number } | null = null;
   readonly inv: InventoryUI;
   /** prog3: stations, progression HUD, base visuals. */
   readonly prog: ProgressionClient;
@@ -85,7 +90,7 @@ export class Gameplay {
   constructor(private net: NetClient, private rig: CameraRig, private camera: THREE.PerspectiveCamera, scene: THREE.Object3D, uiRoot: HTMLElement,
     private hud: Hud, private input: InputSource, private hooks: GameplayHooks) {
     this.fx = new CombatFx(camera);
-    scene.add(this.fx.root, this.loot.root);
+    scene.add(this.fx.root, this.loot.root, this.highlight.root);
     this.inv = new InventoryUI(uiRoot);
     this.inv.onOp = (op) => this.net.invOp(op);
     this.inv.onClose = () => {
@@ -172,6 +177,17 @@ export class Gameplay {
       this.useTarget = me.mode === 'seat' ? null : findUse(me, wp, net.loot.values(), net.home, canUnload);
     } else this.useTarget = null;
     this.prog.update(dt, me, !!me?.boat); // prog3
+    // first15: highlight the prompt's target (same priority as prompt()).
+    {
+      const u = this.useTarget; const pt = this.prog.target;
+      this.highlight.set(this.uiOpen || !me || me.hp <= 0 ? null
+        : u?.kind === 'search' ? this.loot.highlightOf(u.id)
+        : u?.kind === 'stash' ? this.loot.stashHighlight()
+        : u ? null
+        : pt?.at ? { key: `prog_${pt.kind}`, x: pt.at.x, y: pt.at.y, z: pt.at.z, ring: pt.kind === 'gate' ? 1.6 : 0.8 }
+        : this.seatAt ? { key: 'seat', x: this.seatAt.x, y: this.seatAt.y + 0.1, z: this.seatAt.z, ring: 0.42 } : null);
+      this.highlight.update(dt);
+    }
     this.hud.setModal(this.uiOpen);
     for (const e of net.takeEvents()) this.onEvent(e);
     if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.sting('extract'); tutorialEvent('extract'); this.prog.onTrip(); } // polish5: extraction sting + tutorial
@@ -477,7 +493,7 @@ export class Gameplay {
   canShoot(me: PlayerState): boolean { return canUseHands(me) && me.slot < 3 && !!activeWeapon(me); }
 
   dispose(): void {
-    this.fx.dispose(); this.loot.dispose(); this.inv.close(); this.inv.root.remove(); this.prog.dispose();
+    this.fx.dispose(); this.loot.dispose(); this.highlight.dispose(); this.inv.close(); this.inv.root.remove(); this.prog.dispose();
     this.input.onUiKey = null; this.input.uiOpen = false;
   }
 }

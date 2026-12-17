@@ -8,10 +8,19 @@ import type { AssetKey } from '../assets/manifest';
 import type { LootableView } from '@shared/protocol';
 import { lootProvider } from '@shared/sim/lootSpots';
 import { waveHeight } from '@shared/waves';
+import { POI_PIECES } from '@shared/pois';
+import type { HighlightTarget } from './highlight';
 
-const MODEL: Record<LootableView['kind'], AssetKey> = {
+/** first15: the POI piece drawn at a placed loot spot / the stash (for its outline). */
+let pieceAt: Map<string, { rotY: number; scale: number; key: string }> | null = null;
+function placedPiece(x: number, z: number): { rotY: number; scale: number; key: string } | undefined {
+  if (!pieceAt) { pieceAt = new Map(); for (const p of POI_PIECES) pieceAt.set(`${p.x.toFixed(1)},${p.z.toFixed(1)}`, { rotY: p.rotY, scale: p.scale, key: p.key }); }
+  return pieceAt.get(`${x.toFixed(1)},${z.toFixed(1)}`);
+}
+
+export const MODEL: Record<LootableView['kind'], AssetKey> = {
   crate_wood: 'crate_wood', crate_military: 'crate_military', chest: 'chest', crate_ammo: 'crate_ammo', barrel: 'barrel', toolbox: 'toolbox', sack: 'loot_sack',
-  driftwood: 'barrel_broken', // econ5: beach driftwood pile (shared/extraLoot.ts)
+  driftwood: 'driftwood_pile', // econ5: beach driftwood pile (shared/extraLoot.ts); first15: bleached-log model
 };
 
 /** Loot spots whose prop the world layout (shared/pois.ts) already places. */
@@ -63,6 +72,24 @@ export class LootView {
       if (v.kind === 'sack' && v.y > 0.3) { const a = v.id * 2.399; p.obj.position.x += Math.cos(a) * 0.75; p.obj.position.z += Math.sin(a) * 0.75; }
       if (p.empty !== v.empty) { p.empty = v.empty; this.applyEmpty(p); }
     }
+  }
+
+  /** first15: outline target for a lootable (its drawn model and pose), or null. */
+  highlightOf(id: number): HighlightTarget | null {
+    const p = this.props.get(id); if (!p) return null;
+    const v = p.view; const key = v.kind === 'crate_ammo' && v.empty ? 'crate_ammo_open' : MODEL[v.kind];
+    if (v.kind !== 'sack' && placedAt(v.x, v.z)) {
+      const pc = placedPiece(v.x, v.z);
+      return { key: `loot${id}`, model: (pc?.key ?? key) as AssetKey, x: v.x, y: v.y, z: v.z, yaw: pc?.rotY ?? v.yaw, scale: pc?.scale ?? 1 };
+    }
+    return { key: `loot${id}`, model: key, x: p.obj.position.x, y: p.obj.position.y, z: p.obj.position.z, yaw: p.obj.rotation.y };
+  }
+  /** first15: outline target for your stash chest. */
+  stashHighlight(): HighlightTarget | null {
+    const st = lootProvider().stashPoints().find((s) => s.home === this.home); if (!st) return null;
+    if (!st.placed) return { key: 'stash', model: 'chest', x: st.x, y: st.y, z: st.z, yaw: st.yaw + Math.PI, scale: 1.25 };
+    const pc = placedPiece(st.x, st.z);
+    return { key: 'stash', model: (pc?.key ?? 'chest') as AssetKey, x: st.x, y: st.y, z: st.z, yaw: pc?.rotY ?? st.yaw, scale: pc?.scale ?? 1 };
   }
 
   /** Emptied containers read as searched: slightly sunk / darker (sacks just vanish server-side). */

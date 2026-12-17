@@ -49,7 +49,7 @@ function buildDefault() {
   const spots: LootSpot[] = LOOT_SPOTS.map((l, i) => {
     const poi = POIS.find((p) => p.id === l.poiId);
     const m = KIND_MAP[l.kind];
-    return { id: l.id, island: poi?.islandId ?? l.poiId, x: l.x, y: l.y, z: l.z, yaw: (i * 2.39996) % (Math.PI * 2), tier: l.tier, kind: m.kind, name: m.name, placed: true };
+    return { id: l.id, island: poi?.islandId ?? l.poiId, x: l.x, y: l.y, z: l.z, yaw: (i * 2.39996) % (Math.PI * 2), tier: l.tier, kind: m.kind, name: m.name, placed: !!l.model }; // first15: plain loot() spots get a client model
   });
   spots.push(...extraLootSpots()); // econ5: separate data list (no POI layout edits); the client draws their props
   const extract: ExtractPoint[] = EXTRACT_POINTS.map((e) => ({ id: e.id, home: e.islandId, x: e.x, z: e.z, r: Math.max(e.radius, EXTRACT_R) }));
