@@ -33,8 +33,6 @@ import type { InputSource } from './input';
 import { ProgressionClient } from './progression'; // prog3: crafting / dockyard / contracts / raids
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
-/** Hotbar labels that fit a slot (full names stay in the inventory / ammo readout). */
-const SHORT_NAME: Record<string, string> = { pipe_pistol: 'Pipe gun', revolver: 'Revolver', smg: 'SMG', shotgun: 'Coachgun', rifle: 'Rifle', harpoon: 'Harpoon', ar: 'Rigger AR', machete: 'Machete' };
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
 
 /** Footing surface for a case on land: rock or sand by the terrain material, wood on structures above the terrain. */
@@ -454,7 +452,7 @@ export class Gameplay {
     const meds = (res.bandage ?? 0) + (res.medkit ?? 0);
     const hotbar: HudHotbarSlot[] = [0, 1, 2].map((i) => {
       const id = me.eq[i]; const w = weaponOf(id);
-      return { key: String(i + 1), label: id ? SHORT_NAME[id] ?? itemDef(id)?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
+      return { key: String(i + 1), label: id ? itemDef(id)?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
     });
     hotbar.push({ key: '4', label: 'Meds', count: meds ? `${res.bandage ?? 0}·${res.medkit ?? 0}` : '', empty: meds === 0 });
     const w = activeWeapon(me);

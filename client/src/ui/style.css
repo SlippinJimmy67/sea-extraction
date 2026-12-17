@@ -68,7 +68,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
 .hud-deckhull em { font-style: normal; color: var(--ink-dim); min-width: 30px; text-align: right; }
 
 .hud-hotbar { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 6px; }
-.hud-hotbar .slot { width: 124px; padding: 5px 9px 6px; background: var(--panel); border-top: 2px solid transparent; display: flex; align-items: baseline; gap: 7px; font-weight: 600; font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.72; transition: opacity 0.12s; }
+.hud-hotbar .slot { min-width: 124px; max-width: 210px; padding: 5px 9px 6px; background: var(--panel); border-top: 2px solid transparent; display: flex; align-items: baseline; gap: 7px; font-weight: 600; font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.72; transition: opacity 0.12s; }
 .hud-hotbar .slot.on { border-top-color: var(--rust); opacity: 1; background: var(--panel-strong); }
 .hud-hotbar .slot.empty .n { color: var(--ink-faint); }
 .hud-hotbar .k { font-size: 12px; color: var(--ink-dim); } .hud-hotbar .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .hud-hotbar .c { font-size: 13px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
