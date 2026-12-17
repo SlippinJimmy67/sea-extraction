@@ -732,7 +732,7 @@ function dressMaterial(m: THREE.MeshStandardMaterial): THREE.Material {
     c.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
         { float l = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, 0.5) * vec3(0.95, 0.92, 0.92); }`);
+          diffuseColor.rgb = mix(l * vec3(1.0, 0.88, 0.82), diffuseColor.rgb, 0.3) * 0.97; }`);
     };
     c.customProgramCacheKey = () => 'skin-desat';
   } else if (name.includes('hair') || name.includes('eye')) {

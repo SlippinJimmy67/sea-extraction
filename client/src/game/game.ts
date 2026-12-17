@@ -255,10 +255,11 @@ export class Game {
         home: net.home,
         zone: isl ? (isl.id === net.home ? 'Your homestead' : isl.name) : null,
         hotbar: gp.hotbar, slot: gp.slot, weapon: me.mode === 'seat' ? null : gp.weapon, action: gp.action, dead: gp.dead, carried: gp.carried,
+        scope: this.rig.scoped && this.rig.aimAmount > 0.85 ? { breath: this.rig.breath, holding: this.rig.holding } : null,
       });
       // ADS / tight boom: fade our own character so it never blocks the shot.
       const mine = this.players.get(me.id)?.avatar;
-      mine?.setOpacity(this.rig.boom < 1.0 ? 0.25 : me.aim && this.rig.boom < 1.6 ? 0.55 : 1);
+      mine?.setOpacity(this.rig.scoped && this.rig.aimAmount > 0.6 ? 0 : this.rig.boom < 1.0 ? 0.25 : me.aim && this.rig.boom < 1.6 ? 0.55 : 1);
     } else {
       hud.update(dt, { yaw: this.rig.yaw, px: 0, pz: 0, hp: PLAYER.hp, hpMax: PLAYER.hp, prompt: null, crosshair: 'hidden', boat: null, status: this.statusInfo(), net: '', home: '', zone: null });
     }
