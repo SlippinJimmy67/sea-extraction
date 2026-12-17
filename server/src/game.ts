@@ -13,11 +13,12 @@
  */
 import { SimWorld } from '../../shared/sim/world';
 import { SIM_HZ, NET_TICK_EVERY, BTN, BTN_MASK, type InputCmd, type PlayerState, type BoatState } from '../../shared/sim/types';
-import { createPlayer, playerWorldPos, PLAYER, clonePlayer } from '../../shared/sim/player';
+import { createPlayer, playerWorldPos, PLAYER, clonePlayer, groundHeight } from '../../shared/sim/player';
 import { createBoat } from '../../shared/sim/boat';
 import { sitInSeat, leaveSeat } from '../../shared/sim/interact';
 import { attachToBoat, detachFromBoat } from '../../shared/sim/player';
-import { homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
+import { beachSpawn, homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
+import { bodyBlocked } from '../../shared/sim/staticWorld';
 import { BOATS, type BoatType, BOAT_TYPES } from '../../shared/boats';
 import { ISLANDS } from '../../shared/world';
 import { seaState } from '../../shared/waves';
@@ -441,6 +442,11 @@ export class GameServer {
       boat.owner = c.pid; w.boats.set(boat.id, boat); c.homeBoat = boat.id;
       this.holds.set(boat.id, makeSlots(BOATS[btype].hold));
     }
+    if (dbg?.start === 'shore') { const bs = beachSpawn(profile.home); p.x = bs.px; p.z = bs.pz; p.y = bs.py; p.face = p.yaw = bs.pface; }
+    if (Array.isArray(dbg?.at) && dbg.at.length === 4 && dbg.at.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      const [x, y, z, yaw] = dbg.at;
+      p.x = x; p.z = z; p.y = groundHeight(x, z, y + 0.3); p.face = p.yaw = yaw;
+    }
     if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
     else if (dbg?.start === 'deck' || dbg?.start === 'dock') attachToBoat(p, boat, 0, BOATS[boat.type].deckY, 0, 0, 0, 0);
     else if (dbg?.start === 'water') {
@@ -448,12 +454,19 @@ export class GameServer {
       p.x = wp[0]; p.z = wp[2]; p.y = boat.y - 1.2; p.mode = 'swim'; p.face = p.yaw = boat.yaw - Math.PI / 2;
     } else if (dbg?.start === 'loot') {
       // Next to the first loot container on Palm Cay, facing it.
-      const cont = [...this.containers.values()].find((k) => k.spot?.island === 'cay_b') ?? [...this.containers.values()][0];
+      const isl = typeof dbg.lootAt === 'string' ? dbg.lootAt : 'cay_b';
+      const cont = [...this.containers.values()].find((k) => k.spot?.island === isl) ?? [...this.containers.values()][0];
       if (cont) {
-        const a = cont.yaw + 0.8; p.x = cont.x + Math.sin(a) * 1.6; p.z = cont.z + Math.cos(a) * 1.6;
-        p.y = cont.y; p.face = p.yaw = Math.atan2(cont.x - p.x, cont.z - p.z);
-        // Bring the raft along (moored off Palm Cay).
-        const ns = homeSpawn('cay_b'); boat.x = ns.bx; boat.z = ns.bz; boat.yaw = ns.byaw;
+        // First free spot around it on the same floor (stilt houses: inside, not in the water below).
+        for (let k = 0; k < 16; k++) {
+          const a = cont.yaw + 0.8 + k * 0.785, r = k < 8 ? 1.5 : 1.9;
+          const x = cont.x + Math.sin(a) * r, z = cont.z + Math.cos(a) * r; const y = groundHeight(x, z, cont.y + 0.3);
+          p.x = x; p.z = z; p.y = y;
+          if (Math.abs(y - cont.y) < 0.35 && !bodyBlocked(x, z, 0.36, y, y + PLAYER.height, PLAYER.stepUp) && y > 0.3) break;
+        }
+        p.face = p.yaw = Math.atan2(cont.x - p.x, cont.z - p.z);
+        // Bring the raft along (moored off that island).
+        const ns = beachSpawn(isl); boat.x = ns.bx; boat.z = ns.bz; boat.yaw = ns.byaw;
       }
     }
   }

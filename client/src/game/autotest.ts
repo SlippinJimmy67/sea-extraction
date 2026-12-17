@@ -1,6 +1,6 @@
 /**
  * OWNER: gameplay worker. Scripted input runs for headless screenshots:
- *   ?autotest=walk|wade|crouch|boat|board|deck|aim|swim|shoot|loot|extract|inventory
+ *   ?autotest=walk|wade|crouch|boat|board|deck|aim|swim|shoot|loot|extract|inventory|dock|rig|fort|village
  * Combat / loot runs use debug kits and a strafing target dummy; `each` hooks keep the aim on the target.
  */
 import { BTN } from '@shared/sim/types';
@@ -10,9 +10,32 @@ import { aimRay } from '@shared/sim/weapons';
 import { playerHitbox } from '@shared/sim/hitscan';
 import type { Vec3 } from '@shared/sim/math';
 import type { ScriptStep } from './input';
+import { ISLANDS } from '@shared/world';
+import { HOMESTEADS, POIS } from '@shared/pois';
 import type { Game } from './game';
 
 export interface AutotestPlan { debug: DebugJoin; steps: ScriptStep[]; }
+
+/** World pose [x, y, z, yaw] at island-local (lx, lz), facing island-local (tx, tz) (same frame as shared/pois.ts Site). */
+function islandPose(islandId: string, lx: number, ly: number, lz: number, tx: number, tz: number): number[] {
+  const isl = ISLANDS.find((i) => i.id === islandId)!; const c = Math.cos(isl.rot), s = Math.sin(isl.rot);
+  const w = (x: number, z: number) => [isl.x + x * c - z * s, isl.z + x * s + z * c];
+  const [x, z] = w(lx, lz); const [ax, az] = w(tx, tz);
+  return [x, ly, z, Math.atan2(ax - x, az - z)];
+}
+/** First homestead's dock: shore end (local x 25), facing out along the planks. */
+function dockPose(): number[] {
+  const h = HOMESTEADS[0]; const isl = ISLANDS.find((i) => i.id === h.islandId)!;
+  const ax = Math.cos(isl.rot), az = Math.sin(isl.rot);
+  return [h.dockEnd[0] - ax * 20, h.dockEnd[1], h.dockEnd[2] - az * 20, Math.atan2(ax, az)];
+}
+/** Rig 7 (unrotated site at the island centre): world pose at rig-local (x, y, z) facing (tx, tz). */
+function rigPose(x: number, y: number, z: number, tx: number, tz: number): number[] {
+  const r = POIS.find((p) => p.id === 'rig')!;
+  return [r.x + x, y, r.z + z, Math.atan2(tx - x, tz - z)];
+}
+/** Fort courtyard: island-local offsets from the fort centre (22, -4), pad height 19. */
+const fortPose = (dx: number, dz: number, tx: number, tz: number) => islandPose('fort', 22 + dx, 19, -4 + dz, 22 + tx, -4 + tz);
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0];
 /** Point the camera at the nearest other player (chest or head). */
@@ -60,8 +83,24 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       debug: { start: 'dock', boat: boat ?? 'skiff', kit: ['smg', 'brass', 'optics', 'electronics', 'engine_parts', 'radio_parts'] },
       steps: [{ dur: 1.0 }, { dur: 1.0, look: [700, 60] }, { dur: 3.0, btn: BTN.INTERACT }, { dur: 0.8 }],
     };
+    case 'dock': return { // homestead dock: walk out along the planks to the T-head (no swimming), look back at the raft
+      debug: { at: dockPose() },
+      steps: [{ dur: 0.8 }, { dur: 3.2, mz: 1 }, { dur: 0.6 }, { dur: 1.0, look: [520, 40] }],
+    };
+    case 'rig': return { // Rig 7 drill deck (L3): stroll toward the derrick, look over the rail
+      debug: { at: rigPose(8, 22, 1, 1, -5), kit: ['rifle'] },
+      steps: [{ dur: 0.8 }, { dur: 1.4, mz: 1 }, { dur: 0.6, look: [-260, 30] }, { dur: 0.6 }],
+    };
+    case 'fort': return { // Fort Calloway courtyard: SMG bursts into the west curtain wall from 5 m (impact decals)
+      debug: { at: fortPose(-13, 10, -19.5, 10), kit: ['smg', 'revolver'] },
+      steps: [{ dur: 0.8, slot: 0 }, { dur: 0.6, btn: BTN.AIM, slot: 0 }, { dur: 0.9, btn: BTN.AIM | BTN.FIRE, slot: 0, look: [110, 0] }, { dur: 2.0, btn: BTN.AIM, slot: 0 }],
+    };
+    case 'village': return { // Saltmarsh Village cache: E → search (ends mid-search)
+      debug: { start: 'loot', lootAt: 'village' },
+      steps: [{ dur: 1.2 }, { dur: 0.2, tap: BTN.INTERACT }, { dur: 1.3 }],
+    };
     case 'walk': return {
-      debug: {},
+      debug: { start: 'shore' },
       steps: [
         { dur: 0.6 },
         { dur: 1.0, look: [1430, 0] },                   // turn around (spawn faces the sea)
@@ -72,7 +111,7 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       ],
     };
     case 'aim': return {
-      debug: {},
+      debug: { start: 'shore' },
       steps: [{ dur: 0.6 }, { dur: 1.0, look: [1100, 0] }, { dur: 1.5, mz: 1 }, { dur: 1.0, mx: 0.6, btn: BTN.AIM }],
     };
     case 'boat': return {
@@ -88,11 +127,11 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       steps: [{ dur: 0.6 }, { dur: 1.0, mz: -0.6, look: [300, 0] }, { dur: 1.0 }],
     };
     case 'wade': return { // walk from the beach spawn into the surf (spawn faces the sea), stop knee-deep, look back
-      debug: {},
+      debug: { start: 'shore' },
       steps: [{ dur: 0.6 }, { dur: 2.6, mz: 1 }, { dur: 0.8 }, { dur: 1.0, look: [500, 60] }],
     };
     case 'crouch': return {
-      debug: {},
+      debug: { start: 'shore' },
       steps: [{ dur: 0.6 }, { dur: 1.0, look: [1430, 0] }, { dur: 1.6, mz: 1, btn: BTN.CROUCH }, { dur: 0.6, btn: BTN.CROUCH, look: [300, 0] }],
     };
     case 'swim': return {

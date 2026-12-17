@@ -37,6 +37,10 @@ export interface DebugJoin {
   kit?: string[];
   /** Spawn a target dummy (NPC) this many metres in front of you. */
   dummy?: number;
+  /** start 'loot': next to the first container on this island (default Palm Cay). */
+  lootAt?: string;
+  /** Stand at this world pose [x, y (feet, snapped to the floor below), z, yaw] instead of the dock spawn. */
+  at?: number[];
 }
 
 /** Inventory location. eq: 0 primary, 1 secondary, 2 melee, 3 armor, 4 helmet. ext: the open container/hold/stash. */
