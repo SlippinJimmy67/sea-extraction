@@ -7,12 +7,13 @@
  *   npx tsx tools/pacing-sim.ts [trials=200]
  *
  * Player model (deliberately plain, not optimal): follows the starter chain's first sortie, then each trip goes to the
- * one loot location with the best "progress toward the next goal per minute" (expected yield of still-needed items ÷
- * round-trip time), clears the garrison, searches every ready cache, sails home, unloads, claims contracts, crafts /
+ * one loot location with the best "progress toward the next goal per minute" (expected yield of still-needed items ×
+ * survival chance ÷ round-trip time), clears the garrison, searches every ready cache, sails home, unloads, claims contracts, crafts /
  * buys whatever the goal path allows. Raft 85% of top speed (4.4 m/s), skiff 85% of 9.5 m/s, +15% detour.
  * Per cache 14 / 22 / 30 s at tier 1 / 2 / 3+ (walk + reveal), driftwood ~5 s; per pirate deckhand 12 s, gunner 18 s,
  * marksman / captain 25 s; 90 s at home per return (unload, stash, bench, radio, ammo / meds, plotting) + craft times.
- * Death per visit: tier 1 5%, tier 2 15%, tier 3+ 40% (×0.75 once you have the revolver): carried loot is lost.
+ * Death per visit (pipe pistol / revolver / Brass-bench gear): tier 1 6/4/3%, tier 2 25/15/10%, tier 3+ 65/45/30%;
+ * a death loses the carried loot.
  * Carry limit: 10 bag slots + the boat hold (raft 6, skiff 10).
  */
 import * as Loot from '../server/src/loot';
@@ -31,9 +32,10 @@ const rollLoot = Loot.rollLoot;
 const RESPAWN_S = Loot.RESPAWN_TICKS / 60;
 const respawnS = (s: LootSpot): number => (typeof L.respawnTicksForSpot === 'function' ? (L.respawnTicksForSpot as (s: LootSpot) => number)(s) / 60 : RESPAWN_S);
 const pirateBonus = typeof L.rollPirateBonus === 'function' ? (L.rollPirateBonus as (role: string, onBoat: boolean, rng: () => number) => ItemStack[]) : null;
-const PITY = (L.PITY as Record<string, number> | undefined) ?? {};
+const applyPity = typeof L.applyPity === 'function' ? (L.applyPity as (tier: number, items: (ItemStack | null)[], c: Record<string, number>) => string | null) : null;
 
 type Bag = Map<string, number>;
+const lastMissing: Map<string, number> = new Map();
 const add = (b: Bag, id: string, n: number) => b.set(id, (b.get(id) ?? 0) + n);
 const has = (b: Bag, cost: readonly ItemStack[]) => cost.every((c) => (b.get(c.id) ?? 0) >= c.n);
 const pay = (b: Bag, cost: readonly ItemStack[]) => { for (const c of cost) add(b, c.id, -c.n); };
@@ -67,6 +69,8 @@ function expected(s: LootSpot): Map<string, number> {
 const expBonus = new Map<string, number>();
 if (pirateBonus) { const r = Loot.mulberry(7); const N = 4000; for (const role of ['deckhand', 'gunner', 'marksman', 'captain']) for (let i = 0; i < N; i++) for (const st of pirateBonus(role, false, r)) add(expBonus as Bag, `${role}:${st.id}`, st.n / N); }
 
+/** Death chance per visit by POI tier (1..3+) × gear (pipe pistol / revolver / Brass bench: SMG + vest). */
+const DEATH = [[0.06, 0.04, 0.03], [0.25, 0.15, 0.1], [0.65, 0.45, 0.3]];
 const BOT_S: Record<string, number> = { deckhand: 12, gunner: 18, marksman: 25, captain: 25 };
 const cacheS = (s: LootSpot) => (s.kind === ('driftwood' as never) ? 5 : s.tier <= 1 ? 14 : s.tier === 2 ? 22 : 30);
 const rec = (id: string): Recipe => RECIPE_BY_ID.get(id)!;
@@ -116,6 +120,7 @@ function simulate(home: string, seed: number): Result {
         const needEp = 4 + ((stash.get('motor_kit') ?? 0) < 1 ? 1 : 0);
         if ((stash.get('engine_parts') ?? 0) < needEp && has(stash, cost('engine_parts')) && (stash.get('electronics') ?? 0) >= 2 + 3) { craft('engine_parts'); continue; }
         if (reinforced() && has(stash, runnerCost)) { pay(stash, runnerCost); res.runner = t; return; }
+        if (process.env.SIM_DEBUG && reinforced()) for (const c of runnerCost) if ((stash.get(c.id) ?? 0) < c.n) add(lastMissing, c.id, 1 / 1000);
       }
       break;
     }
@@ -158,7 +163,7 @@ function simulate(home: string, seed: number): Result {
       for (const g of groups) {
         if (g.island.startsWith('home_') && g.island !== home) continue; // other players' plots
         const time = 2 * legTime(g) + g.spots.reduce((a, s) => a + cacheS(s), 0) + g.bots.reduce((a, r) => a + BOT_S[r], 0);
-        const score = groupYield(g, need) / time;
+        const score = (groupYield(g, need) * (1 - DEATH[Math.min(3, g.tier) - 1][bench >= 2 ? 2 : revolver ? 1 : 0])) / time; // risk-aware
         if (score > best) { best = score; dest = g; }
       }
     }
@@ -173,20 +178,17 @@ function simulate(home: string, seed: number): Result {
       t += dest.bots.reduce((a, r) => a + BOT_S[r], 0); kills = dest.bots.length; botsBack.set(dest.island, t + 360);
       for (const r of dest.bots) { if (pirateBonus) for (const s of pirateBonus(r, false, rng)) take(s); ev({ k: 'kill', npc: true }); }
     }
-    const pDeath = (dest.tier <= 1 ? 0.05 : dest.tier === 2 ? 0.15 : 0.4) * (revolver ? 0.75 : 1);
+    const pDeath = DEATH[Math.min(3, dest.tier) - 1][bench >= 2 ? 2 : revolver ? 1 : 0];
     let died = rng() < pDeath;
     for (const s of dest.spots) {
       if ((ready.get(s.id) ?? 0) > t) continue;
       const drift = s.kind === ('driftwood' as never);
       t += cacheS(s);
-      const items = rollLoot(s.tier, s.kind, rng);
+      const items: (ItemStack | null)[] = rollLoot(s.tier, s.kind, rng);
       if (!drift) ev({ k: 'search', island: s.island, tier: s.tier } as ContractEvent);
-      // Pity (mirrors the server: counted per tier-2+ cache opened without the item).
-      if (!drift && s.tier >= 2) for (const [id, n] of Object.entries(PITY)) {
-        if (items.some((x) => x.id === id)) pity[id] = 0;
-        else if ((pity[id] = (pity[id] ?? 0) + 1) >= n) { items.push({ id, n: 1 }); pity[id] = 0; }
-      }
-      for (const st of items) take(st);
+      // Pity timer (the server's own function), per tier-2+ cache opened.
+      if (!drift && applyPity) applyPity(s.tier, items, pity);
+      for (const st of items) if (st) take(st);
       ready.set(s.id, t + respawnS(s));
     }
     void kills;
@@ -221,3 +223,5 @@ for (const h of HOME_ISLANDS) {
 }
 const col = (k: keyof Result) => `${fm(q(all.map((r) => r[k]), 0.5))} [${fm(q(all.map((r) => r[k]), 0.1)).trim()}-${fm(q(all.map((r) => r[k]), 0.9)).trim()}]`;
 console.log(`| **all** | | ${col('skiff')} | ${col('reinforced')} | ${col('bench2')} | ${col('runner')} | ${((all.filter((r) => !Number.isNaN(r.runner)).length / all.length) * 100).toFixed(0)}% |`);
+
+if (process.env.SIM_DEBUG) console.log('missing-at-home tallies', [...lastMissing].map(([k, v]) => `${k} ${v.toFixed(1)}`).join(', '));

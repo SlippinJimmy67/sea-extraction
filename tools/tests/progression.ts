@@ -97,7 +97,7 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
   const L = baseLayout(prof.home)!;
   prof.stash.length = 0;
-  give(prof, [['scrap', 50], ['plank', 30], ['engine_parts', 3], ['plate_kit', 2], ['cloth', 10], ['motor_kit', 2]]);
+  give(prof, [['scrap', 50], ['plank', 30], ['engine_parts', 3], ['plate_kit', 2], ['cloth', 10], ['motor_kit', 2], ['pipe', 6]]);
   const home0 = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
   check(home0.type === 'raft' && home0.fuel === undefined, 'new players launch the raft (no fuel meter)');
   g.prog.onOp(pid, { k: 'buyBoat', type: 'skiff' }); h.run(2);

@@ -11,6 +11,7 @@ import { waveHeight } from '@shared/waves';
 
 const MODEL: Record<LootableView['kind'], AssetKey> = {
   crate_wood: 'crate_wood', crate_military: 'crate_military', chest: 'chest', crate_ammo: 'crate_ammo', barrel: 'barrel', toolbox: 'toolbox', sack: 'loot_sack',
+  driftwood: 'barrel_broken', // econ5: beach driftwood pile (shared/extraLoot.ts)
 };
 
 /** Loot spots whose prop the world layout (shared/pois.ts) already places. */

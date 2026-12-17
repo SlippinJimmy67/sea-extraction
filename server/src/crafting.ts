@@ -172,7 +172,7 @@ export class ProgressionServer {
 
   /** The stash changed (inventory moves at the stash): refresh counts shown at the bench / dockyard. */
   stashTouched(pid: number): void { this.viewDirty.add(pid); }
-  onSearch(pid: number, island: string): void { this.event(pid, { k: 'search', island }); }
+  onSearch(pid: number, island: string, tier?: number): void { this.event(pid, { k: 'search', island, ...(tier !== undefined ? { tier } : {}) }); }
 
   /** Boat launched at the mooring for this profile (spawn). */
   spawnType(profile: Profile): BoatType {

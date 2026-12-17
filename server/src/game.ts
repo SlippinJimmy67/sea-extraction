@@ -34,7 +34,7 @@ import {
 import { Inventory, cleanStack, fitsEq, eqSlotFor, moveStack, slotFor, addTo, addToList, makeSlots, countIn, removeFrom, type Slots } from './inventory';
 import { Combat } from './combat';
 import { RttMeter, PING_EVERY_TICKS } from './rtt'; // feel3
-import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, RESPAWN_TICKS, type Container } from './loot';
+import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, respawnTicksForSpot, applyPity, rollPirateBonus, type Container } from './loot'; // econ5: per-spot respawn, pity, pirate bonus
 import { PirateDirector } from './ai/director'; // [bots]
 import type { PirateOptions } from './ai/config'; // [bots]
 // ── PROGRESSION (prog3): crafting, dockyard, contracts, bases & raids live in ./crafting + ./raids ──
@@ -324,7 +324,7 @@ export class GameServer {
           cont.revealed.set(c.pid, Math.min(cont.items.length, k + 1));
           if (it) c.priv.push({ e: 'reveal', rarity: ITEMS[it.id].rarity });
           let nx = k + 1; while (nx < cont.items.length && !cont.items[nx]) nx++;
-          c.nextReveal = t + revealDelayTicks(cont.items[nx] ?? null, false);
+          c.nextReveal = t + revealDelayTicks(cont.items[nx] ?? null, false, cont.kind);
           c.invDirty = true;
         }
       }
@@ -635,6 +635,7 @@ export class GameServer {
 
   private kill(pid: number, by: number, weapon: string): void {
     const w = this.world; const p = w.players.get(pid); const c = this.clients.get(pid); if (!p || !c) return;
+    const aboard = !!p.boat; // econ5: patrol crew killed on their boat
     if (p.mode === 'seat') leaveSeat(p, w.boats.get(p.boat));
     // feel3: killed mid-air / on a ladder: the body (and its loot sack) drops to the floor below, or into the sea.
     if (!p.boat && (p.mode === 'air' || p.mode === 'climb')) {
@@ -643,6 +644,8 @@ export class GameServer {
     }
     const wp = playerWorldPos(p, w.boats);
     if (c.npc) this.pirates?.onKilled(pid); // [bots] tier extras into the bag before it drops
+    // econ5: pirates carry a bonus material roll (patrol helmsman = the boat's captain: 8% engine part).
+    if (c.npc?.role) for (const s of rollPirateBonus(c.npc.role, aboard && (c.npc.role === 'captain' || c.name === 'Pirate Helmsman'), this.rng)) c.inv.give(s, false);
     // prog3: a raider killed on the plot loses their gear to the defender's stash; contracts count kills.
     const diverted = this.prog.onKill(pid, by, !!c.npc, () => { this.syncMagsToStacks(c, p); const it = c.inv.all(); c.inv.clear(); this.syncEqToPlayer(c, p); p.res = {}; return it; });
     if (!diverted) this.dropAll(c, p, `${c.name}'s body`);
@@ -713,7 +716,7 @@ export class GameServer {
     const wp = playerWorldPos(p, this.world.boats);
     const u = findUse(p, wp, this.lootViews(), c.profile?.home ?? '', this.canUnload(c, p));
     if (!u) { this.prog.onUse(c.pid); return; } // prog3: bench / dockyard / radio board
-    if (u.kind === 'search') { const k = this.containers.get(u.id); if (k?.spot && !k.revealed.has(c.pid) && c.open?.id !== k.id && k.items.some((x) => x)) this.prog.onSearch(c.pid, k.spot.island); } // prog3 contracts
+    if (u.kind === 'search') { const k = this.containers.get(u.id); if (k?.spot && k.kind !== 'driftwood' && !k.revealed.has(c.pid) && c.open?.id !== k.id && k.items.some((x) => x)) this.prog.onSearch(c.pid, k.spot.island, k.tier); } // prog3 contracts (econ5: tier; driftwood isn't a cache)
     if (u.kind === 'search') this.openExt(c, p, { kind: this.containers.get(u.id)?.kind === 'sack' ? 'sack' : 'cont', id: u.id });
     else if (u.kind === 'stash') this.openExt(c, p, { kind: 'stash', id: 0 });
     else if (u.kind === 'unload') c.action = { kind: 'unload', ticks: 0 };
@@ -739,9 +742,12 @@ export class GameServer {
     c.open = o; c.invDirty = true;
     if (o.kind === 'cont') {
       const k = this.containers.get(o.id)!;
-      if (!k.respawnAt) k.respawnAt = this.world.tick + RESPAWN_TICKS;
+      if (!k.respawnAt) k.respawnAt = this.world.tick + respawnTicksForSpot(k.spot); // econ5: driftwood / beach wrecks own clocks
+      // econ5: pity timer (engine parts / brass) on the first open of this roll by this player.
+      const pr = c.profile?.prog;
+      if (pr && k.tier >= 2 && !(k.seen ??= new Set()).has(c.pid)) { k.seen.add(c.pid); const f = applyPity(k.tier, k.items, pr.pity); if (f) this.log(`pity: ${c.name} gets ${f} in ${k.name}`); }
       let first = k.revealed.get(c.pid) ?? 0; while (first < k.items.length && !k.items[first]) first++;
-      c.nextReveal = this.world.tick + revealDelayTicks(k.items[first] ?? null, true);
+      c.nextReveal = this.world.tick + revealDelayTicks(k.items[first] ?? null, true, k.kind);
     }
   }
 

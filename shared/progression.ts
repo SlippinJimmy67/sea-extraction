@@ -92,7 +92,7 @@ const k = (...p: [string, number][]): ItemStack[] => p.map(([id, n]) => ({ id, n
 /** Dockyard purchase path: raft (free) → skiff → (reinforced skiff via upgrades) → runner or trawler → tug. */
 export const BOAT_OFFERS: Record<Exclude<BoatType, 'raft'>, BoatOffer> = {
   skiff: { type: 'skiff', cost: k(['scrap', 20], ['plank', 12], ['engine_parts', 1]), needs: 'Driftwood Raft' },
-  runner: { type: 'runner', cost: k(['scrap', 30], ['engine_parts', 4], ['motor_kit', 1], ['electronics', 3], ['brass', 2]), needs: 'Reinforced Skiff · Brass bench' },
+  runner: { type: 'runner', cost: k(['scrap', 50], ['engine_parts', 8], ['motor_kit', 1], ['electronics', 5], ['brass', 4]), needs: 'Reinforced Skiff · Brass bench' },
   trawler: { type: 'trawler', cost: k(['plank', 40], ['scrap', 30], ['engine_parts', 3], ['cloth', 10]), needs: 'Reinforced Skiff · Brass bench' },
   tug: { type: 'tug', cost: k(['scrap', 60], ['engine_parts', 6], ['motor_kit', 2], ['brass', 6], ['rig_alloy', 2]), needs: 'Runner or Trawler · Rig-alloy bench' },
 };
@@ -103,7 +103,7 @@ export function upgradeCost(type: BoatType, slot: BoatSlot, level: number): Item
   switch (slot) {
     case 'engine': return k(['motor_kit', level], ['scrap', n(4 * level)], ...(level >= 3 ? [['electronics', n(2)] as [string, number]] : []));
     case 'plating': return k(['plate_kit', level], ['scrap', n(5 * level)], ...(level >= 3 ? [['brass', n(1)] as [string, number]] : []));
-    case 'cargo': return k(['plank', n(6 * level)], ['cloth', n(2 * level)], ['scrap', n(3 * level)]);
+    case 'cargo': return k(['plank', n(6 * level)], ['cloth', n(2 * level)], ['scrap', n(3 * level)], ['pipe', n(2 * level)]); // econ5: + pipe (reinforced skiff ≈ the 30 min goal)
     case 'tank': return k(['scrap', n(5 * level)], ['pipe', n(2 * level)], ...(level >= 2 ? [['engine_parts', level - 1] as [string, number]] : []));
   }
 }
@@ -166,6 +166,14 @@ export interface ProgProfile {
   bestTrip: number;
   /** Completed contracts whose reward waits at the radio board ("claim"). */
   claims: ContractClaim[];
+  /** econ5: pity counters (tier-2+ caches opened without the item; server/src/loot.ts PITY). */
+  pity: Record<string, number>;
+  /** econ5: seconds played (online) — the new-player raid shield lasts RAID.SHIELD_PLAY_S or until the Brass bench. */
+  playS: number;
+  /** econ5: the shield was dropped early (you raided someone). */
+  shieldOff: boolean;
+  /** econ5: successful raids suffered (wall-clock ms + value taken), last 24 h: per-victim daily cap. */
+  raidTaken: { t: number; v: number }[];
 }
 export interface ContractClaim { id: string; title: string; reward: ItemStack[]; }
 
@@ -174,6 +182,7 @@ export function defaultProg(): ProgProfile {
     bench: 1, learned: [], boats: {}, unlocked: ['raft'], active: 'raft', freeSkiffDay: '',
     base: { walls: 0, gate: 0, tower: 0, vault: 0 }, raidLog: [], raidCooldownUntil: 0,
     chain: 0, chainProg: 0, daily: { day: '', list: [] }, bestTrip: 0, claims: [],
+    pity: {}, playS: 0, shieldOff: false, raidTaken: [],
   };
 }
 
@@ -216,6 +225,12 @@ export function migrateProfile(p: MigratableProfile): void {
     bestTrip: clampInt(raw.bestTrip, 0, 1e12, 0),
     claims: Array.isArray(raw.claims) ? raw.claims.filter((c) => c && typeof c.id === 'string' && Array.isArray(c.reward))
       .map((c) => ({ id: c.id, title: String(c.title ?? ''), reward: c.reward.filter((r) => r && typeof r.id === 'string' && ITEMS[r.id]).map((r) => ({ id: r.id, n: clampInt(r.n, 1, 9999, 1) })) })).slice(-20) : [],
+    // econ5
+    pity: Object.fromEntries(Object.entries(raw.pity && typeof raw.pity === 'object' ? raw.pity : {}).filter(([id]) => !!ITEMS[id]).map(([id, n]) => [id, clampInt(n, 0, 999, 0)])),
+    // Profiles from before the shield: estimate play time from trips (~4 min each) so veterans aren't re-shielded.
+    playS: raw.playS !== undefined ? clampInt(raw.playS, 0, 1e9, 0) : Math.min(1e9, (Number(p.stats?.trips) || 0) * 240),
+    shieldOff: raw.shieldOff === true,
+    raidTaken: Array.isArray(raw.raidTaken) ? raw.raidTaken.filter((e) => e && Number.isFinite(Number(e.t)) && Number.isFinite(Number(e.v))).map((e) => ({ t: Number(e.t), v: Math.max(0, Math.round(Number(e.v))) })).slice(-10) : [],
   };
   for (const part of BASE_PARTS) prog.base[part] = clampInt(raw.base?.[part], 0, 3, 0);
   if (raw.boats && typeof raw.boats === 'object') {
@@ -240,7 +255,7 @@ export function migrateProfile(p: MigratableProfile): void {
 
 // ───────────────────────── contracts (radio board) ─────────────────────────
 export type ContractEvent =
-  | { k: 'search'; island: string }
+  | { k: 'search'; island: string; tier?: number }
   | { k: 'extract'; value: number; items: ItemStack[] }
   | { k: 'craft'; recipe: string; cat: string }
   | { k: 'buyBoat'; type: BoatType }
@@ -266,17 +281,30 @@ export function nearestCay(home: string): { id: string; name: string } {
   return cays.reduce((a, b) => (Math.hypot(a.x - h.x, a.z - h.z) <= Math.hypot(b.x - h.x, b.z - h.z) ? a : b));
 }
 
+/** A cay this close (m) is the first-sortie target; homes without one (5, 6) start on their own beach wreck. */
+export const STARTER_CAY_MAX_M = 500;
+/**
+ * econ5: where the first "Loot …" contract sends you: the nearest cay if it's within STARTER_CAY_MAX_M, else the beach
+ * wreck on your own homestead (shared/extraLoot.ts) so no one's first sortie is a 950 m raft crossing.
+ */
+export function starterGround(home: string): { id: string; name: string } {
+  const c = nearestCay(home); const h = ISLANDS.find((i) => i.id === home); const cay = ISLANDS.find((i) => i.id === c.id);
+  if (h && cay && Math.hypot(cay.x - h.x, cay.z - h.z) - cay.radius > STARTER_CAY_MAX_M) return { id: home, name: 'the beach wreck' };
+  return c;
+}
+
 /** First 30 minutes: the starter chain (critique round 2 §15 beat sheet). */
 export const STARTER: ContractDef[] = [
-  { id: 'loot_cay', title: 'Loot {cay}', desc: 'Sail to {cay} and search 2 caches.', goal: 2, reward: k(['scrap', 8], ['pipe', 2], ['spring', 1]),
-    count: (e, home) => (e.k === 'search' && e.island === nearestCay(home).id ? 1 : 0) },
-  { id: 'first_haul', title: 'Bring it home', desc: 'Unload a haul worth 20+ at your dock.', goal: 1, reward: k(['gunpowder', 3], ['scrap', 4]),
+  { id: 'loot_cay', title: 'Loot {cay}', desc: 'Search 2 caches at {cay}.', goal: 2, reward: k(['scrap', 8], ['pipe', 2], ['spring', 1]),
+    count: (e, home) => (e.k === 'search' && e.island === starterGround(home).id ? 1 : 0) },
+  // econ5: the skiff's engine part comes early (before the purchase), so the first skiff lands at ~15-20 min.
+  { id: 'first_haul', title: 'Bring it home', desc: 'Unload a haul worth 20+ at your dock.', goal: 1, reward: k(['engine_parts', 1], ['gunpowder', 3], ['scrap', 4]),
     count: (e) => (e.k === 'extract' && e.value >= 20 ? 1 : 0) },
   { id: 'craft_revolver', title: 'Craft the Nail Revolver', desc: 'Build it at your workbench.', goal: 1, reward: k(['ammo_pistol', 24]),
     count: (e) => (e.k === 'craft' && e.recipe === 'revolver' ? 1 : 0) },
   { id: 'plate_kit', title: 'Cut some plating', desc: 'Craft a Hull Plating Kit.', goal: 1, reward: k(['plank', 6], ['cloth', 2]),
     count: (e) => (e.k === 'craft' && e.recipe === 'plate_kit' ? 1 : 0) },
-  { id: 'unlock_skiff', title: 'Unlock the skiff', desc: 'Buy the Patchwork Skiff at your dockyard.', goal: 1, reward: k(['engine_parts', 1]),
+  { id: 'unlock_skiff', title: 'Unlock the skiff', desc: 'Buy the Patchwork Skiff at your dockyard.', goal: 1, reward: k(['cloth', 4], ['spring', 2], ['bandage', 2]),
     count: (e) => (e.k === 'buyBoat' && e.type === 'skiff' ? 1 : 0) },
   { id: 'first_upgrade', title: 'Make her yours', desc: 'Fit any boat upgrade at the dockyard.', goal: 1, reward: k(['cloth', 6], ['bandage', 2]),
     count: (e) => (e.k === 'upgrade' ? 1 : 0) },
@@ -308,7 +336,7 @@ export function dailyFor(day: string, profileId: string): string[] {
   while (out.length < 3) { h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0; const id = ids[h % ids.length]; if (!out.includes(id)) out.push(id); }
   return out;
 }
-export function contractText(s: string, home: string): string { return s.replace(/\{cay\}/g, nearestCay(home).name); }
+export function contractText(s: string, home: string): string { return s.replace(/\{cay\}/g, starterGround(home).name); }
 
 // ───────────────────────── protocol payloads (shared/protocol.ts `prog` messages) ─────────────────────────
 export type ProgOp =
