@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import type { HitSurface } from '@shared/sim/colliders';
 import type { HitKind } from '@shared/sim/hitscan';
+import { caveRoofTop } from '@shared/sim/caveRoof';
 
 const MAX_PARTICLES = 1400;
 
@@ -76,12 +77,13 @@ class Particles {
     this.points.renderOrder = 5;
   }
 
-  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: THREE.Color, size: number, life: number, opts: { grav?: number; drag?: number; grow?: number; alpha?: number } = {}): void {
+  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, color: THREE.Color, size: number, life: number, opts: { grav?: number; drag?: number; grow?: number; alpha?: number; lit?: number } = {}): void {
     const i = this.next; this.next = (this.next + 1) % MAX_PARTICLES;
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
     this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
-    this.col[i * 3] = color.r; this.col[i * 3 + 1] = color.g; this.col[i * 3 + 2] = color.b;
-    this.size[i] = size; this.life[i] = life; this.max[i] = life; this.a0[i] = opts.alpha ?? 1; this.alpha[i] = this.a0[i];
+    const L = opts.lit ?? 1;
+    this.col[i * 3] = color.r * L; this.col[i * 3 + 1] = color.g * L; this.col[i * 3 + 2] = color.b * L;
+    this.size[i] = size; this.life[i] = life; this.max[i] = life; this.a0[i] = (opts.alpha ?? 1) * (L < 1 ? 0.45 + 0.55 * L : 1); this.alpha[i] = this.a0[i];
     this.grav[i] = opts.grav ?? 0; this.drag[i] = opts.drag ?? 0; this.grow[i] = opts.grow ?? 0;
   }
 
@@ -277,28 +279,47 @@ export class CombatFx {
     const r = () => Math.random() - 0.5;
     if (kind === 'none') return;
     if (parts === 'decal') { if (surface !== 'water' && surface !== 'flesh') this.decal(p, n, surface); return; }
+    // first15: unlit puffs glowed in caves and at dusk. Tint and thin them by the light where they land; the sand,
+    // rock and splinter puffs are also smaller and fainter than before.
+    const L = this.litAt(p);
     switch (surface) {
       case 'water':
-        for (let i = 0; i < 14; i++) this.dust.emit(p.x + r() * 0.2, p.y, p.z + r() * 0.2, r() * 1.4, 2.5 + Math.random() * 3.5, r() * 1.4, WATER, 0.09 + Math.random() * 0.07, 0.7, { grav: 9.8, alpha: 0.85 });
-        for (let i = 0; i < 4; i++) this.dust.emit(p.x, p.y + 0.05, p.z, r() * 0.8, 0.4, r() * 0.8, WATER, 0.25, 0.9, { grow: 0.6, drag: 2, alpha: 0.5 });
+        for (let i = 0; i < 12; i++) this.dust.emit(p.x + r() * 0.2, p.y, p.z + r() * 0.2, r() * 1.4, 2.5 + Math.random() * 3.5, r() * 1.4, WATER, 0.08 + Math.random() * 0.06, 0.7, { grav: 9.8, alpha: 0.75, lit: L });
+        for (let i = 0; i < 3; i++) this.dust.emit(p.x, p.y + 0.05, p.z, r() * 0.8, 0.4, r() * 0.8, WATER, 0.2, 0.8, { grow: 0.45, drag: 2, alpha: 0.35, lit: L });
         return;
       case 'flesh':
-        for (let i = 0; i < 10; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.8 + r() * 1.6, n.y * 0.8 + r() * 1.2, n.z * 0.8 + r() * 1.6, i % 2 ? BLOOD : BLOOD_L, 0.12 + Math.random() * 0.08, 0.45, { drag: 3.5, grow: 0.5, grav: 1.5, alpha: 0.8 });
+        for (let i = 0; i < 10; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.8 + r() * 1.6, n.y * 0.8 + r() * 1.2, n.z * 0.8 + r() * 1.6, i % 2 ? BLOOD : BLOOD_L, 0.1 + Math.random() * 0.07, 0.45, { drag: 3.5, grow: 0.4, grav: 1.5, alpha: 0.75, lit: Math.max(0.5, L) });
         return;
       case 'wood':
-        for (let i = 0; i < 9; i++) this.dust.emit(p.x, p.y, p.z, n.x * 3 + r() * 4, n.y * 3 + Math.random() * 3, n.z * 3 + r() * 4, i % 2 ? WOOD : WOOD_L, 0.035 + Math.random() * 0.03, 0.8, { grav: 9.8, drag: 0.6 });
-        for (let i = 0; i < 3; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.6 + r() * 0.4, n.y * 0.6 + 0.2, n.z * 0.6 + r() * 0.4, WOOD_L, 0.12, 0.6, { drag: 3, grow: 0.4, alpha: 0.35 });
+        for (let i = 0; i < 9; i++) this.dust.emit(p.x, p.y, p.z, n.x * 3 + r() * 4, n.y * 3 + Math.random() * 3, n.z * 3 + r() * 4, i % 2 ? WOOD : WOOD_L, 0.03 + Math.random() * 0.025, 0.8, { grav: 9.8, drag: 0.6, lit: L });
+        for (let i = 0; i < 2; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.6 + r() * 0.4, n.y * 0.6 + 0.2, n.z * 0.6 + r() * 0.4, WOOD_L, 0.08, 0.5, { drag: 3, grow: 0.25, alpha: 0.22, lit: L });
         break;
       case 'rock': case 'metal':
         for (let i = 0; i < 7; i++) this.glow.emit(p.x, p.y, p.z, n.x * 4 + r() * 6, n.y * 4 + Math.random() * 3, n.z * 4 + r() * 6, SPARK, 0.035, 0.18 + Math.random() * 0.12, { grav: 9.8 });
-        for (let i = 0; i < 4; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.9 + r() * 0.6, n.y * 0.9 + 0.2, n.z * 0.9 + r() * 0.6, ROCK, 0.14, 0.8, { drag: 2.5, grow: 0.5, alpha: 0.45 });
+        for (let i = 0; i < 3; i++) this.dust.emit(p.x, p.y, p.z, n.x * 0.9 + r() * 0.6, n.y * 0.9 + 0.2, n.z * 0.9 + r() * 0.6, ROCK, 0.09, 0.6, { drag: 2.5, grow: 0.3, alpha: 0.28, lit: L });
         break;
       default: // sand / ground
-        for (let i = 0; i < 9; i++) this.dust.emit(p.x, p.y + 0.03, p.z, n.x * 1.2 + r() * 1.6, 1 + Math.random() * 2.2, n.z * 1.2 + r() * 1.6, i % 3 ? SAND : SAND_D, 0.12 + Math.random() * 0.1, 0.9 + Math.random() * 0.5, { grav: 3, drag: 1.8, grow: 0.55, alpha: 0.7 });
+        for (let i = 0; i < 7; i++) this.dust.emit(p.x, p.y + 0.03, p.z, n.x * 1.2 + r() * 1.6, 1 + Math.random() * 2.2, n.z * 1.2 + r() * 1.6, i % 3 ? SAND : SAND_D, 0.07 + Math.random() * 0.06, 0.7 + Math.random() * 0.4, { grav: 3, drag: 1.8, grow: 0.32, alpha: 0.42, lit: L });
         break;
     }
     if (surface === 'metal') for (let i = 0; i < 6; i++) this.glow.emit(p.x, p.y, p.z, n.x * 6 + r() * 8, n.y * 6 + Math.random() * 4, n.z * 6 + r() * 8, SPARK, 0.025, 0.12 + Math.random() * 0.1, { grav: 9.8 });
     if (parts === 'all') this.decal(p, n, surface);
+  }
+
+  /** Daylight at the scene's sun (0 night .. 1 day), refreshed every couple of seconds. */
+  private day = 1; private dayT = 0; private sun: THREE.DirectionalLight | null = null;
+  private refreshDay(dt: number): void {
+    if ((this.dayT -= dt) > 0) return; this.dayT = 2;
+    let root: THREE.Object3D = this.root; while (root.parent) root = root.parent;
+    if (!this.sun?.parent) { this.sun = null; root.traverse((o) => { if (!this.sun && (o as THREE.DirectionalLight).isDirectionalLight) this.sun = o as THREE.DirectionalLight; }); }
+    if (!this.sun) return;
+    const d = this.tmp.copy(this.sun.position).sub(this.sun.target.position).normalize();
+    this.day = THREE.MathUtils.smoothstep(d.y, -0.08, 0.35);
+  }
+  /** Brightness multiplier for an unlit puff at `p`: darker at night and under the cave roof. */
+  private litAt(p: THREE.Vector3): number {
+    const cave = caveRoofTop(p.x, p.z) > p.y + 0.5 ? 0.32 : 1;
+    return Math.max(0.16, (0.25 + 0.75 * this.day) * cave);
   }
 
   /** Bullet hole on solid surfaces (surface-specific texture, random spin and size). */
@@ -328,6 +349,7 @@ export class CombatFx {
   }
 
   update(dt: number): void {
+    this.refreshDay(dt);
     this.dust.update(dt); this.smoke.update(dt); this.glow.update(dt); this.updateShells(dt);
     if (this.lightT > 0) { this.lightT -= dt; if (this.lightT <= 0) this.light.intensity = 0; else this.light.intensity *= 0.6; }
     for (const f of this.flashes) if (f.t > 0) { f.t -= dt; if (f.t <= 0) f.s.visible = false; }
