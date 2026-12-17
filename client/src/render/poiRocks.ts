@@ -48,9 +48,9 @@ function sdfMesh(res: number, lo: [number, number, number], hi: [number, number,
   mc.geometry.dispose();
   let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g = mergeVertices(g, 1e-3);
-  // MarchingCubes emits clockwise triangles for this sign convention: flip to CCW (outward faces)
-  const idx = g.index!.array as Uint32Array | Uint16Array;
-  for (let t = 0; t < idx.length; t += 3) { const a = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = a; }
+  // art6: MarchingCubes already emits outward (CCW) faces for this sign convention. The old flip turned every SDF rock
+  // inside out: from outside you saw the far inner wall (wrong shading, ghost "roots" at the arch feet), and from
+  // inside the sea tunnel its walls were culled, so the terrain behind showed through as black flaps.
   return g;
 }
 /** Cheap 3D value noise from three 2D slices. */
@@ -150,8 +150,34 @@ const ARCH_CUTS: [number, number, number, number][] = (() => {
   }
   return out;
 })();
+/**
+ * art6: remove thin fins from an iso-surface: triangles whose vertices sit on rock thinner than `t` metres (probe
+ * the field `t` inward along the normal: if that is outside again, it's a fin), then any piece left with fewer than
+ * `minTris` triangles. The sea arch grew dark, root-like strands hanging into the water at its inner feet.
+ */
+function dropThinBits(g: THREE.BufferGeometry, sdf: (x: number, y: number, z: number) => number, t: number, minTris: number): THREE.BufferGeometry {
+  g.computeVertexNormals();
+  const p = g.attributes.position as THREE.BufferAttribute, n = g.attributes.normal as THREE.BufferAttribute;
+  const thin = new Uint8Array(p.count);
+  // probe both ways (sign-agnostic): on a fin thinner than t, both sides are outside the rock
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), nx = n.getX(i) * t, ny = n.getY(i) * t, nz2 = n.getZ(i) * t;
+    thin[i] = sdf(x - nx, y - ny, z - nz2) > 0 && sdf(x + nx, y + ny, z + nz2) > 0 ? 1 : 0;
+  }
+  const idx = g.index!.array; let keep: number[] = [];
+  for (let k = 0; k < idx.length; k += 3) if (thin[idx[k]] + thin[idx[k + 1]] + thin[idx[k + 2]] < 2) keep.push(idx[k], idx[k + 1], idx[k + 2]);
+  // connected pieces (union-find over shared vertices)
+  const par = new Int32Array(p.count).map((_, i) => i);
+  const find = (a: number): number => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
+  for (let k = 0; k < keep.length; k += 3) { const a = find(keep[k]), b = find(keep[k + 1]), c = find(keep[k + 2]); par[b] = a; par[find(c)] = a; }
+  const size = new Map<number, number>();
+  for (let k = 0; k < keep.length; k += 3) { const r = find(keep[k]); size.set(r, (size.get(r) ?? 0) + 1); }
+  keep = keep.filter((_, k) => (size.get(find(keep[k - (k % 3)])) ?? 0) >= minTris);
+  g.setIndex(keep);
+  return g;
+}
 function archGeo(): THREE.BufferGeometry {
-  const g = sdfMesh(72, [-44, -8, -22], [44, 38, 22], (x, y, z) => {
+  const archSdf = (x: number, y: number, z: number): number => {
     const ax = Math.abs(x);
     // massif: tallest over the opening's shoulders, slumping toward the cliffs, much deeper at the waterline
     const top = 30 - Math.pow(Math.max(0, ax - 6) / 34, 1.6) * 16 + nz.fbm(x * 0.06 + 4, z * 0.05, 3) * 5;
@@ -167,44 +193,58 @@ function archGeo(): THREE.BufferGeometry {
     d += fbm3(x * 0.05, y * 0.06, z * 0.05, 3) * 3.6 + n3(x * 0.22, y * 0.22, z * 0.22) * 1.1 + n3(x * 0.6, y * 0.6, z * 0.6) * 0.3;
     // big fracture facets (flat broken faces + a slumped, stepped crest instead of a smooth swirl)
     for (const [px, py, pz, off] of ARCH_CUTS) d = Math.max(d, x * px + y * py + z * pz - off);
+    // art6: solid footing at and below the waterline (the erosion noise carved holes there and left dark columns
+    // dangling into the swell like roots at the arch's inner feet)
+    const plinth = Math.max(ox + 0.4 - ax, ax - hx, Math.abs(z) - hz + 1, y - 0.6, -7.5 - y);
+    d = Math.min(d, plinth);
     return d;
-  });
+  };
+  const g = dropThinBits(sdfMesh(72, [-44, -8, -22], [44, 38, 22], archSdf), archSdf, 1.1, 400);
   return finishRock(g, (q) => {
     const inside = Math.abs(q.x) < 15 && q.y < 18 && Math.abs(q.z) < 12 ? 0.6 : 1;
     const wet = q.y < 1.2 ? 0.55 : 1;
     return [2.05 + nz.noise(q.x * 0.1, q.y * 0.2) * 0.12, q.y > 22 ? 1 : 0.2, inside * wet * 0.9];
   });
 }
-/** Roofed channel: vault over x -12..12, along z (-21..21), dark inside. Water level 0. */
+/**
+ * Roofed channel: vault over x -12..12, along z (-21..21), dark inside. Water level 0.
+ * art6: an iso-surface like the arch, not an extruded ring: the old 13-point profile swept in 22 faceted steps read
+ * as a ribbed tube. The vault now has lumpy, fractured walls (no feature repeats along the channel), a slumped
+ * crown, and the same open back (above y ~2 it is closed by rock) and outer shell as before.
+ */
 function tunnelGeo(): THREE.BufferGeometry {
-  const prof: [number, number, boolean][] = []; // [x, y, inner]
-  for (let i = 0; i <= 12; i++) { const a = Math.PI * (i / 12); prof.push([-Math.cos(a) * 9.6, 2 + Math.sin(a) * 10.5, true]); }
-  const outer: [number, number][] = [[14, 0], [14.5, 12], [11, 19], [5, 22.5], [-5, 22.5], [-11, 19], [-14.5, 12], [-14, 0]];
-  const ring: [number, number, boolean][] = [...prof, ...outer.map(([x, y]) => [x, y, false] as [number, number, boolean])];
-  const N = 22; const pos: number[] = []; const idx: number[] = []; const dark: number[] = [];
-  for (let k = 0; k <= N; k++) {
-    const z = -21 + (42 * k) / N;
-    for (const [x, y, inner] of ring) {
-      const n = nz.fbm(x * 0.15 + z * 0.07, y * 0.15 - z * 0.05, 3) * (inner ? 0.9 : 1.8);
-      pos.push(x * (1 + n * 0.04) + n * 0.4, y + n * 0.5, z + n * 0.6); dark.push(inner ? 0.12 + 0.5 * Math.max(0, (z - 8) / 13) * (1 - Math.abs(x) / 12) : 1);
-    }
-  }
-  const R = ring.length;
-  for (let k = 0; k < N; k++) for (let i = 0; i < R; i++) {
-    const a = k * R + i, b = k * R + ((i + 1) % R), c = a + R, d = b + R;
-    idx.push(a, b, c, b, d, c);
-  }
-  // back wall (north end) closes the vault in darkness
-  const base = pos.length / 3; pos.push(0, 6, -21.5); dark.push(0.05);
-  for (let i = 0; i < prof.length - 1; i++) idx.push(base, i, i + 1);
-  let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  g = g.toNonIndexed() as THREE.BufferGeometry; // faceted look + double the dark interior
-  const dk = new Float32Array(g.attributes.position.count);
-  { const src = new THREE.BufferGeometry(); src.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); src.setIndex(idx); const ni = src.index!.array; for (let i = 0; i < ni.length; i++) dk[i] = dark[ni[i]]; }
-  const seq = new Uint32Array(g.attributes.position.count); for (let i = 0; i < seq.length; i++) seq[i] = i; g.setIndex(new THREE.BufferAttribute(seq, 1));
-  return finishRock(g, (q, i) => [0.95, q.y > 20 ? 1 : 0.1, dk[i]]);
+  const cuts: [number, number, number, number][] = (() => {
+    const r = mulberry32(808); const out: [number, number, number, number][] = [];
+    for (let k = 0; k < 9; k++) { const a = r() * Math.PI * 2; const n: [number, number, number] = [Math.cos(a), (r() - 0.5) * 0.6, Math.sin(a) * 0.5]; const l = Math.hypot(...n); out.push([n[0] / l, n[1] / l, n[2] / l, 7.2 + r() * 2.5]); }
+    return out;
+  })();
+  const inner = (x: number, y: number, z: number): number => {
+    // vault: wider low down, a slumped irregular crown, joint planes breaking it into facets
+    const w = 8.9 + nz.noise(z * 0.09 + 3, y * 0.08) * 1.2 + Math.max(0, 3 - y) * 0.2;
+    const hgt = 9.8 + nz.noise(z * 0.07, 5.5) * 1.4 + nz.noise(x * 0.2, z * 0.2) * 0.6;
+    let e = (Math.hypot(x / w, Math.max(0, y - 2) / hgt) - 1) * 9;
+    for (const [px, py, pz, off] of cuts) e = Math.max(e, x * px + (y - 6) * py + z * pz * 0.15 - off - 2.5);
+    return e + fbm3(x * 0.16, y * 0.16, z * 0.12, 3) * 2.2 + n3(x * 0.5, y * 0.5, z * 0.45) * 0.45;
+  };
+  const tunnelSdf = (x: number, y: number, z: number): number => {
+    // outer shell: the old outline (14 wide at the water, ~22.5 at the crest), closed at both ends
+    let d = Math.max((Math.hypot(x / 14.6, Math.max(0, y) / 23) - 1) * 12, -3 - y, Math.abs(z) - 21.5);
+    d += fbm3(x * 0.08 + 7, y * 0.08, z * 0.08, 2) * 1.6;
+    // channel: open at both ends
+    // the back stays open into the cave (the boat channel runs on under the lip into the lagoon)
+    // never wider than the old vault: the mountain's terrain and the cave rock run close above it and poked
+    // through as dark flaps wherever the lumpy wall bulged out
+    const oldVault = (Math.hypot(x / 9.8, Math.max(0, y - 2) / 10.7) - 1) * 9;
+    const air = Math.max(inner(x, y, z), oldVault);
+    return Math.max(d, -air);
+  };
+  const g = dropThinBits(sdfMesh(84, [-17, -3, -23], [17, 25, 23], tunnelSdf, 160000), tunnelSdf, 0.6, 300);
+  return finishRock(g, (q) => {
+    const inside = (1 - THREE.MathUtils.smoothstep(Math.abs(q.x), 11.5, 14)) * (1 - THREE.MathUtils.smoothstep(q.y, 15, 17.5)) * (1 - THREE.MathUtils.smoothstep(Math.abs(q.z), 21.5, 23.5));
+    const dark = THREE.MathUtils.lerp(1, 0.12 + 0.5 * Math.max(0, (q.z - 8) / 13) * (1 - Math.min(1, Math.abs(q.x) / 12)), inside);
+    return [0.95, q.y > 20 ? 1 : 0.1, dark];
+  });
 }
-
 
 /**
  * Sand drift: a low wind-shaped mound, unit length 2 along z (±1), ~±0.5 wide, 0.3 high, feathered into the ground.

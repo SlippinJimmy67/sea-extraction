@@ -102,6 +102,47 @@ function sandMat(): THREE.MeshStandardMaterial {
   return (sandM = new THREE.MeshStandardMaterial({ name: 'sand_drift_proc', map: t, color: new THREE.Color(1.5, 1.2, 0.68).multiplyScalar(0.92), vertexColors: true, roughness: 0.95 }));
 }
 let lampM: { glow: THREE.MeshStandardMaterial; iron: THREE.MeshStandardMaterial; rope: THREE.MeshStandardMaterial } | null = null;
+/**
+ * art6: rope length for a hanging lamp: distance up to the first POI rock face overhead (arch / tunnel / stacks),
+ * pushed 0.15 m into it; otherwise the authored length plus a little (cave ceilings come from the cave SDF and the
+ * rendered surface can sit up to ~0.5 m above it).
+ */
+const lampRay = new THREE.Raycaster(); const lampProbe = new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); lampProbe.matrixAutoUpdate = false;
+function lampRope(p: PlacedPiece, rockGeos: Record<string, THREE.BufferGeometry[]>): number {
+  const top = new THREE.Vector3(p.x, p.y + 0.25, p.z); let best = Infinity;
+  lampRay.set(top, new THREE.Vector3(0, 1, 0)); lampRay.far = 30;
+  for (const q of POI_PIECES) {
+    if (q.key !== '@arch' && q.key !== '@tunnel' && q.key !== '@stack') continue;
+    if (Math.hypot(q.x - p.x, q.z - p.z) > 60) continue;
+    const vs = rockGeos[q.key]; if (!vs) continue;
+    lampProbe.geometry = vs[q.seed % vs.length]; pieceMatrix(q, lampProbe.matrixWorld);
+    const hit = lampRay.intersectObject(lampProbe, false)[0]; if (hit && hit.distance < best) best = hit.distance;
+  }
+  return best < 30 ? best + 0.15 : (p.sy ?? 3) + 0.5;
+}
+/**
+ * art6: the water under the tunnel roof was lit like open sea. A multiply overlay just above the calm water darkens
+ * it toward the back of the vault (about 0.5), most at the rock lip into the lagoon (where the open-sea crest and
+ * foam showed bright), and fades out at the mouth and inside the lagoon (which has its own dark water).
+ */
+function tunnelShade(p: PlacedPiece): THREE.Mesh {
+  const g = new THREE.PlaneGeometry(26, 66, 13, 33); g.rotateX(-Math.PI / 2);
+  const pos = g.attributes.position as THREE.BufferAttribute; const col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i), lz = pos.getZ(i) - 12; pos.setZ(i, lz); // local z: +21 mouth .. -21 back, the lip ~-34
+    const ss = THREE.MathUtils.smoothstep;
+    const along = 1 - ss(lz, 9, 21); // 0 at the mouth -> 1 inside
+    const lip = Math.exp(-(((lz + 33) / 6) ** 2));
+    const out = 1 - ss(lz, -46, -40); // into the lagoon: its own water shader
+    const side = 1 - ss(Math.abs(lx), 7.5, 10);
+    const k = 1 - side * (along * 0.5 + lip * 0.25) * (1 - out);
+    col[i * 3] = k; col[i * 3 + 1] = k * 1.01; col[i * 3 + 2] = k * 1.03;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, blending: THREE.MultiplyBlending, transparent: true, premultipliedAlpha: true, depthWrite: false, toneMapped: false, fog: false }));
+  m.position.set(p.x, 2.6, p.z); m.rotation.y = p.rotY; m.renderOrder = 2; m.name = 'tunnel_shade'; // above the tallest swell in the channel (crests poked through at 1.1 m); only seen from above
+  return m;
+}
 function lampMats() {
   return lampM ??= {
     glow: new THREE.MeshStandardMaterial({ name: 'lamp_glow_proc', color: 0xffd9a0, emissive: 0xffa24a, emissiveIntensity: 2.2, roughness: 0.4 }),
@@ -231,15 +272,22 @@ export function createPois(): PoiSystem {
         }
         if (p.key === '@lamp') {
           // hanging lantern: glass body + cap on a rope running `sy` metres up to whatever it hangs from
-          const rope = new THREE.CylinderGeometry(0.012, 0.012, p.sy ?? 3, 4); rope.translate(0, 0.25 + (p.sy ?? 3) / 2, 0);
+          // art6: the rope is measured up to the rock actually overhead (sea arch / tunnel vault) and ends in an iron
+          // ring bolt on a plate set into the rock, so no lantern floats under a ceiling it doesn't reach
+          const ropeLen = lampRope(p, rockGeos);
+          const rope = new THREE.CylinderGeometry(0.012, 0.012, ropeLen, 4); rope.translate(0, 0.25 + ropeLen / 2, 0);
           const body = new THREE.CylinderGeometry(0.11, 0.13, 0.3, 8); body.translate(0, 0, 0);
           const cap = new THREE.ConeGeometry(0.17, 0.14, 8); cap.translate(0, 0.22, 0);
-          for (const [g, mat] of [[rope, lampMats().rope], [cap, lampMats().iron], [body, lampMats().glow]] as [THREE.BufferGeometry, THREE.Material][]) {
+          const bail = new THREE.TorusGeometry(0.06, 0.012, 4, 10); bail.translate(0, 0.32, 0);
+          const bolt = new THREE.TorusGeometry(0.05, 0.014, 4, 10); bolt.translate(0, 0.2 + ropeLen, 0);
+          const plate = new THREE.CylinderGeometry(0.13, 0.15, 0.06, 6); plate.translate(0, 0.27 + ropeLen + 0.04, 0);
+          for (const [g, mat] of [[rope, lampMats().rope], [cap, lampMats().iron], [bail, lampMats().iron], [bolt, lampMats().iron], [plate, lampMats().iron], [body, lampMats().glow]] as [THREE.BufferGeometry, THREE.Material][]) {
             g.deleteAttribute('uv'); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
             g.translate(p.x, p.y, p.z); const a = buckets.small.get(mat) ?? []; a.push(g); buckets.small.set(mat, a);
           }
           glows.push(p.x, p.y, p.z); continue;
         }
+        if (p.key === '@tunnel') group.add(tunnelShade(p)); // art6
         if (p.key === 'water_tower') { const v = new THREE.Vector3(0.68, 21.0, 0.4).applyMatrix4(pieceMatrix(p)); glows.push(v.x, v.y, v.z); }
         if (p.key === 'lantern_post') { const v = new THREE.Vector3(0, 2.0, 0.42).applyMatrix4(pieceMatrix(p)); glows.push(v.x, v.y, v.z); }
         let src: PartSrc[];

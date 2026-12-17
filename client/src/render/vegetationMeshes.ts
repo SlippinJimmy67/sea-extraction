@@ -228,13 +228,20 @@ export function rockMaterial(): THREE.MeshStandardMaterial {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform sampler2D tRD, tRN, tMoss; varying vec3 vRW; varying vec3 vRN; vec3 gRockN;')
       .replace('#include <map_fragment>', `
-        vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
+        vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0));
+        // art6: overhangs and vault ceilings take the top projection: the side projections' horizontal strata turn
+        // into concentric rings on a curved roof (the sea tunnel read as a ribbed tube)
+        tw.y *= 1.0 + 6.0 * smoothstep(0.05, 0.5, -N.y); tw /= tw.x + tw.y + tw.z;
         float s = 1.0 / 3.5;
         // side projections are warped (bedding undulates, never a ruler-straight stripe) and broken by a low-frequency
         // brightness field, so tall rocks don't read as stacked tyres
         vec2 warp = vec2(0.0, sin(vRW.x * 0.21 + vRW.z * 0.17) * 0.35 + sin(vRW.y * 0.09 + vRW.x * 0.13 - vRW.z * 0.07) * 0.25);
         vec2 ux = vRW.zy * s + warp, uy = vRW.xz * s, uz = vRW.xy * s + warp;
         vec3 c = texture2D(tRD, ux).rgb * tw.x + texture2D(tRD, uy).rgb * tw.y + texture2D(tRD, uz).rgb * tw.z;
+        // art6: a second, coarser and rotated octave so the bedding never repeats as regular bands on big faces
+        vec2 rx = mat2(0.8, -0.6, 0.6, 0.8) * (ux * 0.37) + 0.31, rz = mat2(0.8, -0.6, 0.6, 0.8) * (uz * 0.37) + 0.17;
+        vec3 c2 = texture2D(tRD, rx).rgb * tw.x + texture2D(tRD, uy * 0.37).rgb * tw.y + texture2D(tRD, rz).rgb * tw.z;
+        c = mix(c, c2, 0.45);
         c *= 0.8 + 0.4 * texture2D(tRD, vRW.xz * 0.011 + vRW.y * 0.004).g;
         // vColor: r = tone (> 1.5 flags the cool grey basalt variant), g = moss allowance, b = ambient darkening
         float basalt = step(1.5, vColor.r); float tone = vColor.r - basalt * 1.25;
