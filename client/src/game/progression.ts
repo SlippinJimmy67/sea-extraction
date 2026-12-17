@@ -18,9 +18,9 @@ import { RadioUI } from '../ui/radio';
 import { RaidHud } from '../ui/raidHud';
 import { injectProgStyle } from '../ui/progStyle';
 import { BaseWorldView } from './baseView';
-import { raidLogHtml } from '../ui/raidLog';
+import { raidLogHtml, raidGuardHtml } from '../ui/raidLog'; // econ5: raid guard line
 
-export interface ProgTarget { kind: Station | 'vault'; label: string; }
+export interface ProgTarget { kind: Station | 'vault' | 'gate'; label: string; } // econ5: 'gate' = pry an enemy gate
 export interface ProgHooks { boats(): Iterable<BoatState>; myPos: THREE.Vector3; camera: THREE.Camera; }
 
 export class ProgressionClient {
@@ -48,6 +48,7 @@ export class ProgressionClient {
     this.dock.onLaunch = (type) => net.progOp({ k: 'setActive', type });
     this.dock.onFreeSkiff = () => net.progOp({ k: 'freeSkiff' });
     this.radio.onClaim = (id) => { net.progOp({ k: 'claim', id }); audio.play('sfx_ui_click', { vol: 0.6 }); };
+    this.hud.onSailHome = (cancel) => net.progOp({ k: 'sailHome', ...(cancel ? { cancel } : {}) }); // econ5: raid alarm → H
     addEventListener('keydown', this.keyH);
   }
 
@@ -108,8 +109,10 @@ export class ProgressionClient {
         for (const b of net.bases) {
           if (b.home === net.home || !b.online) continue;
           const BL = baseLayout(b.home); if (!BL) continue;
+          // econ5: a barred gate must be pried first (hold E at the gate).
+          if (b.raid?.phase === 'breach' && Math.hypot(BL.gate.x - p.x, BL.gate.z - p.z) < RAID.GATE_REACH && Math.abs(BL.gate.y - p.y) < 3) { this.target = { kind: 'gate', label: 'Hold · Pry the gate open' }; break; }
           if (Math.hypot(BL.vault.x - p.x, BL.vault.z - p.z) < RAID.VAULT_REACH && Math.abs(BL.vault.y - p.y) < 2.5) {
-            this.target = { kind: 'vault', label: b.raid ? 'Hold · Crack the vault' : b.cooldown > 0 ? 'Vault (raided recently)' : 'Vault' };
+            this.target = { kind: 'vault', label: b.raid ? (b.raid.phase === 'breach' ? 'Vault · pry the gate first' : 'Hold · Crack the vault') : b.shield ? 'Vault (new-player shield)' : b.capped ? 'Vault (raid-capped today)' : b.cooldown > 0 ? 'Vault (raided recently)' : 'Vault' };
             break;
           }
         }
@@ -140,6 +143,7 @@ export class ProgressionClient {
     const v = this.net.prog; if (!v) return;
     const h = document.createElement('div'); h.className = 'pg-loghd'; h.textContent = v.cooldown > 0 ? `Raid log · safe for ${Math.ceil(v.cooldown / 60)} min` : 'Raid log'; foot.appendChild(h);
     const l = document.createElement('div'); l.className = 'pg-log'; l.innerHTML = raidLogHtml(v.raidLog, 5); foot.appendChild(l);
+    if (v.raidGuard) { const gd = document.createElement('div'); gd.innerHTML = raidGuardHtml(v.raidGuard); if (gd.firstElementChild) foot.insertBefore(gd.firstElementChild, h); } // econ5
   }
 
   onTrip(): void { this.hud.tripShown(); this.hud.tripNext(this.net.prog); }

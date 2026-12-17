@@ -183,6 +183,8 @@ export const ITEMS: Record<string, ItemDef> = {
   optics: { id: 'optics', name: 'Optics', category: 'material', stack: 5, value: 45, rarity: 'epic' },
   rig_alloy: { id: 'rig_alloy', name: 'Rig Alloy', category: 'material', stack: 10, value: 70, rarity: 'legendary' },
   radio_parts: { id: 'radio_parts', name: 'Radio Parts', category: 'quest', stack: 10, value: 20, rarity: 'rare' },
+  // econ5: raids cost something even when you sail in naked (crafted at the Scrap bench, used up when a raid starts).
+  pry_bar: { id: 'pry_bar', name: 'Pry Bar', category: 'material', stack: 5, value: 20, rarity: 'common', desc: 'Carry one to raid a base: used up when the alarm sounds. Pries gates open.' },
 };
 
 Object.assign(ITEMS, PROGRESSION_ITEMS); // PROGRESSION (prog3)

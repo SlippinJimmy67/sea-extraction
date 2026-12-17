@@ -13,7 +13,7 @@ import { ITEMS, totalValue, type ItemStack } from '../../shared/items';
 import { BOATS, BOAT_TYPES, type BoatType } from '../../shared/boats';
 import {
   BOAT_OFFERS, BOAT_SLOTS, CONTRACT_BY_ID, DAILY_POOL, NO_UPGRADES, STARTER, UPGRADE_MAX, boatDef, boatName, boatSlots, contractText, dailyFor, dayKey,
-  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost, REFUEL_FULL_S,
+  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost, REFUEL_FULL_S, RAID, raidBudget, shieldLeft,
   type BoatSlot, type ContractEvent, type ContractView, type ProgEvent, type ProgOp, type ProgProfile, type ProgView, type Station,
 } from '../../shared/progression';
 import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe, type BasePart } from '../../shared/crafting';
@@ -267,6 +267,10 @@ export class ProgressionServer {
         this.claim(pid, prof, op.id);
         return;
       }
+      case 'sailHome': { // econ5: raid alarm → channel home (raids.ts)
+        const e = this.raids.sailHome(pid, op.cancel === true); if (e) err(e);
+        return;
+      }
       case 'freeSkiff': {
         if (this.stationAt(pid) !== 'dockyard') return err('Stand at your dockyard');
         if (!this.freeSkiff(prof.prog)) return err('No free skiff today');
@@ -313,6 +317,13 @@ export class ProgressionServer {
       if (t >= j.done) this.finishJob(j, prof);
     }
     this.raids.step();
+    // econ5: play time (new-player shield: 3 h or the Brass bench, whichever first).
+    if (t % SIM_HZ === 0) for (const c of this.h.humans()) {
+      const pr = c.profile.prog; if (!pr || !this.h.online(c.pid)) continue;
+      const had = shieldLeft(pr) > 0; pr.playS++;
+      if (had && shieldLeft(pr) <= 0) { this.notice(c.pid, 'Your new-player shield is down: your base can be raided while you are online'); this.raids.dirty = true; this.viewDirty.add(c.pid); this.h.save(c.profile); }
+      else if (pr.playS % 60 === 0) this.viewDirty.add(c.pid);
+    }
     // Stolen pirate boats brought to your own dock: claim them (unlock the type), haul them in once empty.
     if (t % 15 === 0) {
       for (const c of this.h.humans()) {
@@ -382,7 +393,9 @@ export class ProgressionServer {
       if (def.weapon) { made.m = 0; const mods = rollMods(out.id, () => this.h.rng()); if (mods.length) made.mods = mods; }
       addToList(prof.stash, made);
     } else if (out.kind === 'bench') {
+      const shielded = shieldLeft(prog) > 0;
       prog.bench = Math.max(prog.bench, out.level);
+      if (shielded && shieldLeft(prog) <= 0) { this.notice(j.pid, 'Brass bench built: your new-player shield is down'); this.raids.dirty = true; } // econ5
       this.notice(j.pid, `${BENCH_NAME[out.level]} built: tier ${out.level} recipes unlocked`);
     } else {
       prog.base[out.part] = Math.max(prog.base[out.part], out.level);
@@ -499,6 +512,7 @@ export class ProgressionServer {
       job: j ? { recipe: j.recipe.id, t: Math.max(0, (j.done - this.h.tick()) / SIM_HZ), total: j.total } : null,
       next: this.nextUnlock(prof), bestTrip: prog.bestTrip, cooldown: Math.ceil(this.raids.cooldownLeft(prof.home, prof)),
       have: Object.fromEntries([...new Set(prof.stash.map((s) => s.id))].map((id) => [id, countList(prof.stash, id)])), stashValue: totalValue(prof.stash),
+      raidGuard: (() => { const b = raidBudget(prog, totalValue(prof.stash), this.now()); return { shieldS: Math.ceil(shieldLeft(prog)), raids: b.raids, maxRaids: RAID.DAILY_RAIDS, budget: b.budget, capped: b.capped }; })(), // econ5
     };
   }
 

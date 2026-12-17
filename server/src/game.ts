@@ -40,7 +40,7 @@ import type { PirateOptions } from './ai/config'; // [bots]
 // ── PROGRESSION (prog3): crafting, dockyard, contracts, bases & raids live in ./crafting + ./raids ──
 import { ProgressionServer, onBoatExtracted, type ProgHost } from './crafting';
 import { eqIdOf } from '../../shared/progressionItems';
-import { boatDef, type ProgProfile } from '../../shared/progression';
+import { boatDef, raidBudget, shieldLeft, RAID, type ProgProfile } from '../../shared/progression'; // econ5: raid guard
 import { progDebugPreset } from './progDebug';
 
 export interface Profile {
@@ -923,7 +923,9 @@ export class GameServer {
       return { kind: 'hold', id: o.id, name: `${BOATS[b.type].name} hold`, slots: h.length, items: h.map((s) => (s ? { ...s } : null)), hidden: 0, searching: false };
     }
     const st = c.profile!.stash; const value = totalValue(st);
-    return { kind: 'stash', id: 0, name: 'Homestead stash', slots: st.length + 1, items: [...st.map((s) => ({ ...s })), null], hidden: 0, searching: false, value, atRisk: Math.round(value * 0.3) };
+    // econ5: at risk = 30% (raid rule), 0 under the new-player shield, never more than today's per-victim budget.
+    const pr = c.profile!.prog; const atRisk = shieldLeft(pr) > 0 ? 0 : Math.min(Math.round(value * RAID.LOSS), raidBudget(pr, value, Date.now() + this.prog.skewMs).budget);
+    return { kind: 'stash', id: 0, name: 'Homestead stash', slots: st.length + 1, items: [...st.map((s) => ({ ...s })), null], hidden: 0, searching: false, value, atRisk };
   }
 
   private pushInv(c: Client): void {
@@ -1017,6 +1019,31 @@ export class GameServer {
   }
   savePlayer(pid: number): void { const c = this.clients.get(pid); if (c?.profile) { this.opts.store.save(c.profile); c.invDirty = true; } }
 
+  /**
+   * econ5: "Sail home" (raid alarm, 10 s channel done): the pack (bag minus meds / ammo for equipped guns, like an
+   * unload) drops in a sack where the owner was; their home boat comes back to the mooring if nobody else is aboard,
+   * its hold spilled as a floating sack where it lay; the owner stands on their dock. Equipped gear stays on.
+   */
+  private sailHome(pid: number): void {
+    const c = this.clients.get(pid); const p = this.world.players.get(pid); const w = this.world;
+    if (!c?.profile || !p || p.hp <= 0) return;
+    const sp = homeSpawn(c.profile.home);
+    this.syncMagsToStacks(c, p);
+    const wp = playerWorldPos(p, w.boats); const wet = p.mode === 'swim' || !!p.boat || wp[1] < 0.3;
+    const stacks: ItemStack[] = [];
+    for (const i of this.unloadables(c)) { stacks.push(c.inv.bag[i]!); c.inv.bag[i] = null; }
+    if (stacks.length) { const k = makeSack(this.nextContId++, wp[0], Math.max(0, wp[1]), wp[2], stacks, w.tick, `${c.name}'s pack`); k.floating = wet; this.containers.set(k.id, k); this.lootDirty = true; }
+    if (p.boat) { const b = w.boats.get(p.boat); if (p.mode === 'seat') leaveSeat(p, b); detachFromBoat(p, b); }
+    const b = w.boats.get(c.homeBoat);
+    if (b && b.owner === pid && Math.hypot(b.x - sp.bx, b.z - sp.bz) > 30 && b.seats.every((x) => !x) && ![...w.players.values()].some((q) => q.boat === b.id)) {
+      const hold = this.holds.get(b.id);
+      if (hold?.some((x) => x)) { const k = makeSack(this.nextContId++, b.x, 0, b.z, hold.filter((x): x is ItemStack => !!x), w.tick, `${c.name}'s cargo`); k.floating = true; this.containers.set(k.id, k); hold.fill(null); this.lootDirty = true; }
+      b.x = sp.bx; b.z = sp.bz; b.yaw = sp.byaw; b.vx = b.vy = b.vz = 0; b.wYaw = b.wPitch = b.wRoll = 0; b.pitch = b.roll = 0; b.inThrottle = b.throttle = 0;
+    }
+    p.x = sp.px; p.z = sp.pz; p.y = sp.py; p.vx = p.vy = p.vz = 0; p.mode = 'ground'; p.face = p.yaw = sp.pface;
+    c.open = null; c.action = null; c.invDirty = true;
+  }
+
   private progHost(): ProgHost {
     const humans = function* (self: GameServer) { for (const c of self.clients.values()) if (c.profile && !c.npc) yield { pid: c.pid, profile: c.profile, name: c.name }; };
     const pos = (pid: number) => { const p = this.world.players.get(pid); return p ? { p, wp: playerWorldPos(p, this.world.boats) } : null; };
@@ -1082,6 +1109,10 @@ export class GameServer {
       boatOccupied: (id) => { const b = this.world.boats.get(id); return !!b && (b.seats.some((x) => x) || [...this.world.players.values()].some((q) => q.boat === id)); },
       takeHold: (id) => { const hold = this.holds.get(id); if (!hold) return []; const out = hold.filter((x): x is ItemStack => !!x).map((x) => ({ ...x })); hold.fill(null); return out; },
       removeBoat: (id) => { const b = this.world.boats.get(id); if (b) this.removeBoatSpill(b); },
+      // econ5: raid hooks (pry bar, sail home)
+      carried: (pid, id) => { const c = this.clients.get(pid); return c ? c.inv.count(id) : 0; },
+      takeCarried: (pid, id, n) => { const c = this.clients.get(pid); if (!c) return 0; const k = Math.min(n, c.inv.count(id)); if (k > 0) { removeFrom(c.inv.bag, id, k); c.invDirty = true; } return k; },
+      sailHome: (pid) => this.sailHome(pid),
     };
   }
 }

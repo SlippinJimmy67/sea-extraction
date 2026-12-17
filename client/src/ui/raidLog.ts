@@ -1,5 +1,5 @@
 /** OWNER: progression worker (round 3). Raid log rows (stash screen + radio board). */
-import type { RaidLogEntry } from '@shared/progression';
+import { RAID, type ProgView, type RaidLogEntry } from '@shared/progression';
 
 function ago(t: number): string {
   const s = Math.max(0, (Date.now() - t) / 1000);
@@ -17,4 +17,16 @@ export function raidLogHtml(log: readonly RaidLogEntry[], max = 8): string {
     const val = e.value ? `${e.role === 'defender' && e.result === 'success' ? '−' : '+'}${e.value}` : '';
     return `<div class="${win ? 'win' : 'loss'}"><span>${ago(e.t)}</span><em style="font-style:normal">${what}</em><b>${val}</b></div>`;
   }).join('');
+}
+
+/** econ5: one line under the stash's "at risk" box: new-player shield, or today's per-victim raid cap. */
+export function raidGuardHtml(g: ProgView['raidGuard']): string {
+  if (!g) return '';
+  const st = (on: boolean) => `style="font-size:13px;margin:6px 0 4px;padding:5px 8px;border-left:3px solid ${on ? 'var(--teal)' : 'var(--ink-faint)'};background:rgba(14,20,24,.6);color:var(--ink-dim)"`;
+  if (g.shieldS > 0) {
+    const h = Math.floor(g.shieldS / 3600), m = Math.ceil((g.shieldS % 3600) / 60);
+    return `<div class="pg-guard on" ${st(true)}>New-player shield · ${h ? `${h} h ` : ''}${m} min left (or until you build the Brass bench). Raiding someone drops it.</div>`;
+  }
+  if (g.capped) return `<div class="pg-guard on" ${st(true)}>Raid-capped for today · ${g.raids}/${g.maxRaids} raids or ${Math.round(RAID.DAILY_LOSS * 100)}% taken in 24 h</div>`;
+  return `<div class="pg-guard" ${st(false)}>Raids today ${g.raids}/${g.maxRaids} · at most ${g.budget} more value can be taken in 24 h · raiders need a Pry Bar; your gate and walls buy time</div>`;
 }

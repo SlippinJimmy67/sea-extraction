@@ -31,7 +31,43 @@ export const RAID = {
   VAULT_REACH: 2.8,
   /** Alarm horn audible radius (m). */
   HORN_R: 320,
+  // ---- econ5: raid fairness (critique round 3 §11) ----
+  /** Successful raids a victim can suffer per rolling 24 h. */
+  DAILY_RAIDS: 2,
+  /** Total take per victim per rolling 24 h, as a fraction of (stash now + already taken): 30% a day, not per raid. */
+  DAILY_LOSS: RAID_LOSS_FRACTION,
+  /** Below this much value left in the daily budget the base counts as raid-capped. */
+  MIN_BUDGET: 10,
+  /** New-player shield: no raids on you until the Brass bench or this much play time (s). Raiding drops it. */
+  SHIELD_PLAY_S: 3 * 3600,
+  /** "Sail home" on a raid alarm: channel (s), interrupted by any hit; only from farther out than SAIL_HOME_MIN_M. */
+  SAIL_HOME_S: 10,
+  SAIL_HOME_MIN_M: 120,
+  /** Pry Bar (crafted, 10 scrap) carried and used up to start a raid. */
+  PRY_BAR: 'pry_bar',
+  /** Gate level → seconds of prying (Use at the gate) before the vault can be touched. */
+  GATE_BREACH_S: [0, 10, 20, 30],
+  /** Wall level → extra seconds on the vault hold. */
+  WALL_HOLD_S: [0, 5, 10, 15],
+  /** Gate reach (m) for prying. */
+  GATE_REACH: 3.6,
 } as const;
+
+/** Seconds of new-player shield left (0 = raidable): ends at the Brass bench, after SHIELD_PLAY_S, or by raiding. */
+export function shieldLeft(prog: Pick<ProgProfile, 'bench' | 'playS' | 'shieldOff'> | undefined): number {
+  if (!prog || prog.shieldOff || prog.bench >= 2) return 0;
+  return Math.max(0, RAID.SHIELD_PLAY_S - prog.playS);
+}
+/**
+ * Per-victim daily cap (rolling 24 h): successful raids suffered, value already taken, and the value still at risk
+ * today (`budget` = 30% of (stash now + taken) − taken). `capped`: no more raids today.
+ */
+export function raidBudget(prog: Pick<ProgProfile, 'raidTaken'> | undefined, stashValue: number, nowMs: number): { raids: number; taken: number; budget: number; capped: boolean } {
+  const recent = (prog?.raidTaken ?? []).filter((e) => nowMs - e.t < 24 * 3600 * 1000);
+  const taken = recent.reduce((a, e) => a + e.v, 0);
+  const budget = Math.max(0, Math.round(RAID.DAILY_LOSS * (stashValue + taken)) - taken);
+  return { raids: recent.length, taken, budget, capped: recent.length >= RAID.DAILY_RAIDS || budget < RAID.MIN_BUDGET };
+}
 
 // ───────────────────────── boats: unlock path + upgrades ─────────────────────────
 export type BoatSlot = 'engine' | 'plating' | 'cargo' | 'tank';
@@ -116,6 +152,7 @@ export function usedInAll(itemId: string): string[] {
   for (const o of Object.values(BOAT_OFFERS)) if (o.cost.some((c) => c.id === itemId)) u.push(BOATS[o.type].name);
   for (const slot of BOAT_SLOTS) if (BOAT_TYPES.some((t) => [1, 2, 3].some((l) => upgradeCost(t, slot, l).some((c) => c.id === itemId)))) u.push(`${SLOT_NAME[slot]} upgrades`);
   if (itemId === 'radio_parts') u.push('Radio contracts');
+  if (itemId === RAID.PRY_BAR) u.push('Starting a base raid'); // econ5
   usedAllCache.set(itemId, u = [...new Set(u)]);
   return u;
 }
@@ -348,7 +385,9 @@ export type ProgOp =
   /** Collect a completed contract's reward at the radio board. */
   | { k: 'claim'; id: string }
   /** Open a station screen (server checks you stand there and replies with the view). */
-  | { k: 'open'; station: Station };
+  | { k: 'open'; station: Station }
+  /** econ5: raid alarm on your base: channel "Sail home" (or cancel it). */
+  | { k: 'sailHome'; cancel?: boolean };
 export type Station = 'bench' | 'dockyard' | 'radio';
 
 export interface CraftJobView { recipe: string; t: number; total: number; }
@@ -359,9 +398,13 @@ export interface BaseView {
   /** Owner online (raidable) vs warded (fog dome). Unclaimed plots are warded too. */
   online: boolean;
   parts: Record<BasePart, number>;
-  /** Raid on this base: phase + progress. */
-  raid: { attacker: string; phase: 'grace' | 'open'; p: number } | null;
+  /** Raid on this base: phase (grace → breach (prying the gate) → open) + vault progress (+ gate progress). */
+  raid: { attacker: string; phase: 'grace' | 'breach' | 'open'; p: number; gate?: number } | null;
   cooldown: number;
+  /** econ5: new-player shield (can't be raided). */
+  shield?: boolean;
+  /** econ5: daily raid cap reached (2 raids or 30% taken in 24 h). */
+  capped?: boolean;
 }
 export interface ProgView {
   bench: number;
@@ -381,6 +424,8 @@ export interface ProgView {
   /** Stash counts per item id (bench / dockyard cost display). */
   have: Record<string, number>;
   stashValue: number;
+  /** econ5: raid protection of your base: shield seconds left (0 = none) + the rolling-24 h cap. */
+  raidGuard?: { shieldS: number; raids: number; maxRaids: number; budget: number; capped: boolean };
 }
 
 export type ProgEvent =
@@ -391,6 +436,8 @@ export type ProgEvent =
   | { e: 'raidEnd'; home: string; result: 'success' | 'fail'; value: number; attacker: string; owner: string; why?: string; mine: 'attacker' | 'defender' | 'none' }
   | { e: 'horn'; x: number; y: number; z: number }
   | { e: 'warded'; home: string }
+  /** econ5: "Sail home" channel (s left) started / cancelled / done. */
+  | { e: 'sailHome'; state: 'start' | 'cancel' | 'done'; s: number }
   /** Contract completed (`ready`: reward waits at the radio board) or its reward claimed into the stash. */
   | { e: 'contract'; title: string; reward: ItemStack[]; ready?: boolean }
   | { e: 'bought'; type: BoatType }
@@ -400,4 +447,5 @@ export type ProgEvent =
   | { e: 'error'; text: string }
   | { e: 'notice'; text: string };
 
-export interface VaultView { p: number; home: string }
+/** Raider's progress: vault crack 0..1 (+ gate prying 0..1 while the gate still holds). */
+export interface VaultView { p: number; home: string; gate?: number }

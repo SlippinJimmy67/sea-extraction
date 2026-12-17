@@ -52,6 +52,9 @@ export function progDebugPreset(g: GameServer, pid: number, preset: string): voi
       const op = g.debugClient(other)?.profile; if (!op?.prog) return;
       const owner = preset === 'raid' ? op : prof; const raider = preset === 'raid' ? pid : other;
       fill(owner, RICH); owner.prog!.base = { walls: 2, gate: 1, tower: 1, vault: 2 };
+      // econ5: no new-player shield on the staged owner; the raider carries a Pry Bar; gate prying shortened.
+      owner.prog!.shieldOff = true; g.prog.raids.breachScale = 0.3;
+      g.debugClient(raider)?.inv.give({ id: 'pry_bar', n: 2 }, false);
       const OL = baseLayout(owner.home)!;
       // Raider lands in the yard next to the vault (raid starts); in 'raided' they also start cracking.
       const [vx, vz] = front(OL.vault, 1.6);
