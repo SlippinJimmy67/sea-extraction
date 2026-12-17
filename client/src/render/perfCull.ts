@@ -137,6 +137,15 @@ function splitByCell(geo: THREE.BufferGeometry, cell: number): THREE.BufferAttri
   return [...buckets.values()].map((l) => new THREE.BufferAttribute(big ? new Uint32Array(l) : new Uint16Array(l), 1));
 }
 
+/** play7: bounds over the vertices the index uses (the chunk's own), not the whole shared position buffer. */
+function indexedBounds(g: THREE.BufferGeometry): void {
+  const pos = g.attributes.position as THREE.BufferAttribute; const idx = g.index!; const box = new THREE.Box3(); const v = new THREE.Vector3();
+  for (let i = 0; i < idx.count; i++) box.expandByPoint(v.fromBufferAttribute(pos, idx.getX(i)));
+  g.boundingBox = box; const sp = new THREE.Sphere(); box.getCenter(sp.center);
+  let r2 = 0; for (let i = 0; i < idx.count; i++) r2 = Math.max(r2, sp.center.distanceToSquared(v.fromBufferAttribute(pos, idx.getX(i))));
+  sp.radius = Math.sqrt(r2); g.boundingSphere = sp;
+}
+
 export class StaticLod {
   private entries: LodEntry[] = [];
   private queue: { mesh: THREE.Mesh; cells: [number, number][] }[] = [];
@@ -153,10 +162,10 @@ export class StaticLod {
       if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || (m as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(m.material)) return;
       const g = m.geometry; if (!g.attributes.position || g.groups.length > 1 || g.morphAttributes.position) return;
       const tris = (g.index ? g.index.count : g.attributes.position.count) / 3;
-      if (tris < minTris) return;
       if (!g.boundingSphere) g.computeBoundingSphere();
       const r = g.boundingSphere!.radius * m.matrixWorld.getMaxScaleOnAxis();
-      if (r > 320) { this.split(m); return; }
+      if (r > 320 && tris >= 200) { this.split(m); return; } // play7: map-wide meshes split whatever their size
+      if (tris < minTris) return;
       // [cell size m, distance from the bounds m]
       this.queue.push({ mesh: m, cells: [[0.7, 110], [2.2, 380]] });
     });
@@ -166,17 +175,19 @@ export class StaticLod {
   /** Map-wide mesh → child chunk meshes (the parent keeps its visibility / transform, draws nothing itself). */
   private split(m: THREE.Mesh): void {
     const base = m.geometry;
-    const parts = splitByCell(base, 300);
-    if (parts.length < 2) return;
     const small = /_small$/.test(m.name);
+    // play7: small-prop clusters in 150 m cells (was 300 m: a cell's bounds reached ~420 m, so every sandbag and
+    // crate of the nearest cays was drawn, twice with shadows, from anywhere near them), culled past 220 m × bias
+    const parts = splitByCell(base, small ? 150 : 300);
+    if (parts.length < 2) return;
     for (const index of parts) {
       const g = new THREE.BufferGeometry();
       for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
-      g.setIndex(index); g.computeBoundingSphere();
+      g.setIndex(index); indexedBounds(g); // play7: computeBoundingSphere() reads every vertex of the shared buffer → map-wide bounds
       const c = new THREE.Mesh(g, m.material);
       c.name = m.name + '_chunk'; c.castShadow = m.castShadow; c.receiveShadow = m.receiveShadow; c.renderOrder = m.renderOrder;
       c.matrixAutoUpdate = false; c.updateMatrix(); m.add(c); c.updateMatrixWorld(true);
-      c.userData.perfCullAt = small ? 260 : 0; // small props: gone past ~260 m (× lod bias)
+      c.userData.perfCullAt = small ? 220 : 0; // small props: gone past ~220 m (× lod bias)
       if (index.count / 3 >= 3000) this.queue.push({ mesh: c, cells: [[0.7, 110], [2.2, 380]] });
       else this.track(c, []);
     }

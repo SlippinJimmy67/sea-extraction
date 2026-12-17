@@ -20,6 +20,7 @@ import { mulberry32 } from '@shared/rng';
 import { loadAsset } from '../assets/loader';
 import { MANIFEST, isAssetKey, type AssetKey } from '../assets/manifest';
 import { vegMaterials } from './vegetationMeshes';
+import { currentSpec } from './perfQuality'; // play7: far proxies follow lodBias
 
 const SMALL_RANGE = 230;
 const PROP_RANGE = 170;
@@ -33,6 +34,86 @@ export interface PoiSystem {
 }
 
 interface PartSrc { geometry: THREE.BufferGeometry; material: THREE.Material; }
+
+// ───────────────────────── play7: far location proxies ─────────────────────────
+/**
+ * A big location (fort, Hollow, village, wrecks, rig) is one merged mesh per material: 20–44 draws each, all of them
+ * drawn from across the map. Past PROXY_D (× lodBias) the whole location draws as one vertex-coloured mesh (vertex
+ * clustered at 1.2 m, colour = material colour × its texture's mean), its per-material meshes hidden.
+ */
+const PROXY_D = 480;
+const texMean = new WeakMap<THREE.Texture, THREE.Color>();
+function meanColor(m: THREE.Material): THREE.Color {
+  const sm = m as THREE.MeshStandardMaterial; const c = new THREE.Color(1, 1, 1);
+  if (sm.color) c.copy(sm.color);
+  const map = sm.map;
+  if (map) {
+    let mc = texMean.get(map);
+    if (!mc) {
+      mc = new THREE.Color(0.55, 0.52, 0.48);
+      const img = map.image as CanvasImageSource & { width?: number; height?: number } | undefined;
+      try {
+        if (img && img.width && img.height) {
+          const cv = document.createElement('canvas'); cv.width = cv.height = 8; const cx = cv.getContext('2d', { willReadFrequently: true })!;
+          cx.drawImage(img, 0, 0, 8, 8); const d = cx.getImageData(0, 0, 8, 8).data; let r = 0, g = 0, b = 0;
+          for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+          const n = (d.length / 4) * 255; mc.setRGB(r / n, g / n, b / n, map.colorSpace === THREE.SRGBColorSpace ? THREE.SRGBColorSpace : THREE.LinearSRGBColorSpace);
+        }
+      } catch { /* tainted / compressed: keep the neutral guess */ }
+      texMean.set(map, mc);
+    }
+    c.multiply(mc);
+  }
+  return c;
+}
+let proxyMat: THREE.MeshStandardMaterial | null = null;
+function buildProxy(meshes: THREE.Mesh[], used: THREE.Mesh[]): THREE.Mesh | null {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const m of meshes) {
+    const g = m.geometry; const pos = g.attributes.position as THREE.BufferAttribute; const nor = g.attributes.normal as THREE.BufferAttribute | undefined;
+    if (!pos || !nor) continue;
+    const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+    if ((mat as THREE.Material).transparent) continue;
+    // untextured shader-coloured surfaces (procedural rock, drift sand) keep their own single draw
+    if (!(mat as THREE.MeshStandardMaterial).map) continue;
+    const col = meanColor(mat); used.push(m);
+    const idx = clusterIndexP(g, 1.2) ?? g.index;
+    const tri = idx ? idx.count : pos.count;
+    const remap = new Map<number, number>(); const P: number[] = [], N: number[] = [], I: number[] = [];
+    for (let t = 0; t < tri; t++) {
+      const v = idx ? idx.getX(t) : t; let k = remap.get(v);
+      if (k === undefined) { k = remap.size; remap.set(v, k); P.push(pos.getX(v), pos.getY(v), pos.getZ(v)); N.push(nor.getX(v), nor.getY(v), nor.getZ(v)); }
+      I.push(k);
+    }
+    if (!I.length) continue;
+    const ng = new THREE.BufferGeometry();
+    ng.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); ng.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    const C = new Float32Array(P.length); for (let i = 0; i < C.length; i += 3) { C[i] = col.r; C[i + 1] = col.g; C[i + 2] = col.b; }
+    ng.setAttribute('color', new THREE.BufferAttribute(C, 3)); ng.setIndex(I); parts.push(ng);
+  }
+  if (!parts.length) return null;
+  const merged = mergeGeometries(parts, false); parts.forEach((g) => g.dispose()); if (!merged) return null;
+  merged.computeBoundingSphere();
+  proxyMat ??= new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.6 });
+  const mesh = new THREE.Mesh(merged, proxyMat); mesh.name = 'poi_far_proxy'; mesh.castShadow = false; mesh.receiveShadow = true; mesh.matrixAutoUpdate = false; mesh.visible = false;
+  return mesh;
+}
+/** Vertex clustering (same as perfCull's clusterIndex; kept local so pois.ts stays independent of perf code). */
+function clusterIndexP(geo: THREE.BufferGeometry, cell: number): THREE.BufferAttribute | null {
+  const pos = geo.attributes.position as THREE.BufferAttribute; const n = pos.count; const idx = geo.index;
+  const rep = new Int32Array(n); const map = new Map<number, number>(); const inv = 1 / cell; const K = 65536;
+  for (let i = 0; i < n; i++) {
+    const key = ((Math.floor(pos.getX(i) * inv) + K) * 131072 + Math.floor(pos.getY(i) * inv) + K) * 131072 + Math.floor(pos.getZ(i) * inv) + K;
+    const r = map.get(key); if (r === undefined) { map.set(key, i); rep[i] = i; } else rep[i] = r;
+  }
+  const triCount = (idx ? idx.count : n) / 3; const out: number[] = [];
+  for (let t = 0; t < triCount; t++) {
+    const a = rep[idx ? idx.getX(t * 3) : t * 3], b = rep[idx ? idx.getX(t * 3 + 1) : t * 3 + 1], c = rep[idx ? idx.getX(t * 3 + 2) : t * 3 + 2];
+    if (a !== b && b !== c && a !== c) out.push(a, b, c);
+  }
+  return new THREE.BufferAttribute(n > 65535 ? new Uint32Array(out) : new Uint16Array(out), 1);
+}
+interface FarProxy { mesh: THREE.Mesh; parts: THREE.Mesh[]; center: THREE.Vector3; radius: number; on: boolean }
 
 // ───────────────────────── shared materials ─────────────────────────
 const sharedMats = new Map<string, THREE.Material>();
@@ -221,6 +302,7 @@ export function createPois(): PoiSystem {
   const group = new THREE.Group(); group.name = 'pois';
   const glows: number[] = [];
   const small: THREE.Object3D[] = []; const big: THREE.Object3D[] = []; const inst: InstGroup[] = []; const waterfalls: THREE.Object3D[] = [];
+  const proxies: FarProxy[] = []; // play7
   const t0 = performance.now();
   const cam = new THREE.Vector3(); const lastFill = new THREE.Vector3(1e9, 0, 0); let timer = 0;
   // procedural rock forms (marching cubes etc.) are built in a worker while the models load
@@ -312,6 +394,7 @@ export function createPois(): PoiSystem {
     }
     for (const [gk, buckets] of groups) {
       const tb = performance.now();
+      const bigHere: THREE.Mesh[] = []; // play7
       for (const [kind0, map] of Object.entries(buckets)) {
         const kind = gk === 'outer' ? 'big' : kind0; // a ring-wide mesh can't be range-culled as "small"
         for (const [mat, geos] of map) {
@@ -321,6 +404,15 @@ export function createPois(): PoiSystem {
           const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `poi_${gk}_${kind0}`;
           mesh.matrixAutoUpdate = false; group.add(mesh);
           (kind === 'small' ? small : big).push(mesh);
+          if (kind0 === 'big' && gk !== 'outer') bigHere.push(mesh);
+        }
+      }
+      if (bigHere.length >= 4) { // play7: one-draw far proxy for this location
+        const used: THREE.Mesh[] = []; const px = buildProxy(bigHere, used);
+        if (px && used.length >= 3) {
+          const bb = new THREE.Box3(); for (const m of bigHere) { m.geometry.computeBoundingBox(); bb.union(m.geometry.boundingBox!); }
+          const sp = bb.getBoundingSphere(new THREE.Sphere()); group.add(px);
+          proxies.push({ mesh: px, parts: used, center: sp.center, radius: sp.radius, on: false });
         }
       }
       busy += performance.now() - tb;
@@ -344,6 +436,13 @@ export function createPois(): PoiSystem {
     }
     for (const m of small) { const s = (m as THREE.Mesh).geometry.boundingSphere!; m.visible = s.center.distanceTo(cam) - s.radius < SMALL_RANGE; }
     for (const m of big) { const s = (m as THREE.Mesh).geometry.boundingSphere!; m.visible = s.center.distanceTo(cam) - s.radius < BIG_RANGE; }
+    // play7: far locations draw their one-mesh proxy instead (hysteresis 30 m)
+    const pd = PROXY_D * Math.min(1, currentSpec().lodBias);
+    for (const p of proxies) {
+      const d = p.center.distanceTo(cam) - p.radius; const on = p.on ? d > pd - 30 : d > pd;
+      p.on = on && d < BIG_RANGE; p.mesh.visible = p.on;
+      if (p.on) for (const m of p.parts) m.visible = false;
+    }
   }
   return {
     group, ready,
