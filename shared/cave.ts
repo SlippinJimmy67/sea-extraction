@@ -73,7 +73,7 @@ export const CAVE_TUNNELS: Tunnel[] = [
 const LAGOON: [number, number, number][] = [[30, 70, 10], [26, 50, 12], [21, 32, 15], [13, 12, 15], [6, -8, 13], [4, -22, 10.5], [5, -30, 8]];
 export const LAGOON_BED = -5;
 /** Sinkhole shaft: centre (x, z) and radius; it opens in the summit sinkhole floor (y ~66) and drops into the lagoon. */
-export const CAVE_SHAFT = { x: 4, z: -23.3, r: 3.4 };
+export const CAVE_SHAFT = { x: 4, z: -23.3, r: 4.8 }; // art6: wider (3.4 -> 4.8) so the sky reads from the pool
 /** Low rock lip + underwater sill across the sea channel: rafts, skiffs and runners pass, trawlers and tugs don't. */
 export const CAVE_LIP = { z: 74, x0: 19, x1: 41, y0: 2.1, sill: -0.72 };
 

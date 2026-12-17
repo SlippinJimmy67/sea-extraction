@@ -48,7 +48,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0 });
   const U = {
     tRD: { value: rd }, tRN: { value: rn }, tDirt: { value: dd }, tMoss: { value: gd }, uTime,
-    uSkyIrr: { value: new THREE.Color(1.15, 1.3, 1.6) }, uFill: { value: new THREE.Color(0.17, 0.18, 0.22) }, uLampK: { value: LAMP_K }, uPointK: { value: 0.45 },
+    uSkyIrr: { value: new THREE.Color(1.15, 1.3, 1.6) }, uFill: { value: new THREE.Color(0.1, 0.125, 0.165) }, uLagoon: { value: new THREE.Color(0.05, 0.15, 0.16) }, uLampK: { value: LAMP_K }, uPointK: { value: 0.45 },
   };
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, U);
@@ -60,7 +60,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('getPointLightInfo( pointLight, geometryPosition, directLight );', 'getPointLightInfo( pointLight, geometryPosition, directLight ); directLight.color *= uPointK;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform sampler2D tRD, tRN, tDirt, tMoss; uniform float uTime; uniform vec3 uSkyIrr, uFill; uniform float uLampK, uPointK;
+        uniform sampler2D tRD, tRN, tDirt, tMoss; uniform float uTime; uniform vec3 uSkyIrr, uFill, uLagoon; uniform float uLampK, uPointK;
         varying vec3 vRW; varying vec3 vRN; varying vec3 vLamp; varying vec4 vAux; vec3 gRockN; float gWet;`)
       .replace('#include <map_fragment>', `
         vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
@@ -109,7 +109,10 @@ function rockMaterial(): THREE.MeshStandardMaterial {
         // baked: lanterns + sky through the openings (+ a faint fill so nothing is pure black); env limited to the sky seen
         // out in the open (the mouth rims, fully sky-lit rock) use the scene's own sky light, like the terrain around it
         float outK = max(vAux.w, smoothstep(0.75, 1.0, vAux.y));
-        vec3 bakedIrr = (vLamp * uLampK * PI + uSkyIrr * vAux.y * (0.55 + 0.45 * N.y * 0.5 + 0.225) + uFill * PI) * mix(1.0, vAux.x, 0.6);
+        // art6: a cool fill (was a warm grey that made every stretch the same orange-brown) and a blue-green bounce off
+        // the lagoon on the low walls and the underside of the rock (faces turned down / sideways near the water)
+        vec3 lagoonB = uLagoon * smoothstep(9.0, 0.4, vRW.y) * (0.7 - 0.45 * N.y) * (0.75 + 0.25 * sin(vRW.x * 0.7 + uTime * 0.6) * sin(vRW.z * 0.6 - uTime * 0.45));
+        vec3 bakedIrr = (vLamp * uLampK * PI + uSkyIrr * vAux.y * (0.55 + 0.45 * N.y * 0.5 + 0.225) + (uFill + lagoonB) * PI) * mix(1.0, vAux.x, 0.6);
         irradiance = mix(bakedIrr, irradiance + vLamp * uLampK * PI, outK);
         #if defined( USE_ENVMAP )
         iblIrradiance *= mix(vAux.y, 1.0, outK); radiance *= mix(vAux.y * vAux.y, 1.0, outK);
@@ -369,9 +372,19 @@ function buildGlow(group: THREE.Group): void {
         gl_FragColor = vec4(vec3(0.12, 0.62, 0.52) * a * 0.9, 1.0); }`,
   });
   for (const [x, y, z, r] of CAVE_GLOWPOOLS) { const m = new THREE.Mesh(pg, pm); m.position.set(x, y + 0.02, z); m.scale.setScalar(r * 1.6); m.renderOrder = 2; m.name = 'cave_glowpool'; group.add(m); }
-  // the sinkhole: a shaft of daylight from the summit down to the pool
-  const top = sampleTopHeight(CAVE_SHAFT.x, CAVE_SHAFT.z + 4.6);
-  const H = top - 0.2; const sg = new THREE.CylinderGeometry(CAVE_SHAFT.r * 0.85, CAVE_SHAFT.r * 1.7, H, 24, 8, true); sg.translate(0, H / 2, 0);
+  buildShaft(group);
+}
+
+/**
+ * art6: the sinkhole drop as a moment. From the pool, looking up: shafts of daylight fanning down from the opening
+ * (camera-facing beams, brightest at the top, broken by streaks), the old glow column, mist on the pool lit from
+ * above, and vines + a frayed rope hanging from the rim, so the eye runs up the shaft to the sky.
+ */
+function buildShaft(group: THREE.Group): void {
+  const top = sampleTopHeight(CAVE_SHAFT.x, CAVE_SHAFT.z + CAVE_SHAFT.r + 1.2);
+  const H = top - 0.2;
+  // soft column (kept faint: it gives the volume its body)
+  const sg = new THREE.CylinderGeometry(CAVE_SHAFT.r * 0.9, CAVE_SHAFT.r * 1.5, H, 24, 8, true); sg.translate(0, H / 2, 0);
   const sm = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: { uTime, uH: { value: H } },
     vertexShader: /* glsl */`varying vec3 vL; varying vec3 vN; varying vec3 vW; void main(){ vL = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
@@ -382,10 +395,103 @@ function buildGlow(group: THREE.Group): void {
         float y = vL.y / uH; float ang = atan(vL.z, vL.x);
         float streak = n(vec2(ang * 5.0, y * 2.0 - uTime * 0.05)) * 0.6 + n(vec2(ang * 13.0, y * 5.0 + uTime * 0.03)) * 0.4;
         vec3 V = normalize(cameraPosition - vW); float edge = pow(1.0 - abs(dot(normalize(vN), V)), 1.5);
-        float a = (0.35 + 0.65 * streak) * smoothstep(0.0, 0.25, y) * (1.0 - smoothstep(0.75, 1.0, y) * 0.6) * (0.25 + 0.75 * (1.0 - edge));
-        gl_FragColor = vec4(vec3(0.95, 0.9, 0.78) * a * a * 0.04, 1.0); }`,
+        float a = (0.35 + 0.65 * streak) * smoothstep(0.0, 0.3, y) * (0.25 + 0.75 * (1.0 - edge));
+        gl_FragColor = vec4(vec3(0.95, 0.92, 0.82) * a * a * 0.05, 1.0); }`,
   });
-  const shaft = new THREE.Mesh(sg, sm); shaft.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); shaft.renderOrder = 5; shaft.name = 'cave_lightshaft'; group.add(shaft);
+  const col = new THREE.Mesh(sg, sm); col.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); col.renderOrder = 5; col.name = 'cave_lightshaft'; group.add(col);
+  // god rays: vertical camera-facing beams of varied width hanging from the opening, fading toward the pool
+  const R = rnd(4242); const BEAMS = 9;
+  const P: number[] = [], UV: number[] = [], C: number[] = [], I: number[] = [];
+  for (let b = 0; b < BEAMS; b++) {
+    const a = R() * Math.PI * 2, rr = Math.sqrt(R()) * CAVE_SHAFT.r * 0.75;
+    const w = 0.8 + R() * 2.4, len = H * (0.55 + R() * 0.45), lean = (R() - 0.5) * 0.08;
+    const cx = Math.cos(a) * rr, cz = Math.sin(a) * rr; const base = P.length / 3;
+    for (const [v, y] of [[0, top - 0.5], [1, top - 0.5 - len]] as const) for (const u of [0, 1]) {
+      P.push(cx + lean * (top - y) * Math.cos(a), y, cz + lean * (top - y) * Math.sin(a)); UV.push(u, v); C.push(w, 0.4 + R() * 0.6, R() * 10);
+    }
+    I.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+  }
+  const bg = new THREE.BufferGeometry();
+  bg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); bg.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+  bg.setAttribute('aBeam', new THREE.Float32BufferAttribute(C, 3)); bg.setIndex(I);
+  const bm = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: { uTime },
+    vertexShader: /* glsl */`attribute vec3 aBeam; varying vec2 vUv; varying float vK; varying float vS; varying float vFace;
+      void main(){
+        vUv = uv; vK = aBeam.y; vS = aBeam.z;
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        // cylindrical billboard: widen across the view direction (around the vertical axis)
+        vec3 toCam = cameraPosition - w.xyz; vec3 side = normalize(vec3(-toCam.z, 0.0, toCam.x) + vec3(1e-4, 0.0, 0.0));
+        w.xyz += side * (uv.x - 0.5) * aBeam.x;
+        // looking straight up the beams go edge-on: fade them, the column carries the light there
+        vFace = 1.0 - smoothstep(0.75, 0.97, abs(normalize(toCam).y));
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */`uniform float uTime; varying vec2 vUv; varying float vK; varying float vS; varying float vFace;
+      float h(float p){ return fract(sin(p * 127.1) * 43758.5453); }
+      float n(float p){ float i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(h(i), h(i + 1.0), f); }
+      void main(){
+        float across = 1.0 - abs(vUv.x - 0.5) * 2.0; across = across * across * (3.0 - 2.0 * across);
+        float along = pow(1.0 - vUv.y, 1.6) * smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
+        float st = 0.6 + 0.4 * n(vUv.x * 7.0 + vS + uTime * 0.04);
+        float a = across * along * st * vK * (0.35 + 0.65 * vFace);
+        gl_FragColor = vec4(vec3(1.0, 0.94, 0.8) * a * 0.12, 1.0);
+      }`,
+  });
+  const beams = new THREE.Mesh(bg, bm); beams.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); beams.frustumCulled = false; beams.renderOrder = 5; beams.name = 'cave_godrays'; group.add(beams);
+  // mist on the pool: two soft drifting layers, lit from the shaft above (normal blend, never a white sheet)
+  const mg = new THREE.PlaneGeometry(1, 1, 1, 1); mg.rotateX(-Math.PI / 2);
+  const mm = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { uTime, uR: { value: CAVE_SHAFT.r } },
+    vertexShader: /* glsl */`varying vec3 vW; varying vec2 vUv; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: /* glsl */`uniform float uTime; uniform float uR; varying vec3 vW; varying vec2 vUv;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+      void main(){
+        vec2 c = vUv - 0.5; float r = length(c) * 2.0;
+        float f = n(vW.xz * 0.35 + uTime * vec2(0.05, 0.02)) * 0.6 + n(vW.xz * 0.9 - uTime * vec2(0.03, 0.06)) * 0.4;
+        float lit = smoothstep(uR * 2.2, uR * 0.3, length(vW.xz - vec2(${CAVE_SHAFT.x.toFixed(2)}, ${CAVE_SHAFT.z.toFixed(2)})));
+        float a = (1.0 - smoothstep(0.55, 1.0, r)) * smoothstep(0.35, 0.85, f) * 0.14;
+        // seen from inside / just under a layer it would wash the screen: fade it out near the camera's height
+        a *= smoothstep(0.4, 1.6, abs(cameraPosition.y - vW.y));
+        vec3 col = mix(vec3(0.05, 0.07, 0.08), vec3(0.62, 0.66, 0.68), lit);
+        gl_FragColor = vec4(col, a * (0.35 + 0.65 * lit));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  for (const [y, s] of [[0.45, 18], [1.2, 13], [2.2, 9]] as const) {
+    const m = new THREE.Mesh(mg, mm); m.position.set(CAVE_SHAFT.x, y, CAVE_SHAFT.z); m.scale.setScalar(s); m.renderOrder = 4; m.name = 'cave_mist'; group.add(m);
+  }
+  // vines and a rope hanging from the rim (ribbon tubes, slight curl), leaf tufts along the vines
+  const vineG: THREE.BufferGeometry[] = []; const ropeG: THREE.BufferGeometry[] = []; const leafM: THREE.Matrix4[] = [];
+  for (let k = 0; k < 16; k++) {
+    const a = (k / 16) * Math.PI * 2 + R() * 0.3; const rr = CAVE_SHAFT.r * (0.9 + R() * 0.12);
+    const x0 = CAVE_SHAFT.x + Math.cos(a) * rr, z0 = CAVE_SHAFT.z + Math.sin(a) * rr;
+    const len = 12 + R() * 30; const pts: THREE.Vector3[] = []; const ph = R() * 10;
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10; const y = top + 0.4 - t * len;
+      const inward = 0.15 + t * 0.6; // vines hang away from the wall a little as they fall
+      pts.push(new THREE.Vector3(x0 - Math.cos(a) * inward + Math.sin(t * 5 + ph) * 0.12, y, z0 - Math.sin(a) * inward + Math.cos(t * 4 + ph) * 0.12));
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    vineG.push(new THREE.TubeGeometry(curve, 24, 0.022 + R() * 0.02, 4, false));
+    for (let i = 0; i < 18; i++) {
+      const t = 0.03 + R() * 0.95; const p = curve.getPointAt(t); const s = 0.12 + R() * 0.18;
+      leafM.push(new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromEuler(new THREE.Euler(R() * 3, R() * 6, R() * 3)), new THREE.Vector3(s, s * 0.6, s)));
+    }
+  }
+  { // the hoist rope: from the rim down to just above the pool, frayed end
+    const x0 = CAVE_SHAFT.x + 1.1, z0 = CAVE_SHAFT.z + CAVE_SHAFT.r * 0.45; const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 14; i++) { const t = i / 14; pts.push(new THREE.Vector3(x0 + Math.sin(t * 3.1) * 0.15, top + 1.2 - t * (top - 2.4), z0 + Math.sin(t * 2.3) * 0.1)); }
+    ropeG.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 60, 0.035, 5, false));
+  }
+  const vines = new THREE.Mesh(mergeGeos(vineG), new THREE.MeshStandardMaterial({ color: 0x2a3320, roughness: 0.9 }));
+  vines.name = 'cave_vines'; group.add(vines);
+  const rope = new THREE.Mesh(mergeGeos(ropeG), ropeMaterial()); rope.name = 'cave_hoist_rope'; group.add(rope);
+  const leafGeo = new THREE.PlaneGeometry(1, 1); leafGeo.translate(0.45, 0, 0);
+  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0x3a4a26, roughness: 0.85, side: THREE.DoubleSide }), leafM.length);
+  leafM.forEach((m, i) => leaves.setMatrixAt(i, m)); leaves.computeBoundingSphere(); leaves.name = 'cave_vine_leaves'; group.add(leaves);
 }
 
 /** Dust motes drifting in the shaft and near lanterns + falling drips, around the camera. */

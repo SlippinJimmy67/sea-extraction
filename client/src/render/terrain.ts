@@ -92,7 +92,9 @@ const SPLAT_FRAG = /* glsl */`
   // ---- triplanar rock (two scales). Blend weights come mostly from the true face normal: on tall cliff triangles the
   // interpolated vertex normal disagrees with the face and the wrong projection smeared the texture down the wall.
   vec3 Ng = normalize(cross(dFdx(P), dFdy(P))); Ng *= sign(dot(Ng, N) + 1e-4);
-  vec3 tw = pow(abs(normalize(mix(N, Ng, 0.75))), vec3(8.0)); tw /= (tw.x + tw.y + tw.z);
+  // art6: less face normal (0.75 -> 0.45) and a softer power: per-triangle projection flips read as a diamond
+  // patchwork on steep faceted slopes (the sinkhole crater); a little of it still keeps tall cliffs from smearing
+  vec3 tw = pow(abs(normalize(mix(N, Ng, 0.45))), vec3(5.0)); tw /= (tw.x + tw.y + tw.z);
   float rs = 1.0 / 7.0;
   vec2 uvX = P.zy * rs, uvY = P.xz * rs, uvZ = P.xy * rs;
   vec3 cRock = texture2D(tRockD, uvX).rgb * tw.x + texture2D(tRockD, uvY).rgb * tw.y + texture2D(tRockD, uvZ).rgb * tw.z;
@@ -122,7 +124,11 @@ const SPLAT_FRAG = /* glsl */`
   float wDirt = veg * vSplat.y;
   wJung *= (1.0 - vSplat.y); wGrass *= (1.0 - vSplat.y);
   float rockSlope = 0.30 + vSplat.x * 0.14 - vSplat.z * 0.16 + (mac2.g - 0.5) * 0.12 - smoothstep(-1.0, -6.0, h) * 0.1;
-  float wRock = smoothstep(rockSlope, rockSlope + 0.12, slope) + vSplat.z * smoothstep(0.05, 0.15, slope) * 0.5 * veg;
+  // art6: per-pixel noise on the rock / moss threshold, so the edge wanders through each triangle instead of
+  // following the vertex splat (no per-triangle diamonds on steep ground)
+  float pn = texture2D(tMacro, P.xz / 6.3 + vec2(P.y * 0.031, -P.y * 0.02)).g * 0.6 + texture2D(tMacro, P.xz / 1.9 + vec2(-P.y * 0.05, P.y * 0.04)).b * 0.4;
+  rockSlope += (pn - 0.5) * 0.3;
+  float wRock = smoothstep(rockSlope, rockSlope + 0.16, slope) + vSplat.z * smoothstep(0.05, 0.15, slope + (pn - 0.5) * 0.1) * 0.5 * veg;
   wRock = clamp(wRock, 0.0, 1.0);
   // sharpen using texture "height" (luminance)
   float hS = lum(cSand), hW = lum(cWet), hG = lum(cGrass) + 0.1, hJ = lum(cJung), hD = lum(cDirt), hR = lum(cRock) + 0.15;

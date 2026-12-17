@@ -309,7 +309,7 @@ export function buildCaveMesh(): CaveMeshResult {
           const ndl = gx * dx + gy * dy + gz * dz; const wrap = Math.max(0, ndl * 0.8 + 0.2);
           const win = 1 - (d / L.range) ** 2; const col = LIGHT_COL[L.kind];
           // bounce: a soft unshadowed glow around every light (lights the rock it can't see directly, a little)
-          const ind = L.power * win * 1.7 / (d * d * 0.15 + 4) * (0.6 + 0.4 * wrap);
+          const ind = L.power * win * win * 1.1 / (d * d * 0.22 + 4) * (0.6 + 0.4 * wrap); // art6: tighter, so the rock between lamps falls dark
           lr += col[0] * ind; lg += col[1] * ind; lb += col[2] * ind;
           if (wrap <= 0) continue;
           const fall = L.power * win * win * 14 / (d * d * 0.7 + 3);
