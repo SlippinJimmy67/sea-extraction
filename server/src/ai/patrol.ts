@@ -109,7 +109,14 @@ export class PatrolBoat {
     if (debug) {
       const p = srv.world.players.get(debug.pid)!; const b = p.boat ? srv.world.boats.get(p.boat) : undefined;
       const px = b ? b.x : p.x, pz = b ? b.z : p.z; const by = (b ? b.yaw : p.yaw) + 0.7;
-      x = px + Math.sin(by) * debug.dist; z = pz + Math.cos(by) * debug.dist; yaw = by + Math.PI * 0.75;
+      // First deep, open spot around the player at that distance (never in the shallows of an island).
+      let best = -Infinity;
+      for (let k = 0; k < 24; k++) {
+        const a = by + k * (Math.PI / 12); const cx = px + Math.sin(a) * debug.dist, cz = pz + Math.cos(a) * debug.dist;
+        let dep = Infinity; for (let r = 0; r < 6.3; r += 0.8) dep = Math.min(dep, -sampleHeight(cx + Math.sin(r) * 14, cz + Math.cos(r) * 14), -sampleHeight(cx, cz));
+        if (dep > best) { best = dep; x = cx; z = cz; yaw = a + Math.PI * 0.75; }
+        if (dep > MIN_DEPTH + 2) break;
+      }
       this.laneI = 0;
     } else this.laneI = 1;
     const type = LANE_BOAT[lane] ?? 'skiff';
@@ -247,6 +254,15 @@ export class PatrolBoat {
     // Stay inside the soft boundary.
     const rr = Math.hypot(gx, gz); if (rr > BOUNDARY_RADIUS - 80) { gx *= (BOUNDARY_RADIUS - 80) / rr; gz *= (BOUNDARY_RADIUS - 80) / rr; }
     let want = Math.atan2(gx - b.x, gz - b.z);
+    // In the shallows already (pushed, spawned or chased in): head for the deepest water nearby first.
+    if (-sampleHeight(b.x, b.z) < MIN_DEPTH) {
+      let bd = -Infinity;
+      for (let k = 0; k < 16; k++) {
+        const a = k * Math.PI / 8; const dep = -sampleHeight(b.x + Math.sin(a) * 16, b.z + Math.cos(a) * 16) - Math.abs(wrapAngle(a - want)) * 0.3;
+        if (dep > bd) { bd = dep; gx = b.x + Math.sin(a) * 30; gz = b.z + Math.cos(a) * 30; }
+      }
+      want = Math.atan2(gx - b.x, gz - b.z); thr = Math.min(thr, 0.5);
+    }
     // Avoidance: keep a clear, deep lane ahead (look further at speed).
     const speed = Math.hypot(b.vx, b.vz);
     const look = 22 + speed * 4;

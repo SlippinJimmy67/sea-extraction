@@ -188,8 +188,14 @@ export class PirateDirector implements Host {
   }
 
   // ───────────────────────── per tick ─────────────────────────
+  /** A* milliseconds spent this tick (land brains share PATH_MS_PER_TICK; the first search always runs). */
+  private pathMs = 0;
+  pathSlot(): boolean { return this.pathMs < PATH_MS_PER_TICK; }
+  pathSpent(ms: number): void { this.pathMs += ms; }
+
   step(): void {
     const t0 = now();
+    this.pathMs = 0;
     this.refreshHumans();
     if (this.tick % 30 === 0) this.manage();
     for (const pb of this.patrols) pb.step();
@@ -294,8 +300,12 @@ export class PirateDirector implements Host {
   stolenBy(id: number): number { return this.stolen.get(id)?.pid ?? 0; }
   registerBot(b: PirateBase): void { this.bots.set(b.pid, b); }
   get landAlive(): number { let n = 0; for (const b of this.bots.values()) if (b instanceof LandPirate && b.alive) n++; return n; }
+  /** Build every garrison's nav grid now (dedicated server boot) instead of on the tick a player first wanders in. */
+  prewarmNav(): number { const t0 = now(); for (const g of this.garrisons) void g.nav; return now() - t0; }
   awakeBots(): number { let n = 0; for (const g of this.garrisons) if (g.awake) n += g.alive; return n; }
 }
 
+/** Per-tick A* budget (ms) across all land pirates: spreads wake-up route checks and replans over ticks. */
+const PATH_MS_PER_TICK = 1.5;
 function now(): number { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
 export type { PlayerState };

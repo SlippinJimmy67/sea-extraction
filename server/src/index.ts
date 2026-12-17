@@ -24,6 +24,7 @@ export function startServer(opts: { port: number; dataDir: string; debug?: boole
   warmWorld();
   const store = new FileStore(opts.dataDir);
   const game = new GameServer({ store, allowDebug: opts.debug, log: (s) => console.log(`[game] ${s}`), pirates: process.env.SALTWAKE_BOTS !== '0' }); // [bots] SALTWAKE_BOTS=0 disables pirates
+  if (game.pirates) console.log(`[saltwake] pirate nav baked in ${(game.pirates.prewarmNav() / 1000).toFixed(1)} s`); // [bots]
   const wss = new WebSocketServer({ port: opts.port, maxPayload: 64 * 1024 });
   wss.on('connection', (ws: WebSocket, req) => {
     ws.binaryType = 'nodebuffer';

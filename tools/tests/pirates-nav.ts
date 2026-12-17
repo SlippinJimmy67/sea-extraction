@@ -54,16 +54,13 @@ for (let t = 0; t < ticks; t++) {
       if (p.mode === 'swim' || (sampleHeight(x, z) < -0.35 && floor === -Infinity && p.mode !== 'climb')) { if (!inSea.has(b.pid)) console.log(`  in sea: #${b.pid} ${b.role} ${b.squad.nav ? '' : ''}at ${x.toFixed(1)},${y.toFixed(1)},${z.toFixed(1)} state ${b.state}`); inSea.add(b.pid); }
     }
   }
-  if (t % (SIM_HZ * 10) === 0) {
+  if (t % SIM_HZ === 0) {
+    // Stuck = wanted to move for 30 s straight and never got more than 1 m from where that started.
     for (const b of bots()) {
-      const h = hist.get(b.pid); const [x, y, z] = b.pos;
-      const moving = b.wantsToMove;
-      if (h) {
-        const moved = Math.hypot(x - h.x, z - h.z) + Math.abs(y - h.y);
-        h.still = moving && moved < 1.0 && !(b.patrol === null && b.state === 'return') ? h.still + 1 : 0;
-        if (h.still >= 3 && !stuckBots.has(b.pid)) { stuckBots.add(b.pid); console.log(`  stuck: #${b.pid} ${b.role} ${b.state} at ${x.toFixed(1)},${y.toFixed(1)},${z.toFixed(1)}`); }
-        h.x = x; h.y = y; h.z = z;
-      } else hist.set(b.pid, { x, y, z, still: 0 });
+      const [x, y, z] = b.pos; const moving = b.wantsToMove && !(b.patrol === null && b.state === 'return');
+      let h = hist.get(b.pid);
+      if (!h || !moving || Math.hypot(x - h.x, z - h.z) + Math.abs(y - h.y) > 1.0) { h = { x, y, z, still: 0 }; hist.set(b.pid, h); }
+      if (moving && ++h.still >= 30 && !stuckBots.has(b.pid)) { stuckBots.add(b.pid); console.log(`  stuck: #${b.pid} ${b.role} ${b.state} at ${x.toFixed(1)},${y.toFixed(1)},${z.toFixed(1)}`); }
     }
   }
 }

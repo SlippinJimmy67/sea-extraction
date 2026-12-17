@@ -16,7 +16,7 @@ import { sampleHeight } from '../../../shared/world';
 import { structureGround } from '../../../shared/sim/staticWorld';
 import { wrapAngle, type Vec3 } from '../../../shared/sim/math';
 import { losClear } from '../../../shared/ai/los';
-import { NAV_SEA, type CoverPoint, type NavGrid, type NavPoint } from '../../../shared/ai/nav';
+import { NAV_SEA, terrainSlope, type CoverPoint, type NavGrid, type NavPoint } from '../../../shared/ai/nav';
 import { PirateBase, type Host } from './pirate';
 
 export type LandState = 'idle' | 'patrol' | 'investigate' | 'combat' | 'search' | 'return' | 'retreat';
@@ -43,7 +43,7 @@ export class LandPirate extends PirateBase {
   private goal: Vec3 | null = null; private goalTick = 0;
   private moveSpeed = 0.55; private sprint = false; private crouch = false;
   private stuckRef: Vec3 = [0, 0, 0]; private stuckTick = 0; private stuck = 0;
-  private interactPulse = false; private jumpPulse = false;
+  private interactPulse = false; private jumpPulse = false; private climbTicks = 0;
   // patrol / idle
   patrolI = 0; private waitUntil = 0; private nextLook = 0;
   // combat
@@ -99,6 +99,7 @@ export class LandPirate extends PirateBase {
   private routeReady = false;
   private prepareRoute(): void {
     this.routeReady = true;
+    const t0 = performance.now();
     const nav = this.squad.nav;
     if (this.patrol) {
       const ok: Vec3[] = [];
@@ -110,12 +111,13 @@ export class LandPirate extends PirateBase {
       this.patrol.splice(0, this.patrol.length, ...ok);
       if (ok.length < 2 && this.state === 'patrol' && !this.leader) this.state = 'idle';
     }
+    this.host.pathSpent(performance.now() - t0);
   }
   /** Bot has a path it is trying to follow (tests). */
   get wantsToMove(): boolean { return !!this.goal && !!this.path && this.pathI < this.path.length; }
 
   private think(dt: number): void {
-    if (!this.routeReady) this.prepareRoute();
+    if (!this.routeReady) { if (!this.host.pathSlot()) return; this.prepareRoute(); }
     this.perceive(dt);
     const h = this.target ? this.host.human(this.target) : undefined;
     const now = this.tick;
@@ -141,7 +143,7 @@ export class LandPirate extends PirateBase {
     }
     this.checkStuck();
     // Path upkeep: (re)plan when the goal changed or the path ran out.
-    if (this.goal && (!this.path || now - this.goalTick > SIM_HZ * 3)) this.plan();
+    if (this.goal && (!this.path || now - this.goalTick > SIM_HZ * 3) && this.host.pathSlot()) this.plan();
   }
 
   private doIdle(): void {
@@ -167,7 +169,7 @@ export class LandPirate extends PirateBase {
       this.waitUntil = 0; this.patrolI = (this.patrolI + 1) % route.length;
     }
     const wp = route[this.patrolI];
-    const unreachable = this.failGoal && this.tick - this.failTick < SIM_HZ * 2 && Math.hypot(this.failGoal[0] - wp[0], this.failGoal[2] - wp[2]) < 2;
+    const unreachable = this.failGoal && this.tick < this.failUntil && Math.hypot(this.failGoal[0] - wp[0], this.failGoal[2] - wp[2]) < 2;
     if (Math.hypot(wp[0] - this.pos[0], wp[2] - this.pos[2]) < 1.2 || unreachable) {
       this.stop(); this.waitUntil = this.tick + Math.round((2 + this.host.rng() * 3.5) * SIM_HZ);
       return;
@@ -206,7 +208,7 @@ export class LandPirate extends PirateBase {
   private doReturn(): void {
     this.moveSpeed = 0.55;
     const back = this.patrol && this.patrol.length > 1 ? this.patrol[this.patrolI % this.patrol.length] : this.home;
-    const unreachable = this.failGoal && this.tick - this.failTick < SIM_HZ * 2 && Math.hypot(this.failGoal[0] - back[0], this.failGoal[2] - back[2]) < 2;
+    const unreachable = this.failGoal && this.tick < this.failUntil && Math.hypot(this.failGoal[0] - back[0], this.failGoal[2] - back[2]) < 2;
     if (unreachable && this.patrol && this.patrol.length > 1) { this.patrolI = (this.patrolI + 1) % this.patrol.length; if (this.patrolI !== 0) return; }
     if (Math.hypot(back[0] - this.pos[0], back[2] - this.pos[2]) < 1.5 || unreachable || this.tick - this.stateTick > SIM_HZ * 60) {
       // Cut off from home (rare: chased onto another floor with no way back): this spot is home now.
@@ -414,7 +416,7 @@ export class LandPirate extends PirateBase {
 
   // ───────────────────────── movement ─────────────────────────
   private moveTo(g: Vec3, stopWithin = 0.5): void {
-    if (this.failGoal && this.tick - this.failTick < SIM_HZ * 2 && Math.hypot(this.failGoal[0] - g[0], this.failGoal[2] - g[2]) < 2) return;
+    if (this.failGoal && this.tick < this.failUntil && Math.hypot(this.failGoal[0] - g[0], this.failGoal[2] - g[2]) < 2) return;
     if (this.goal && Math.hypot(this.goal[0] - g[0], this.goal[2] - g[2]) < Math.max(1, stopWithin) && Math.abs(this.goal[1] - g[1]) < 1.5) return;
     this.goal = [g[0], g[1], g[2]]; this.goalStop = stopWithin; this.path = null;
   }
@@ -426,11 +428,14 @@ export class LandPirate extends PirateBase {
   }
   private plan(): void {
     const g = this.goal!; this.goalTick = this.tick;
+    const t0 = performance.now();
     const path = this.squad.nav.findPath(this.pos[0], this.pos[1], this.pos[2], g[0], g[1], g[2]);
+    this.host.pathSpent(performance.now() - t0);
     this.path = path ?? []; this.pathI = 0;
-    if (!path) { this.failGoal = g; this.failTick = this.tick; this.goal = null; this.planFails++; }
+    if (!path) { this.failGoal = g; this.failUntil = this.tick + SIM_HZ * 2; this.goal = null; this.planFails++; }
   }
-  private failGoal: Vec3 | null = null; private failTick = -1e9;
+  /** A goal that just proved unreachable (no path: 2 s) or unwalkable (stuck give-up: 10 s), not retried before failUntil. */
+  private failGoal: Vec3 | null = null; private failUntil = -1;
   /** A* failures (tests / tuning). */
   planFails = 0;
   private faceMove(): void {
@@ -454,7 +459,7 @@ export class LandPirate extends PirateBase {
       this.stuck++;
       this.path = null; // replan
       if (this.stuck === 2) this.jumpPulse = true;
-      if (this.stuck >= 4) { this.stuck = 0; this.goal = null; this.stuckEvents++; }
+      if (this.stuck >= 4) { this.stuck = 0; if (this.goal) { this.failGoal = this.goal; this.failUntil = this.tick + SIM_HZ * 10; } this.goal = null; this.stuckEvents++; }
     } else if (moved > 0.6) this.stuck = 0;
     this.stuckRef[0] = this.pos[0]; this.stuckRef[1] = this.pos[1]; this.stuckRef[2] = this.pos[2]; this.stuckTick = this.tick;
   }
@@ -469,6 +474,31 @@ export class LandPirate extends PirateBase {
       if (n >= 0) { const dx = this.squad.nav.nodeX(n) - this.pos[0], dz = this.squad.nav.nodeZ(n) - this.pos[2]; const l = Math.hypot(dx, dz) || 1; return { dx: dx / l, dz: dz / l, speed: 1, sprint: false, moving: true, climb: 0 }; }
       return none;
     }
+    // Slid or got shoved down a steep bank to the waterline: wade back to the nearest node on
+    // this level (a pier deck above is no way out), else straight uphill.
+    if (p.mode === 'ground' && !p.boat && sampleHeight(this.pos[0], this.pos[2]) < NAV_SEA - 0.05 && structureGround(this.pos[0], this.pos[2], this.pos[1] + 0.2, 0.6, 0.3) === -Infinity) {
+      let bx = 0, bz = 0, bh = -Infinity;
+      const n = this.squad.nav.nearest(this.pos[0], this.pos[1], this.pos[2], 8, 1.2);
+      if (n >= 0) { const dx = this.squad.nav.nodeX(n) - this.pos[0], dz = this.squad.nav.nodeZ(n) - this.pos[2]; const l = Math.hypot(dx, dz) || 1; bh = Infinity; bx = dx / l; bz = dz / l; }
+      if (bh < Infinity) for (let k = 0; k < 12; k++) {
+        const a = k * Math.PI / 6; const h = sampleHeight(this.pos[0] + Math.sin(a) * 2.5, this.pos[2] + Math.cos(a) * 2.5);
+        if (h > bh) { bh = h; bx = Math.sin(a); bz = Math.cos(a); }
+      }
+      this.path = null;
+      return { dx: bx, dz: bz, speed: 0.8, sprint: false, moving: true, climb: 0 };
+    }
+    // On a ladder without a ladder step to follow (path replaced mid-climb, or stuck at the foot): finish the climb
+    // in the direction of the next waypoint, let go at the bottom, and never hang there for more than 8 s.
+    if (p.mode === 'climb') {
+      this.climbTicks++;
+      const w0 = this.path && this.pathI < this.path.length ? this.path[this.pathI] : null;
+      if (this.climbTicks > SIM_HZ * 8) { if ((this.tick & 7) === 0) this.jumpPulse = true; this.path = null; return none; }
+      if (!w0 || w0.ladder === undefined) {
+        const up = !!w0 && w0.y > this.pos[1] + 0.5;
+        if (!up && this.pos[1] - sampleHeight(this.pos[0], this.pos[2]) < 0.25 && (this.tick & 7) === 0) this.jumpPulse = true;
+        return { ...none, climb: up ? 1 : -1, moving: true };
+      }
+    } else this.climbTicks = 0;
     const path = this.path;
     if (!path || this.pathI >= path.length) {
       if (p.mode === 'climb') return { ...none, climb: 1 };
@@ -527,7 +557,7 @@ export class LandPirate extends PirateBase {
     const th = sampleHeight(ax, az);
     const floor = Math.max(th, structureGround(ax, az, this.pos[1], 0.6, 0.2));
     if (floor < this.pos[1] - 0.9) return false; // edge / drop
-    if (floor <= th + 0.01 && th < NAV_SEA) return false; // sea
+    if (floor <= th + 0.01 && (th < NAV_SEA || terrainSlope(ax, az) > 1.1)) return false; // sea / steep bank
     return true;
   }
 

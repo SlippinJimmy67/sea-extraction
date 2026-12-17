@@ -55,6 +55,9 @@ export interface Host {
   allPirates(): Iterable<PirateBase>;
   /** Chest position of a human `ticksAgo` ticks ago (tracking lag). */
   delayedChest(pid: number, ticksAgo: number, out: Vec3): boolean;
+  /** Path-search time budget: false once this tick's A* time is spent (callers retry next tick). */
+  pathSlot(): boolean;
+  pathSpent(ms: number): void;
 }
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], P: Vec3 = [0, 0, 0];

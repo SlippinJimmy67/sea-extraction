@@ -307,7 +307,7 @@ export function walkable(ax: number, ay: number, az: number, bx: number, by: num
     const th = sampleHeight(px, pz);
     const g = groundHeight(px, pz, y, STEP_UP);
     if (g > y + STEP_UP + 0.01 || g < y - STEP_DOWN) return false;
-    if (g <= th + 0.01 && (th < NAV_SEA || terrainSlope(px, pz) > 1.25)) return false;
+    if (g <= th + 0.01 && (th < NAV_SEA || terrainSlope(px, pz) > NAV_MAX_SLOPE)) return false;
     if (bodyBlocked(px, pz, 0.34, g, g + BODY_H, STEP_UP)) return false;
     collidersNear(px, pz, 0.38, scat);
     for (const c of scat) if (c.y1 > g + 0.35 && c.y0 < g + BODY_H) return false;
@@ -316,7 +316,9 @@ export function walkable(ax: number, ay: number, az: number, bx: number, by: num
   return Math.abs(y - by) < 0.35;
 }
 
-function terrainSlope(x: number, z: number): number {
+/** Steepest terrain the nav accepts: well under the player slide limit (1.28) so nobody ends up sliding down a bank. */
+export const NAV_MAX_SLOPE = 0.95;
+export function terrainSlope(x: number, z: number): number {
   const e = 0.4;
   const gx = (sampleHeight(x + e, z) - sampleHeight(x - e, z)) / (2 * e), gz = (sampleHeight(x, z + e) - sampleHeight(x, z - e)) / (2 * e);
   return Math.hypot(gx, gz);
