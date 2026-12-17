@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { terrainHeight, WORLD_SIZE, HOLLOW_ENTRANCES } from '@shared/world';
 import { TILE, type TileData } from './terrainData';
+import { currentSpec } from './perfQuality'; // play7: LOD distances follow the preset's lodBias
 
 /** Seabed sheet heights: exact function (cheap far from islands; only 33k samples). */
 const seabedApprox = (x: number, z: number) => terrainHeight(x, z);
@@ -223,7 +224,7 @@ export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.Mes
 }
 
 // ───────────────────────── geometry ─────────────────────────
-interface Tile { meshes: THREE.Mesh[]; cx: number; cz: number; maxH: number; }
+interface Tile { meshes: THREE.Mesh[]; cx: number; cz: number; maxH: number; x0: number; z0: number; merged?: boolean; }
 
 /** cave4: any fine cell of the coarse quad is a cave opening. */
 function cutCell(hole: Uint8Array, m: number, i: number, j: number, step: number): boolean {
@@ -256,7 +257,43 @@ function tileMeshes(d: TileData, mat: THREE.Material): Tile {
     m.matrixAutoUpdate = false; m.updateMatrix(); m.visible = false; m.name = 'terrainTile';
     meshes.push(m);
   }
-  return { meshes, cx: d.x0 + TILE / 2, cz: d.z0 + TILE / 2, maxH: d.maxH };
+  return { meshes, cx: d.x0 + TILE / 2, cz: d.z0 + TILE / 2, maxH: d.maxH, x0: d.x0, z0: d.z0 };
+}
+
+// ───────────────────────── play7: merged far chunks ─────────────────────────
+/** Tiles per side of a merged far chunk (4 x 128 m = 512 m). */
+const CHUNK = 4;
+interface Chunk { tiles: Tile[]; x0: number; z0: number; x1: number; z1: number; maxH: number; far: THREE.Mesh[]; cur: number }
+/**
+ * One mesh for a chunk's tiles at a coarse LOD (step 4 / 8 index sets): only the vertices those indices use are
+ * copied (world-space positions), so a far island costs one draw instead of up to 16.
+ */
+function mergeLod(tiles: Tile[], lod: number, mat: THREE.Material): THREE.Mesh | null {
+  const parts: { t: Tile; g: THREE.BufferGeometry }[] = [];
+  let nv = 0, ni = 0; const remaps: Map<number, number>[] = [];
+  for (const t of tiles) {
+    const m = t.meshes[Math.min(lod, t.meshes.length - 1)]; const g = m.geometry; const idx = g.index!;
+    const rm = new Map<number, number>();
+    for (let i = 0; i < idx.count; i++) { const v = idx.getX(i); if (!rm.has(v)) rm.set(v, nv + rm.size); }
+    parts.push({ t, g }); remaps.push(rm); nv += rm.size; ni += idx.count;
+  }
+  if (!ni) return null;
+  const pos = new Float32Array(nv * 3), nor = new Int8Array(nv * 4), spl = new Uint8Array(nv * 4);
+  const index = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni); let k = 0;
+  parts.forEach(({ t, g }, pi) => {
+    const rm = remaps[pi]; const P = g.attributes.position.array as Float32Array; const N = g.attributes.normal.array as Int8Array; const S = (g.attributes.aSplat as THREE.BufferAttribute).array as Uint8Array;
+    for (const [src, dst] of rm) {
+      pos[dst * 3] = P[src * 3] + t.x0; pos[dst * 3 + 1] = P[src * 3 + 1]; pos[dst * 3 + 2] = P[src * 3 + 2] + t.z0;
+      for (let q = 0; q < 4; q++) { nor[dst * 4 + q] = N[src * 4 + q]; spl[dst * 4 + q] = S[src * 4 + q]; }
+    }
+    const idx = g.index!; for (let i = 0; i < idx.count; i++) index[k++] = rm.get(idx.getX(i))!;
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 4, true)); g.setAttribute('aSplat', new THREE.BufferAttribute(spl, 4, true));
+  g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeBoundingSphere(); g.computeBoundingBox();
+  const m = new THREE.Mesh(g, mat); m.name = 'terrainFar'; m.receiveShadow = true; m.castShadow = false;
+  m.matrixAutoUpdate = false; m.visible = false;
+  return m;
 }
 
 /**
@@ -267,7 +304,22 @@ export function createTerrain(renderer?: THREE.WebGLRenderer, tileData?: TileDat
   const group = new THREE.Group(); group.name = 'terrain';
   const mat = createTerrainMaterial(renderer);
   const tiles: Tile[] = [];
-  const addTiles = (list: TileData[]) => { for (const d of list) { const t = tileMeshes(d, mat); tiles.push(t); for (const m of t.meshes) group.add(m); } };
+  const chunks = new Map<number, Chunk>();
+  const addTiles = (list: TileData[]) => {
+    for (const d of list) {
+      const t = tileMeshes(d, mat); tiles.push(t); for (const m of t.meshes) group.add(m);
+      // play7: group tiles into 512 m chunks; far chunks draw one merged mesh (LOD 2 past 260 m, LOD 3 past 600 m)
+      const ci = Math.floor(d.x0 / (TILE * CHUNK)), cj = Math.floor(d.z0 / (TILE * CHUNK)); const key = (ci + 64) * 256 + cj + 64;
+      let c = chunks.get(key);
+      if (!c) chunks.set(key, (c = { tiles: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity, maxH: -Infinity, far: [], cur: -1 }));
+      c.tiles.push(t); c.x0 = Math.min(c.x0, d.x0); c.z0 = Math.min(c.z0, d.z0); c.x1 = Math.max(c.x1, d.x0 + TILE); c.z1 = Math.max(c.z1, d.z0 + TILE); c.maxH = Math.max(c.maxH, d.maxH);
+      for (const m of c.far) { m.removeFromParent(); m.geometry.dispose(); } c.far = []; c.cur = -1;
+    }
+    for (const c of chunks.values()) {
+      if (c.far.length || c.tiles.length < 2) continue;
+      for (const lod of [2, 3]) { const m = mergeLod(c.tiles, lod, mat); if (m) { group.add(m); c.far.push(m); } }
+    }
+  };
   if (tileData) addTiles(tileData);
   {
     const size = WORLD_SIZE + 600, seg = 180; const g = new THREE.PlaneGeometry(size, size, seg, seg); g.rotateX(-Math.PI / 2);
@@ -282,11 +334,20 @@ export function createTerrain(renderer?: THREE.WebGLRenderer, tileData?: TileDat
     group, material: mat, addTiles,
     update(camera) {
       camera.getWorldPosition(tmp);
+      const lb = Math.min(1, currentSpec().lodBias); const L0 = 90 * lb, L1 = 260 * lb, L2 = 600 * lb; // play7
+      for (const c of chunks.values()) {
+        const dx = Math.max(0, c.x0 - tmp.x, tmp.x - c.x1), dz = Math.max(0, c.z0 - tmp.z, tmp.z - c.z1);
+        const d = Math.sqrt(dx * dx + dz * dz + (Math.max(0, tmp.y - c.maxH) * 0.5) ** 2);
+        const sel = c.far.length === 2 ? (d >= L2 ? 1 : d >= L1 ? 0 : -1) : -1;
+        if (sel !== c.cur) { c.cur = sel; for (let i = 0; i < c.far.length; i++) c.far[i].visible = i === sel; }
+        for (const t of c.tiles) { t.merged = sel >= 0; if (t.merged) for (const m of t.meshes) m.visible = false; }
+      }
       for (const t of tiles) {
         const dx = Math.max(0, Math.abs(tmp.x - t.cx) - TILE / 2), dz = Math.max(0, Math.abs(tmp.z - t.cz) - TILE / 2);
         const d = Math.hypot(dx, dz, Math.max(0, tmp.y - t.maxH) * 0.5);
-        const lod = d < 90 ? 0 : d < 260 ? 1 : d < 600 ? 2 : 3;
+        const lod = d < L0 ? 0 : d < L1 ? 1 : d < L2 ? 2 : 3;
         const sel = Math.min(lod, t.meshes.length - 1);
+        if (t.merged) continue; // play7: drawn by its chunk's merged mesh
         for (let i = 0; i < t.meshes.length; i++) t.meshes[i].visible = i === sel;
       }
     },

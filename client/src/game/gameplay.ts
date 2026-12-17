@@ -167,7 +167,7 @@ export class Gameplay {
     const net = this.net; const me = net.predictor?.me ?? null;
     if (net.lootVersion !== this.lastLootVersion) { this.lastLootVersion = net.lootVersion; this.loot.sync(net.loot); }
     if (net.home) this.loot.setHome(net.home);
-    this.loot.update(this.hooks.waveT());
+    this.loot.update(this.hooks.waveT(), this.camera.position); // play7: + distance cull
     if (net.invVersion !== this.lastInvVersion) {
       this.lastInvVersion = net.invVersion;
       this.inv.set(net.inv);

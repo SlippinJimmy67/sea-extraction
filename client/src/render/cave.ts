@@ -606,8 +606,11 @@ export function createCave(): CaveSystem {
         deep = skyField && open > 45;
       } else deep = false;
       factor += (target - factor) * Math.min(1, dt * 1.5);
-      const near = Math.hypot(Math.max(0, Math.abs(cam.x - (CAVE_X0 + CAVE_X1) / 2) - (CAVE_X1 - CAVE_X0) / 2), Math.max(0, Math.abs(cam.z - (CAVE_Z0 + CAVE_Z1) / 2) - (CAVE_Z1 - CAVE_Z0) / 2)) < 60;
-      group.visible = near || cam.y < 120;
+      const boxD = Math.hypot(Math.max(0, Math.abs(cam.x - (CAVE_X0 + CAVE_X1) / 2) - (CAVE_X1 - CAVE_X0) / 2), Math.max(0, Math.abs(cam.z - (CAVE_Z0 + CAVE_Z1) / 2) - (CAVE_Z1 - CAVE_Z0) / 2));
+      const near = boxD < 60;
+      // play7: was `near || cam.y < 120` (the whole cave drawn from anywhere at sea level: ~45 draws / 180k tris at
+      // the homestead). Only the openings (sea arch, adit, sinkhole) show the cave from outside, and only up close.
+      group.visible = near || (cam.y < 120 && boxD < 200);
       // light pool + water glints: the nearest lanterns (re-picked a few times a second)
       pick -= dt;
       if (pick <= 0) {
