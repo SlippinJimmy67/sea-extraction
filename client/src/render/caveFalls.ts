@@ -19,7 +19,7 @@ function sheet(W: number, H: number, layer: number, uTime: { value: number }): T
   for (let i = 0; i < p.count; i++) {
     const t = p.getY(i), x = p.getX(i);
     // spreads a little as it falls; bows out from the rock (parabolic throw) and slightly cupped across
-    p.setXYZ(i, x * W * wScale * (1 + (1 - t) * 0.28), t * H, zOff + Math.pow(1 - t, 1.6) * Math.min(1.4, H * 0.09) + 0.35 + Math.cos(x * 3.2) * 0.08);
+    p.setXYZ(i, x * W * wScale * (0.8 + (1 - t) * 0.42), t * H, zOff + Math.pow(1 - t, 1.6) * Math.min(1.4, H * 0.09) + 0.35 + Math.cos(x * 3.2) * 0.08);
   }
   g.computeVertexNormals();
   const speed = [0.7, 1.0, 1.35][layer], alphaK = [0.55, 0.9, 0.55][layer];
@@ -40,11 +40,13 @@ function sheet(W: number, H: number, layer: number, uTime: { value: number }): T
         // ragged silhouette: the sides break into separate ropes of water, more so lower down
         float side = min(vUv.x, 1.0 - vUv.x) * 2.0;
         float rag = n2(vec2(vUv.x * 22.0, flow * 0.8 + uLayer * 13.0));
-        float edge = smoothstep(0.0, 0.25 + d * 0.35, side - (rag - 0.5) * (0.25 + d * 0.4));
+        float edge = smoothstep(0.0, 0.38 + d * 0.3, side - (rag - 0.5) * (0.35 + d * 0.4));
         float aer = smoothstep(0.35, 1.0, d);         // aerated white water toward the bottom
         float a = mix(0.32 + 0.5 * streak, 0.5 + 0.5 * streak, aer) * edge;
         if (uLayer > 1.5) a *= smoothstep(0.55, 0.9, s);   // front layer: only the fastest streaks
-        a *= smoothstep(1.0, 0.965, vUv.y) * smoothstep(0.0, 0.05, vUv.y);
+        // first15: no ruler-straight lip: the top edge wavers across the width and the corners round off
+        float lipN = n2(vec2(vUv.x * 9.0 + uLayer * 5.0, 3.0)) * 0.07 + (1.0 - side) * 0.09;
+        a *= smoothstep(1.0, 0.95 - lipN, vUv.y) * smoothstep(0.0, 0.08, vUv.y);
         vec3 body = vec3(0.30, 0.42, 0.43), foam = vec3(0.86, 0.9, 0.9);
         vec3 c = mix(body, foam, clamp(streak * 0.75 + aer * 0.55, 0.0, 1.0));
         // glassy lip: darker, smoother water as it pours over the edge
@@ -100,15 +102,15 @@ function spray(W: number, H: number, uTime: { value: number }): THREE.Points {
         if (mist) { p = vec3(x0 + sin(aSeed.y * 40.0 + age * 0.6) * 0.6 * age, 0.2 + age * (0.6 + aSeed.y * 0.5), 0.8 + age * (0.7 + aSeed.x * 0.4)); }
         else { float vx = (aSeed.y - 0.5) * 3.0, vz = 1.5 + aSeed.x * 2.5, vy = 2.5 + aSeed.z * 3.0;
                p = vec3(x0 + vx * age, 0.15 + vy * age - 4.9 * age * age, 0.6 + vz * age); }
-        vA = mist ? smoothstep(0.0, 0.15, t) * (1.0 - t) * 0.07 : (1.0 - t) * 0.65 * step(0.0, p.y);
+        vA = mist ? smoothstep(0.0, 0.15, t) * (1.0 - t) * 0.07 : (1.0 - t) * 0.3 * step(0.0, p.y); // first15: droplets dimmer
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        float size = mist ? (0.6 + age * 0.45) : 0.06;
+        float size = mist ? (0.6 + age * 0.45) : 0.035;
         gl_PointSize = clamp(size * 700.0 / max(-mv.z, 0.5), 1.0, 220.0);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`varying float vA; varying float vMist;
-      void main(){ vec2 c = gl_PointCoord - 0.5; float r2 = dot(c, c); float a = (vMist > 0.5 ? exp(-r2 * 9.0) : step(r2, 0.2)) * vA; if (a < 0.004) discard;
-        gl_FragColor = vec4(vec3(0.9, 0.94, 0.95), a);
+      void main(){ vec2 c = gl_PointCoord - 0.5; float r2 = dot(c, c); float a = (vMist > 0.5 ? exp(-r2 * 9.0) : exp(-r2 * 14.0)) * vA; // soft droplets, not white paper squares if (a < 0.004) discard;
+        gl_FragColor = vec4(vec3(0.72, 0.78, 0.8), a);
         #include <colorspace_fragment>
       }`,
   });

@@ -14,6 +14,7 @@ import { buildRockGeos, unpackGeo, type PackedGeo } from './poiRocks';
 import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
 import { DRAPE_KEYS, drapeOffset } from '@shared/propGround'; // first15
+import { caveRoofTop } from '@shared/sim/caveRoof';
 import { Noise2D } from '@shared/noise';
 import { mulberry32 } from '@shared/rng';
 import { loadAsset } from '../assets/loader';
@@ -112,24 +113,43 @@ function lampMats() {
  * Warm halo sprites on every lantern (one draw call). Kept ≥ ~2.5 px at any distance so lit entrances read from a
  * boat several hundred metres out ("lanterns = cave"), soft flicker per lamp.
  */
+/**
+ * Lantern halos. first15: half the old size, and scaled with darkness: full under the cave rock (aDark = 1), faint in
+ * the open by daylight (uDay from the sun height), so lamps read as lamps at dusk and in the Hollow, not as glowing
+ * balls in the afternoon.
+ */
+const lampDay = { value: 0.6 };
 function lampGlows(xyz: number[]): THREE.Points {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+  const dark = new Float32Array(xyz.length / 3);
+  for (let i = 0; i < dark.length; i++) dark[i] = caveRoofTop(xyz[i * 3], xyz[i * 3 + 2]) > xyz[i * 3 + 1] ? 1 : 0;
+  g.setAttribute('aDark', new THREE.BufferAttribute(dark, 1));
   const m = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: poiUniforms.uTime },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: poiUniforms.uTime, uDay: lampDay },
     vertexShader: /* glsl */`
-      uniform float uTime; varying float vF;
+      uniform float uTime; uniform float uDay; attribute float aDark; varying float vF;
       void main(){
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         float ph = dot(position.xz, vec2(1.7, 2.3));
-        vF = 0.85 + 0.15*sin(uTime*7.0 + ph) * sin(uTime*3.1 + ph*0.7);
-        gl_PointSize = max(1.15 * 700.0 / max(-mv.z, 1.0), 2.5);
+        float night = mix(0.12 + 0.88 * (1.0 - uDay) * (1.0 - uDay), 1.0, aDark);
+        vF = (0.85 + 0.15*sin(uTime*7.0 + ph) * sin(uTime*3.1 + ph*0.7)) * night;
+        gl_PointSize = max(0.58 * (0.55 + 0.45 * night) * 700.0 / max(-mv.z, 1.0), 1.5);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`
       varying float vF;
-      void main(){ float r = length(gl_PointCoord - 0.5)*2.0; float a = exp(-r*r*5.0) * vF; if(a < 0.01) discard; gl_FragColor = vec4(vec3(1.0, 0.62, 0.28)*a*1.4, 1.0); }`,
+      void main(){ float r = length(gl_PointCoord - 0.5)*2.0; float a = exp(-r*r*6.0) * vF; if(a < 0.01) discard; gl_FragColor = vec4(vec3(1.0, 0.62, 0.28)*a*1.2, 1.0); }`,
   });
   const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.name = 'lampGlows'; pts.renderOrder = 4; return pts;
+}
+let sunLight: THREE.DirectionalLight | null = null;
+/** Daylight 0..1 from the scene's sun (the first directional light), for the lantern halos. */
+function updateDaylight(scene: THREE.Object3D | null): void {
+  if (!scene) return;
+  if (!sunLight?.parent) { sunLight = null; scene.traverse((o) => { if (!sunLight && (o as THREE.DirectionalLight).isDirectionalLight) sunLight = o as THREE.DirectionalLight; }); }
+  if (!sunLight) return;
+  const s = sunLight as THREE.DirectionalLight; const d = s.position.clone().sub(s.target.position).normalize();
+  lampDay.value = THREE.MathUtils.smoothstep(d.y, -0.05, 0.3);
 }
 
 // ───────────────────────── system ─────────────────────────
@@ -279,7 +299,7 @@ export function createPois(): PoiSystem {
     update(dt, camera) {
       poiUniforms.uTime.value += dt;
       camera.getWorldPosition(cam); timer += dt;
-      if (cam.distanceToSquared(lastFill) > 25 || timer > 1.5) { refill(); lastFill.copy(cam); timer = 0; }
+      if (cam.distanceToSquared(lastFill) > 25 || timer > 1.5) { refill(); lastFill.copy(cam); timer = 0; let root: THREE.Object3D = group; while (root.parent) root = root.parent; updateDaylight(root); }
     },
   };
 }

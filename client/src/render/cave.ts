@@ -225,9 +225,9 @@ class Boxes {
     this.e.set(pitch, yaw, roll, 'YXZ'); this.q.setFromEuler(this.e);
     this.mats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), this.q, new THREE.Vector3(sx, sy, sz)));
   }
-  mesh(mat: THREE.Material, name: string): THREE.InstancedMesh | null {
+  mesh(mat: THREE.Material, name: string, geo?: THREE.BufferGeometry): THREE.InstancedMesh | null {
     if (!this.mats.length) return null;
-    const g = new THREE.BoxGeometry(1, 1, 1);
+    const g = geo ?? new THREE.BoxGeometry(1, 1, 1);
     const m = new THREE.InstancedMesh(g, mat, this.mats.length);
     this.mats.forEach((mm, i) => m.setMatrixAt(i, mm)); m.computeBoundingSphere(); m.castShadow = true; m.receiveShadow = true; m.name = name;
     return m;
@@ -236,7 +236,7 @@ class Boxes {
 function rnd(seed: number): () => number { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 function buildStructures(group: THREE.Group): void {
-  const wood = new Boxes(), iron = new Boxes(), stone = new Boxes(); const R = rnd(91);
+  const wood = new Boxes(), iron = new Boxes(), stone = new Boxes(), drums = new Boxes(); const R = rnd(91);
   const ropeGeos: THREE.BufferGeometry[] = [];
   // timber sets: two posts + a cap beam (heights clamp under the rock)
   for (const [x, y, z, yaw, hw] of CAVE_TIMBERS) {
@@ -288,7 +288,16 @@ function buildStructures(group: THREE.Group): void {
       }
       if (sp.kind === 'pontoon') {
         const m = Math.max(1, Math.round(L / 1.6));
-        for (let k = 0; k <= m; k++) { const t = k / m; const x = ax + (bx - ax) * t, z = az + (bz - az) * t; for (const sd of [-1, 1]) iron.add(x + cs * sp.w * 0.32 * sd, ay - 0.42, z - sn * sp.w * 0.32 * sd, 0.55, 0.55, 0.55, yaw + R()); }
+        // first15: floats are old oil drums lashed under the deck: lying along it, half sunk, each a little
+        // different in size, spacing, bob and roll (no row of identical cubes)
+        for (let k = 0; k <= m; k++) {
+          const t = Math.min(1, Math.max(0, (k + (R() - 0.5) * 0.35) / m)); const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+          for (const sd of [-1, 1]) {
+            if (R() < 0.08) continue; // one gone
+            const r = 0.27 + R() * 0.06, len = 0.82 + R() * 0.12;
+            drums.add(x + cs * sp.w * (0.3 + R() * 0.05) * sd, ay - 0.5 + (R() - 0.5) * 0.08, z - sn * sp.w * 0.3 * sd, r * 2, len, r * 2, yaw + (R() - 0.5) * 0.25, Math.PI / 2, (R() - 0.5) * 0.12);
+          }
+        }
       }
       if (sp.kind === 'rope') {
         for (const [arr, sd] of [[handA, -1], [handB, 1]] as [THREE.Vector3[], number][]) {
@@ -314,6 +323,7 @@ function buildStructures(group: THREE.Group): void {
   }
   // carved steps over the stair ramp
   for (const st of CAVE_STEPS) stone.add(st.x, st.y - 0.16, st.z, st.w, 0.34, 0.55, st.yaw + (R() - 0.5) * 0.06, 0, (R() - 0.5) * 0.04);
+  { const dm = ironMaterial(); dm.color.setRGB(0.32, 0.3, 0.28); dm.name = 'cave_drums'; const g = new THREE.CylinderGeometry(0.5, 0.5, 1, 14); const mm = drums.mesh(dm, 'cave_drums', g); if (mm) group.add(mm); }
   for (const [b, mat, name] of [[wood, woodMaterial(), 'cave_timber'], [iron, ironMaterial(), 'cave_iron'], [stone, stoneMaterial(), 'cave_steps']] as [Boxes, THREE.Material, string][]) {
     const m = b.mesh(mat, name); if (m) group.add(m);
   }

@@ -706,6 +706,11 @@ function buildHollow(isl: IslandDef): void {
   S.put('@outcrop', -174.4, 36, 1.3, { s: 4.4, sy: 1.1, y: 5.2, noCol: true, clear: 4 });
   S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0.5, sy: 8.1 / 10.5, clear: 6 }); // cave4: lands on the door ledge (cave floor ~0.55), foam and spray visible
   S.put('lantern_post', -186, 44, face(1, 0)); S.put('lantern_post', -186, 28, face(1, 0));
+  // first15: a natural pool edge: low boulders around the plunge pool's rim break its cut bank (none on the ledge side)
+  for (const [a, sc, r] of [[1.75, 0.9, 0.3], [2.35, 0.7, 1.9], [2.85, 1.0, 4.1], [3.4, 0.75, 2.6], [3.95, 0.95, 0.9], [4.5, 0.7, 5.3], [5.05, 0.65, 1.4]] as [number, number, number][]) {
+    const x = -185 + Math.cos(a) * 3.6, z = 37.5 + Math.sin(a) * 3.2;
+    S.put('@outcrop', x, z, r, { s: sc, sy: 0.6, y: Math.max(S.ground(x, z), -0.2) - 0.2 * sc, noCol: true, clear: 0 });
+  }
   const [ax, az] = HOLLOW_STAIR.a; const [bx2] = HOLLOW_STAIR.b;
   const flights = Math.round((bx2 - ax) / 3.6);
   for (let k = 0; k < flights; k++) S.put('stone_steps', ax + k * 3.6, az, -Math.PI / 2, { y: HOLLOW_STAIR.ha + k * 2.4 - 0.05, noCol: true, clear: 3 });
