@@ -294,7 +294,10 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         float ripStrength = mix(0.13, 0.26, dfade) * (0.7 + 0.3*uSeaState) * (1.0 - shallow*0.45) * mix(0.55, 1.15, wpatch) * grazeK;
 
         // --- wakes: accumulated trail (stern wash) ---
-        vec2 wuv = (vBase - uWakeOrigin)/uWakeSize;
+        // vis7: domain-warp the trail lookup by ~1 m of noise so the stamped strip never shows straight, hard sides
+        vec2 wwarp = (vec2(texture2D(uFoamTex, vBase*0.085 + vec2(0.13, 0.71)).g, texture2D(uFoamTex, vBase*0.085 + vec2(0.57, 0.29)).g) - 0.5) * 2.4
+                   + (vec2(texture2D(uFoamTex, vBase*0.31 + vec2(0.41, 0.07)).g, texture2D(uFoamTex, vBase*0.31 + vec2(0.83, 0.52)).g) - 0.5) * 0.7;
+        vec2 wuv = (vBase + wwarp - uWakeOrigin)/uWakeSize;
         float wedge = smoothstep(0.0, 0.06, wuv.x)*smoothstep(1.0, 0.94, wuv.x)*smoothstep(0.0, 0.06, wuv.y)*smoothstep(1.0, 0.94, wuv.y);
         vec4 wk = texture2D(uWakeTex, wuv) * wedge;
         float wTex = 1.5/uWakeRes;
@@ -325,12 +328,13 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
           vec2 qa = vec2(dot(q, tdir), dot(q, vec2(-tdir.y, tdir.x)));
           float bubbles = fbmT(vec2(qa.x*0.045, qa.y*0.9) + vec2(0.37, 0.11));
           // young foam is a solid churned mass; with age it tears into streaks and lace, then dissolves
-          float cover = clamp(wakeFoam*1.2, 0.0, 1.0) * (1.0 - smoothstep(5.0, 9.0, wakeAge));
+          float cover = clamp(wakeFoam*1.2, 0.0, 1.0) * (1.0 - smoothstep(3.0, 7.0, wakeAge)); // vis7: dissolves sooner (was 5..9 s)
           // solid for the first ~1 s behind the transom, then torn by the streak noise
           float solid = 1.0 - smoothstep(0.1, 0.5, wakeAge);
           float thr = 1.0 - pow(cover, 0.75)*mix(0.74, 1.1, solid);
           float n = streak*0.8 + bubbles*0.2;
-          wakeVis = smoothstep(thr - 0.03, thr + 0.1, n) * smoothstep(0.02, 0.2, cover);
+          // vis7: a soft threshold (lace with feathered edges, not cut-out white) and a faded rim where cover is thin
+          wakeVis = smoothstep(thr - 0.1, thr + 0.16, n) * smoothstep(0.04, 0.38, cover);
           // churned texture inside the white: brighter boils, darker bubbly gaps
           float churn = fbmT(vBase*0.31 + vec2(uTime*0.02, 0.0));
           wakeVis *= mix(0.35, 1.0, smoothstep(0.3, 0.7, churn*0.5 + streak*0.5));
@@ -369,13 +373,15 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
             float af = fbmT(vBase*0.55 + vec2(0.21, 0.63));
             float young = 1.0 - smoothstep(Lh*0.6, Lh*1.2 + b2.x*2.2, behind);
             float armAmt = arm * min(spd, 1.0) * young * smoothstep(Lh*0.2, Lh*0.7, behind);
-            float armFoam = smoothstep(0.35, 0.75, armAmt * an * mix(0.6, 1.0, af) * 2.4) * 0.8;
+            // vis7: echelon breakup: short feathered wavelets along the arm (was one continuous solid blade)
+            float ech = smoothstep(0.35, 0.8, fbmT(vec2(behind*0.32, armX*1.3 + behind*0.12) + b.xy*0.007 + float(i)*0.21));
+            float armFoam = smoothstep(0.45, 0.85, armAmt * an * mix(0.6, 1.0, af) * 2.4) * 0.6 * mix(0.15, 1.0, ech);
             kelvin = max(kelvin, armFoam);
             // the arms' wave (normal only) and the transverse waves trailing inside them
             // the arm's wave as a broad soft ridge (a thin steep one mirrors the sky as a ski-track line)
             float rs = 0.7 + max(behind, 0.0)*0.05;
             float ridge = exp(-armX*armX/(rs*rs));
-            kelvinSlope += perp*sign(lat)*(-armX/rs)*ridge*fadeL*min(spd, 1.0)*0.12;
+            kelvinSlope += perp*sign(lat)*(-armX/rs)*ridge*fadeL*min(spd, 1.0)*0.07 * mix(0.4, 1.0, ech); // vis7: 0.12 -> 0.07, broken (read as a sky-lit ski track)
             float inner = smoothstep(0.0, -2.0, armX) * fadeL * spd * smoothstep(0.0, Lh, behind);
             kelvinSlope += dir * cos(behind*1.25) * inner * 0.06;
           }
