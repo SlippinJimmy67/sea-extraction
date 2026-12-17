@@ -13,7 +13,7 @@ import { BTN, SIM_HZ } from '../../shared/sim/types';
 import { baseLayout, syncBaseColliders } from '../../shared/baseLayout';
 import { BOATS } from '../../shared/boats';
 import { ITEMS, totalValue, weaponOf, type ItemStack } from '../../shared/items';
-import { RAID, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
+import { RAID, REFUEL_FULL_S, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
 import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
 import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
 import { createBoat, stepBoat } from '../../shared/sim/boat';
@@ -138,9 +138,18 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   check(Math.hypot(f.vx, f.vz) < BOATS.skiff.maxSpeed * 0.5, `empty tank limps (${Math.hypot(f.vx, f.vz).toFixed(2)} m/s, was ${v0.toFixed(2)})`);
   // Refuel at home.
   sk.fuel = 10; h.run(SIM_HZ * 2);
-  check(sk.fuel! > 10, `refuels at the home dock (${sk.fuel})`);
+  const cap = fuelCap('skiff', sk.up);
+  check(sk.fuel! > 10 && sk.fuel! < 10 + cap * 0.06, `refuels at the home dock, free but slow (${sk.fuel!.toFixed(1)} of ${cap} after 2 s)`);
+  h.run(SIM_HZ * (REFUEL_FULL_S + 1));
+  check(sk.fuel === cap, `empty to full in about ${REFUEL_FULL_S} s at the dock`);
+  // The tank level is persisted per boat: relaunching never hands out a free full tank.
+  sk.fuel = 40;
+  g.prog.onOp(pid, { k: 'setActive', type: 'raft' }); h.run(2);
+  g.prog.onOp(pid, { k: 'setActive', type: 'skiff' }); h.run(2);
+  const sk2 = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  check(sk2.id !== sk.id && sk2.type === 'skiff' && Math.abs(sk2.fuel! - 40) < 1 && prof.prog!.boats.skiff!.fuel !== undefined, `relaunched skiff keeps its tank (${sk2.fuel?.toFixed(1)})`);
   // Sinking loses the boat; one free skiff replacement per day.
-  g.prog.onBoatSunk(sk, pid);
+  g.prog.onBoatSunk(sk2, pid);
   check(!prof.prog!.boats.skiff && prof.prog!.active === 'raft', 'sunk skiff is lost (active back to the raft)');
   g.prog.onOp(pid, { k: 'freeSkiff' }); h.run(2);
   check(!!prof.prog!.boats.skiff && prof.prog!.freeSkiffDay !== '', 'free daily skiff replacement');

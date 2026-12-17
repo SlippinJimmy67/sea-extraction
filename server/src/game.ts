@@ -1045,6 +1045,7 @@ export class GameServer {
         const old = w.boats.get(c.homeBoat);
         if (old && old.owner === pid) {
           if (old.seats.some((x) => x) || [...w.players.values()].some((q) => q.boat === old.id) || Math.hypot(old.x - sp.bx, old.z - sp.bz) > 80) return false;
+          this.prog.storeFuel(old, c.profile);
           const hold = this.holds.get(old.id); if (hold) for (const s of hold) if (s) addToList(c.profile.stash, s);
           this.holds.delete(old.id); this.boatAge.delete(old.id); w.removeBoat(old.id);
         }

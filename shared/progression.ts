@@ -124,7 +124,13 @@ export function usedInAll(itemId: string): string[] {
 /** Current profile schema. 1 = round-1 (token-less), 2 = round-2 (token, stash, stats), 3 = progression. */
 export const PROFILE_SCHEMA = 3;
 
-export interface OwnedBoat { up: Upgrades; }
+export interface OwnedBoat {
+  up: Upgrades;
+  /** Fuel left in the tank (s at full throttle); missing = full. Persisted so relaunching never fills it for free. */
+  fuel?: number;
+}
+/** Free refuelling at your own dock: an empty tank fills in this many seconds (while you unload, stash and craft). */
+export const REFUEL_FULL_S = 60;
 export interface RaidLogEntry {
   /** Wall-clock ms. */
   t: number;
@@ -208,7 +214,11 @@ export function migrateProfile(p: MigratableProfile): void {
   };
   for (const part of BASE_PARTS) prog.base[part] = clampInt(raw.base?.[part], 0, 3, 0);
   if (raw.boats && typeof raw.boats === 'object') {
-    for (const [t, b] of Object.entries(raw.boats)) if (isBoatType(t)) prog.boats[t] = { up: cleanUpgrades((b as OwnedBoat | undefined)?.up) };
+    for (const [t, b] of Object.entries(raw.boats)) {
+      if (!isBoatType(t)) continue;
+      const o = b as OwnedBoat | undefined; const f = Number(o?.fuel);
+      prog.boats[t] = { up: cleanUpgrades(o?.up), ...(o?.fuel !== undefined && Number.isFinite(f) ? { fuel: Math.max(0, Math.round(f)) } : {}) };
+    }
   }
   if (from < 3) {
     // Round-1/2 profiles listed unlocked boats in `boats`: they own those (no upgrades yet).

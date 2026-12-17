@@ -13,12 +13,12 @@ import { ITEMS, totalValue, type ItemStack } from '../../shared/items';
 import { BOATS, BOAT_TYPES, type BoatType } from '../../shared/boats';
 import {
   BOAT_OFFERS, BOAT_SLOTS, CONTRACT_BY_ID, DAILY_POOL, NO_UPGRADES, STARTER, UPGRADE_MAX, boatDef, boatName, boatSlots, contractText, dailyFor, dayKey,
-  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost,
+  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost, REFUEL_FULL_S,
   type BoatSlot, type ContractEvent, type ContractView, type ProgEvent, type ProgOp, type ProgProfile, type ProgView, type Station,
 } from '../../shared/progression';
 import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe, type BasePart } from '../../shared/crafting';
 import { baseLayout, nearStation, syncBaseColliders, clearBaseColliders, STATION_REACH } from '../../shared/baseLayout';
-import { extractAt, lootProvider } from '../../shared/sim/lootSpots';
+import { lootProvider } from '../../shared/sim/lootSpots';
 const extractPointOf = (home: string) => lootProvider().extractPoints().find((e) => e.home === home) ?? null;
 import { SIM_HZ, type BoatState } from '../../shared/sim/types';
 import type { ServerMsg } from '../../shared/protocol';
@@ -185,7 +185,12 @@ export class ProgressionServer {
     b.up = o ? packUpgrades(o.up) : 0; if (!b.up) delete b.up;
     const def = boatDef(b);
     b.hull = def.hull;
-    if (def.motor) b.fuel = fuelCap(b.type, b.up); else delete b.fuel;
+    if (def.motor) { const cap = fuelCap(b.type, b.up); b.fuel = Math.min(cap, o?.fuel ?? cap); } else delete b.fuel;
+  }
+  /** Remember the live home boat's tank on the profile (relaunch / reconnect keep it). */
+  storeFuel(b: BoatState, profile: Profile): void {
+    const o = profile.prog?.boats[b.type]; if (!o || b.fuel === undefined) return;
+    o.fuel = Math.round(b.fuel);
   }
 
   // ───────────────────────── requests ─────────────────────────
@@ -321,12 +326,15 @@ export class ProgressionServer {
         this.h.removeBoat(id);
       }
     }
-    // Refuel motor boats tied up at your own dock.
+    // Refuel motor boats tied up at your own dock: free but slow (empty → full in REFUEL_FULL_S), and the tank level is
+    // kept on the profile so relaunching or reconnecting never hands out a free full tank.
     if (t % 30 === 0) {
       for (const c of this.h.humans()) {
         const b = this.h.homeBoat(c.pid); if (!b || b.fuel === undefined) continue;
         const cap = fuelCap(b.type, b.up);
-        if (b.fuel < cap && extractAt(c.profile.home, b.x, b.z)) b.fuel = Math.min(cap, b.fuel + 15);
+        const ex = extractPointOf(c.profile.home);
+        if (b.fuel < cap && ex && Math.hypot(b.x - ex.x, b.z - ex.z) < ex.r + 8) b.fuel = Math.min(cap, b.fuel + (cap / REFUEL_FULL_S) * 0.5);
+        this.storeFuel(b, c.profile);
       }
     }
     // Bases: ray blockers for built walls / gate (cover), broadcast states.
