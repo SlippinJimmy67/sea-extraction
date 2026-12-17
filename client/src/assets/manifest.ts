@@ -136,6 +136,33 @@ export type AssetKey =
   | 'rig_crane'
   | 'rock_coast'
   | 'rock_small'
+  | 'freighter_bow'
+  | 'freighter_stern'
+  | 'rig_column'
+  | 'rig_brace'
+  | 'rig_girder'
+  | 'rig_derrick'
+  | 'rig_helipad'
+  | 'rig_module'
+  | 'rig_flare'
+  | 'rig_ladder'
+  | 'rig_landing'
+  | 'rig_pipes'
+  | 'container'
+  | 'boardwalk'
+  | 'stone_house'
+  | 'adit_frame'
+  | 'hoist'
+  | 'timber_frame'
+  | 'palisade'
+  | 'cave_mouth'
+  | 'tarp_camp'
+  | 'campfire'
+  | 'mine_rails'
+  | 'mine_cart'
+  | 'stone_steps'
+  | 'sandbag_wall'
+  | 'dinghy'
   | 'amb_seagulls_1'
   | 'amb_seagulls_2'
   | 'amb_wave_crash'
@@ -329,6 +356,33 @@ export const MANIFEST: Record<AssetKey, AssetEntry> = {
   rig_crane: {"url":"assets/buildings/rig_crane.glb","kind":"model","category":"buildings","label":"rig crane","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[1.66,9.062,8.2],"bounds":{"min":[-0.8,0,-1.1],"max":[0.86,9.062,7.1]}},
   rock_coast: {"url":"assets/props/rock_coast.glb","kind":"model","category":"props","label":"rock coast","source":"polyhaven","scale":1,"offset":[0,0,0],"rotationY":0,"size":[4.883,1.373,10.441],"bounds":{"min":[-2.444,0.007,-5.221],"max":[2.439,1.38,5.22]}},
   rock_small: {"url":"assets/props/rock_small.glb","kind":"model","category":"props","label":"rock small","source":"polyhaven","scale":1,"offset":[0,0,0],"rotationY":0,"size":[4.622,0.513,3.871],"bounds":{"min":[-2.309,0,-1.934],"max":[2.313,0.513,1.937]}},
+  freighter_bow: {"url":"assets/buildings/freighter_bow.glb","kind":"model","category":"buildings","label":"freighter bow","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[11,20,32.05],"bounds":{"min":[-5.5,0,0.35],"max":[5.5,20,32.4]}},
+  freighter_stern: {"url":"assets/buildings/freighter_stern.glb","kind":"model","category":"buildings","label":"freighter stern","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[12.727,24.005,26.325],"bounds":{"min":[-6.363,0,-27],"max":[6.363,24.005,-0.675]}},
+  rig_column: {"url":"assets/buildings/rig_column.glb","kind":"model","category":"buildings","label":"rig column","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.923,12,3.029],"bounds":{"min":[-1.398,0,-1.52],"max":[1.525,12,1.508]}},
+  rig_brace: {"url":"assets/buildings/rig_brace.glb","kind":"model","category":"buildings","label":"rig brace","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[18.323,9.751,1.2],"bounds":{"min":[-9.162,0.072,-0.6],"max":[9.162,9.823,0.6]}},
+  rig_girder: {"url":"assets/buildings/rig_girder.glb","kind":"model","category":"buildings","label":"rig girder","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[18,1.4,0.8],"bounds":{"min":[-9,-1.4,-0.4],"max":[9,0,0.4]}},
+  rig_derrick: {"url":"assets/buildings/rig_derrick.glb","kind":"model","category":"buildings","label":"rig derrick","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[9.2,38.15,9.2],"bounds":{"min":[-4.6,0,-4.6],"max":[4.6,38.15,4.6]}},
+  rig_helipad: {"url":"assets/buildings/rig_helipad.glb","kind":"model","category":"buildings","label":"rig helipad","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[18.518,4.062,18.693],"bounds":{"min":[-9.259,-3.662,-9.346],"max":[9.259,0.4,9.346]}},
+  rig_module: {"url":"assets/buildings/rig_module.glb","kind":"model","category":"buildings","label":"rig module","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[9.2,6.4,6.2],"bounds":{"min":[-4.6,0,-3.1],"max":[4.6,6.4,3.1]}},
+  rig_flare: {"url":"assets/buildings/rig_flare.glb","kind":"model","category":"buildings","label":"rig flare","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.41,14.107,22.454],"bounds":{"min":[-1.205,-0.107,-0.054],"max":[1.205,14,22.4]}},
+  rig_ladder: {"url":"assets/buildings/rig_ladder.glb","kind":"model","category":"buildings","label":"rig ladder","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[0.85,6.025,0.499],"bounds":{"min":[-0.425,0,-0.024],"max":[0.425,6.025,0.475]}},
+  rig_landing: {"url":"assets/buildings/rig_landing.glb","kind":"model","category":"buildings","label":"rig landing","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[10.052,5.274,3.525],"bounds":{"min":[-5.026,-4.2,-1.6],"max":[5.026,1.074,1.925]}},
+  rig_pipes: {"url":"assets/buildings/rig_pipes.glb","kind":"model","category":"buildings","label":"rig pipes","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[6.2,1.943,1.8],"bounds":{"min":[-3.1,0,-0.9],"max":[3.1,1.943,0.9]}},
+  container: {"url":"assets/buildings/container.glb","kind":"model","category":"buildings","label":"container","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.48,2.63,6.17],"bounds":{"min":[-1.24,-0.005,-3.05],"max":[1.24,2.625,3.12]}},
+  boardwalk: {"url":"assets/buildings/boardwalk.glb","kind":"model","category":"buildings","label":"boardwalk","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.317,5.146,4.005],"bounds":{"min":[-1.158,-4.645,-2],"max":[1.159,0.501,2.005]}},
+  stone_house: {"url":"assets/buildings/stone_house.glb","kind":"model","category":"buildings","label":"stone house","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[6.5,4.826,5.727],"bounds":{"min":[-3.25,0,-2.815],"max":[3.25,4.826,2.912]}},
+  adit_frame: {"url":"assets/buildings/adit_frame.glb","kind":"model","category":"buildings","label":"adit frame","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[3.781,3.604,5.531],"bounds":{"min":[-1.85,-0.004,-5.05],"max":[1.931,3.6,0.481]}},
+  hoist: {"url":"assets/buildings/hoist.glb","kind":"model","category":"buildings","label":"hoist","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[5.103,30.867,5.239],"bounds":{"min":[-2.552,-24,-2.9],"max":[2.552,6.867,2.339]}},
+  timber_frame: {"url":"assets/buildings/timber_frame.glb","kind":"model","category":"buildings","label":"timber frame","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.9,4.2,0.28],"bounds":{"min":[-1.45,0,-0.14],"max":[1.45,4.2,0.14]}},
+  palisade: {"url":"assets/buildings/palisade.glb","kind":"model","category":"buildings","label":"palisade","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[4.1,3.232,0.413],"bounds":{"min":[-2.05,-0.3,-0.163],"max":[2.05,2.932,0.25]}},
+  cave_mouth: {"url":"assets/buildings/cave_mouth.glb","kind":"model","category":"buildings","label":"cave mouth","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[5.4,5.8,6],"bounds":{"min":[-2.7,0,-3.2],"max":[2.7,5.8,2.8]}},
+  tarp_camp: {"url":"assets/props/tarp_camp.glb","kind":"model","category":"props","label":"tarp camp","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[3.46,2.051,3.176],"bounds":{"min":[-1.73,-0.05,-1.588],"max":[1.73,2.001,1.588]}},
+  campfire: {"url":"assets/props/campfire.glb","kind":"model","category":"props","label":"campfire","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.015,0.643,1.968],"bounds":{"min":[-1.008,-0.148,-0.808],"max":[1.007,0.495,1.16]}},
+  mine_rails: {"url":"assets/props/mine_rails.glb","kind":"model","category":"props","label":"mine rails","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[1.4,0.2,6],"bounds":{"min":[-0.7,0,-3],"max":[0.7,0.2,3]}},
+  mine_cart: {"url":"assets/props/mine_cart.glb","kind":"model","category":"props","label":"mine cart","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[1,1.095,1.5],"bounds":{"min":[-0.5,0.03,-0.75],"max":[0.5,1.125,0.75]}},
+  stone_steps: {"url":"assets/props/stone_steps.glb","kind":"model","category":"props","label":"stone steps","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[2.452,2.4,3.63],"bounds":{"min":[-1.205,0,-3.615],"max":[1.247,2.4,0.015]}},
+  sandbag_wall: {"url":"assets/props/sandbag_wall.glb","kind":"model","category":"props","label":"sandbag wall","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[3.094,0.845,0.528],"bounds":{"min":[-1.542,0.01,-0.304],"max":[1.552,0.855,0.225]}},
+  dinghy: {"url":"assets/props/dinghy.glb","kind":"model","category":"props","label":"dinghy","source":"saltwake-procedural","scale":1,"offset":[0,0,0],"rotationY":0,"size":[3.232,0.728,3.61],"bounds":{"min":[-1.616,0,-1.81],"max":[1.616,0.728,1.8]}},
   amb_seagulls_1: {"url":"assets/audio/amb_seagulls_1.ogg","kind":"audio","category":"audio","label":"amb_seagulls_1","source":"oga-solo-seagull","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.5,"loop":false,"positional":true,"duration":3.89},
   amb_seagulls_2: {"url":"assets/audio/amb_seagulls_2.ogg","kind":"audio","category":"audio","label":"amb_seagulls_2","source":"oga-solo-seagull","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.5,"loop":false,"positional":true,"duration":4.82},
   amb_wave_crash: {"url":"assets/audio/amb_wave_crash.ogg","kind":"audio","category":"audio","label":"amb_wave_crash","source":"oga-beach-ocean-waves","scale":1,"offset":[0,0,0],"rotationY":0,"volume":0.6,"loop":false,"positional":true,"duration":4},

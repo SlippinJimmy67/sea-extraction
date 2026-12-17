@@ -46,7 +46,7 @@ export const ISLANDS: IslandDef[] = [
   // Homesteads (player bases) on the outer ring
   ...Array.from({ length: 8 }, (_, i): IslandDef => {
     const a = (i / 8) * Math.PI * 2 + Math.PI / 8; const r = 900;
-    return { id: `home_${i}`, name: `Homestead ${i + 1}`, kind: 'homestead', tier: 0, x: Math.cos(a) * r, z: Math.sin(a) * r, radius: 38, peak: 4.5, stretch: 1.3, rot: a, seed: 100 + i };
+    return { id: `home_${i}`, name: `Homestead ${i + 1}`, kind: 'homestead', tier: 0, x: Math.cos(a) * r, z: Math.sin(a) * r, radius: 38, peak: 4.5, stretch: 1.3, rot: a + Math.PI, seed: 100 + i };
   }),
 ];
 
@@ -56,7 +56,9 @@ export const SEABED = -36;
 
 // ───────────────────────── shape primitives ─────────────────────────
 interface Ell { x: number; z: number; rx: number; rz: number; rot?: number; }
-interface Cut extends Ell { depth: number; }
+interface Cut extends Ell { depth: number; /** bank width scale (1 = soft 20 m banks; small = steep walls) */ bank?: number; }
+/** Carved/filled ramp (stair notch): ground follows a straight incline from a (height ha) to b (hb) within half-width w. */
+interface RampDef { a: [number, number]; b: [number, number]; ha: number; hb: number; w: number; }
 interface PathDef { pts: [number, number][]; width: number; }
 
 interface Shape {
@@ -71,6 +73,7 @@ interface Shape {
   coastNoise: number;
   /** Dirt paths (local coords) — painted by the splat shader, kept clear of vegetation, gently smoothed. */
   paths: PathDef[];
+  ramps: RampDef[];
 }
 
 /** Island-local coordinates: rotation by `rot`, so shapes can be authored axis-aligned. */
@@ -79,6 +82,7 @@ function toLocal(isl: IslandDef, x: number, z: number): [number, number] {
   const c = Math.cos(isl.rot), s = Math.sin(isl.rot);
   return [dx * c + dz * s, -dx * s + dz * c];
 }
+export function islandById(id: string): IslandDef | undefined { return ISLANDS.find((i) => i.id === id); }
 export function toWorld(isl: IslandDef, lx: number, lz: number): [number, number] {
   const c = Math.cos(isl.rot), s = Math.sin(isl.rot);
   return [isl.x + lx * c - lz * s, isl.z + lx * s + lz * c];
@@ -130,7 +134,7 @@ function polyDist(pts: [number, number][], px: number, pz: number): [number, num
 
 // ───────────────────────── authored island shapes ─────────────────────────
 function baseShape(over: Partial<Shape> & { land: Ell[] }): Shape {
-  return { cuts: [], blend: 18, beachW: 18, beachTop: 1.6, shelfW: 30, shelfSlope: 0.06, dropSlope: 0.45, coastNoise: 1, paths: [], ...over };
+  return { cuts: [], blend: 18, beachW: 18, beachTop: 1.6, shelfW: 30, shelfSlope: 0.06, dropSlope: 0.45, coastNoise: 1, paths: [], ramps: [], ...over };
 }
 
 // The Hollow — designed in world-aligned local coords (rot 0). North = -Z.
@@ -138,6 +142,11 @@ const HOLLOW_SUMMIT: [number, number] = [12, -18];
 const HOLLOW_SINK: [number, number] = [2, -30];
 const HOLLOW_RAVINE: [number, number][] = [[-6, -62], [-8, -100], [-24, -132], [-22, -164], [-14, -204]];
 const HOLLOW_INLET: Cut = { x: 30, z: 158, rx: 11, rz: 34, depth: -5.5 };
+/** Sea-arch tunnel: a steep-walled channel running north under the arch rock (roof is a mesh, see shared/pois.ts). */
+const HOLLOW_TUNNEL: Cut = { x: 30, z: 108, rx: 8.5, rz: 26, depth: -5, bank: 0.25 };
+/** Smugglers' Stair: plunge pool under the waterfall + a stone stair cut up the back-beach scarp. */
+const HOLLOW_POOL: Cut = { x: -183, z: 36, rx: 6, rz: 5, depth: -1.2, bank: 0.35 };
+export const HOLLOW_STAIR: RampDef = { a: [-188, 58], b: [-166.4, 58], ha: 1.6, hb: 16, w: 1.5 };
 
 const SHAPES: Record<string, Shape> = {
   hollow: baseShape({
@@ -147,7 +156,8 @@ const SHAPES: Record<string, Shape> = {
       { x: 95, z: 95, rx: 85, rz: 62, rot: 0.6 },     // south-east shoulder
       { x: 130, z: -95, rx: 55, rz: 45 },             // north-east headland
     ],
-    cuts: [HOLLOW_INLET, { x: -14, z: -196, rx: 16, rz: 22, depth: -3 }],
+    cuts: [HOLLOW_INLET, HOLLOW_TUNNEL, HOLLOW_POOL, { x: -14, z: -196, rx: 16, rz: 22, depth: -3 }],
+    ramps: [HOLLOW_STAIR],
     blend: 40, beachW: 26, beachTop: 1.8, shelfW: 26, shelfSlope: 0.08, dropSlope: 0.55, coastNoise: 1.4,
     paths: [
       { pts: [[-205, 50], [-180, 40], [-150, 20], [-115, -5], [-80, -20], [-45, -28], [-10, -34]], width: 3 },
@@ -183,6 +193,7 @@ const SHAPES: Record<string, Shape> = {
       { x: 70, z: 30, rx: 70, rz: 12, rot: -0.25 },
       { x: -10, z: 52, rx: 48, rz: 10, rot: 0.3 },
       { x: 110, z: -40, rx: 30, rz: 9, rot: 0.5 },
+      { x: 14, z: 10, rx: 30, rz: 11, rot: 0 },        // bank the freighter bow ran up on
     ],
     blend: 10, beachW: 30, beachTop: 2.0, shelfW: 120, shelfSlope: 0.025, dropSlope: 0.25, coastNoise: 0.7,
   }),
@@ -228,12 +239,13 @@ for (let i = 0; i < 8; i++) {
   SHAPES[`home_${i}`] = baseShape({
     land: [
       { x: 4, z: 0, rx: 40, rz: 32 },
-      { x: 26, z: -24 + (i % 2) * 48, rx: 22, rz: 14, rot: (i % 2 ? -0.5 : 0.5) }, // headland sheltering the cove
+      { x: 20, z: (i % 2 ? -34 : 34), rx: 22, rz: 12, rot: (i % 2 ? 0.5 : -0.5) }, // headland sheltering the cove
       { x: -18, z: 10 - (i % 3) * 8, rx: 26, rz: 22 },
     ],
-    cuts: [{ x: 40, z: (i % 2 ? -6 : 6), rx: 16, rz: 11, depth: -3.2 }],
+    // dock cove off to one side of the centre-facing beach (the spawn walks straight out over the gentle beach)
+    cuts: [{ x: 38, z: (i % 2 ? -18 : 18), rx: 15, rz: 10, depth: -3.2 }],
     blend: 14, beachW: 14, beachTop: 1.4, shelfW: 30, shelfSlope: 0.05, dropSlope: 0.4, coastNoise: 0.7,
-    paths: [{ pts: [[30, (i % 2 ? -4 : 4)], [14, 0], [-4, 0]], width: 2.2 }],
+    paths: [{ pts: [[26, (i % 2 ? -15 : 15)], [12, 4 * (i % 2 ? -1 : 1)], [-4, 0]], width: 2.2 }],
   });
 }
 
@@ -254,16 +266,18 @@ const PAD_SPECS: PadSpec[] = [
   { islandId: 'village', name: 'Saltmarsh Village', lx: 10, lz: -22, radius: 26, height: 1.8 },
   { islandId: 'village', name: 'Saltmarsh Pier', lx: -10, lz: 22, radius: 14, height: -1.4 },
   { islandId: 'village', name: 'Garrison Hut', lx: 125, lz: 8, radius: 12, height: 2.6 },
-  { islandId: 'wrecks', name: 'Beached Freighter', lx: 20, lz: 10, radius: 30, height: -0.6 },
+  { islandId: 'wrecks', name: 'Beached Freighter', lx: 16, lz: 10, radius: 19, height: 0.75 },
   { islandId: 'wrecks', name: 'Salvage Camp', lx: -70, lz: -18, radius: 10 },
   { islandId: 'lighthouse', name: 'Gull Rock Lighthouse', lx: 6, lz: -4, radius: 10, height: 27 },
   { islandId: 'lighthouse', name: 'Gull Rock Landing', lx: -66, lz: 70, radius: 6, height: 1.2 },
+  { islandId: 'lighthouse', name: "Keeper's Cottage", lx: -12, lz: 12, radius: 5 },
+  { islandId: 'hollow', name: 'Mine Adit Mouth', lx: 154, lz: 18, radius: 3, height: 3.0 },
   { islandId: 'cay_a', name: 'Driftwood Camp', lx: -8, lz: 2, radius: 6 },
   { islandId: 'cay_b', name: 'Palm Cay Shack', lx: 6, lz: -6, radius: 6 },
   { islandId: 'cay_c', name: 'Bone Cay Wreckage', lx: 12, lz: 0, radius: 6 },
   ...Array.from({ length: 8 }, (_, i): PadSpec[] => [
     { islandId: `home_${i}`, name: `Homestead ${i + 1} Base`, lx: -6, lz: 0, radius: 15, height: 3.6 },
-    { islandId: `home_${i}`, name: `Homestead ${i + 1} Dock`, lx: 42, lz: (i % 2 ? -6 : 6), radius: 7, height: -3.2 },
+    { islandId: `home_${i}`, name: `Homestead ${i + 1} Dock`, lx: 42, lz: (i % 2 ? -19 : 19), radius: 4, height: -3.2 },
   ]).flat(),
 ];
 
@@ -357,12 +371,22 @@ function islandRaw(rt: IslandRT, x: number, z: number): number {
   }
   // carved water (coves / lagoons / inlets) — smooth banks
   for (const c of sh.cuts) {
-    const dc = sdEll(c, lx, lz) + noiseB.noise(x * 0.06, z * 0.06) * 1.5;
-    if (dc < 14) {
-      const bank = smoothstep(-6, 14, dc); // 0 in the cut, 1 outside
+    const bk = c.bank ?? 1;
+    const dc = sdEll(c, lx, lz) + noiseB.noise(x * 0.06, z * 0.06) * 1.5 * bk;
+    if (dc < 14 * bk) {
+      const bank = smoothstep(-6 * bk, 14 * bk, dc); // 0 in the cut, 1 outside
       const bottom = c.depth + noise.fbm(x * 0.05, z * 0.05, 2) * 0.3;
-      const target = lerp(bottom, Math.min(h, 1.2 + dc * 0.1), smoothstep(-6, 0, dc));
+      const target = lerp(bottom, Math.min(h, 1.2 + dc * 0.1 / bk), smoothstep(-6 * bk, 0, dc));
       h = Math.min(h, lerp(target, h, bank));
+    }
+  }
+  // carved stair ramps
+  for (const r of sh.ramps) {
+    const [d, t] = segDist(lx, lz, r.a[0], r.a[1], r.b[0], r.b[1]);
+    if (d < r.w + 4) {
+      const rh = lerp(r.ha, r.hb, t);
+      const k = 1 - smoothstep(r.w, r.w + 4, d);
+      h = lerp(h, rh, k);
     }
   }
   // dirt paths: soften local bumps a little
@@ -611,11 +635,11 @@ function entrance(id: HollowEntrance['id'], name: string, lx: number, lz: number
 }
 /** Five cave entrances of The Hollow (world coords; y = ground/sea height at the mouth). */
 export const HOLLOW_ENTRANCES: HollowEntrance[] = [
-  entrance('sea_arch', 'Sea Arch', HOLLOW_INLET.x, HOLLOW_INLET.z - HOLLOW_INLET.rz + 4, 0),
+  entrance('sea_arch', 'Sea Arch', HOLLOW_INLET.x, 128, 0),
   entrance('sinkhole', 'Sinkhole', HOLLOW_SINK[0], HOLLOW_SINK[1]),
-  entrance('mine_adit', 'Mine Adit', 163, 18),
+  entrance('mine_adit', 'Mine Adit', 154, 18),
   entrance('ravine_crack', 'Ravine Crack', -9, -104),
-  entrance('smugglers_stair', "Smugglers' Stair", -184, 48),
+  entrance('smugglers_stair', "Smugglers' Stair", -180, 36),
 ];
 
 // ───────────────────────── fast cached sampler ─────────────────────────

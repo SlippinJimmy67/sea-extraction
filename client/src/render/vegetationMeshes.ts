@@ -15,7 +15,7 @@ const TEX = './assets/textures/terrain/';
 const UP = new THREE.Vector3(0, 1, 0);
 
 export interface Part { geometry: THREE.BufferGeometry; material: THREE.Material; shadow: boolean; }
-export interface ModelLods { hi: Part[]; lo: Part[]; }
+export interface ModelLods { hi: Part[]; lo: Part[]; /** very cheap far model (trees only) */ far?: Part[]; }
 
 // ───────────────────────── geometry helpers ─────────────────────────
 interface Build { pos: number[]; nor: number[]; uv: number[]; col: number[]; wind: number[]; idx: number[]; }
@@ -123,8 +123,8 @@ function palmBarkTex(): THREE.Texture {
   return canvasTex(128, 256, (g) => {
     const img = g.createImageData(128, 256);
     for (let y = 0; y < 256; y++) for (let x = 0; x < 128; x++) {
-      const ring = (y % 32) / 32; // leaf-scar rings
-      const scar = Math.pow(Math.max(0, 1 - Math.abs(ring - 0.08) * 9), 2);
+      const ring = ((y + nz.noise(x * 0.05, y * 0.02) * 6) % 32) / 32; // leaf-scar rings (wobbly, low contrast)
+      const scar = Math.pow(Math.max(0, 1 - Math.abs(ring - 0.08) * 9), 2) * 0.55;
       const fib = nz.noise(x * 0.5, y * 0.04) * 0.5 + nz.noise(x * 0.12, y * 0.2) * 0.3;
       const v = 0.62 + fib * 0.18 - scar * 0.35 + (ring > 0.1 ? (ring - 0.1) * 0.12 : 0);
       const k = (y * 128 + x) * 4;
@@ -173,7 +173,17 @@ function windify(m: THREE.MeshStandardMaterial, key: string, sway: number, flutt
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <normal_fragment_begin>', NO_FLIP_NORMALS)
         // thin foliage: mostly diffuse; damp sky/sun-disc reflections that wash leaves out when back-lit
-        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= 0.2; reflectedLight.directSpecular *= 0.35;');
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+          reflectedLight.indirectSpecular *= 0.2; reflectedLight.directSpecular *= 0.35;
+          #if NUM_DIR_LIGHTS > 0
+          { // thin-leaf light transmission: back-lit fronds glow warm green instead of reading as black cut-outs
+            vec3 Lv = directionalLights[0].direction; vec3 Vv = normalize(vViewPosition);
+            float through = pow(max(0.0, dot(-Vv, Lv)), 3.0);
+            float backFace = max(0.0, -dot(normal, Lv));
+            reflectedLight.indirectDiffuse += directionalLights[0].color * diffuseColor.rgb * vec3(1.05, 1.15, 0.55) * (0.32 * through + 0.16 * backFace);
+          }
+          #endif
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * 0.035;`);
     }
     sh.uniforms.uTime = vegUniforms.uTime; sh.uniforms.uWind = vegUniforms.uWind;
     sh.vertexShader = sh.vertexShader
@@ -199,7 +209,7 @@ function windify(m: THREE.MeshStandardMaterial, key: string, sway: number, flutt
 }
 
 /** World-space triplanar rock material (matches the terrain cliffs), moss on top, wet near the sea. */
-function rockMaterial(): THREE.MeshStandardMaterial {
+export function rockMaterial(): THREE.MeshStandardMaterial {
   const d = loader.load(TEX + 'rock_diff.jpg'); d.wrapS = d.wrapT = THREE.RepeatWrapping; d.colorSpace = THREE.SRGBColorSpace;
   const nmap = loader.load(TEX + 'rock_nor.jpg'); nmap.wrapS = nmap.wrapT = THREE.RepeatWrapping;
   const g = loader.load(TEX + 'grass_diff.jpg'); g.wrapS = g.wrapT = THREE.RepeatWrapping; g.colorSpace = THREE.SRGBColorSpace;
@@ -222,7 +232,11 @@ function rockMaterial(): THREE.MeshStandardMaterial {
         float s = 1.0 / 3.5;
         vec2 ux = vRW.zy * s, uy = vRW.xz * s, uz = vRW.xy * s;
         vec3 c = texture2D(tRD, ux).rgb * tw.x + texture2D(tRD, uy).rgb * tw.y + texture2D(tRD, uz).rgb * tw.z;
-        c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.42) * vec3(0.95, 0.92, 0.88);
+        // vColor: r = tone (> 1.5 flags the cool grey basalt variant), g = moss allowance, b = ambient darkening
+        float basalt = step(1.5, vColor.r); float tone = vColor.r - basalt * 1.25;
+        float rl = dot(c, vec3(0.3, 0.59, 0.11));
+        c = mix(vec3(rl), c, 0.42) * vec3(0.95, 0.92, 0.88);
+        c = mix(c, vec3(rl) * vec3(0.66, 0.68, 0.7), basalt * 0.85);
         vec3 nx = texture2D(tRN, ux).xyz * 2.0 - 1.0, ny = texture2D(tRN, uy).xyz * 2.0 - 1.0, nz = texture2D(tRN, uz).xyz * 2.0 - 1.0;
         nx = vec3(nx.xy + N.zy, abs(nx.z) * N.x); ny = vec3(ny.xy + N.xz, abs(ny.z) * N.y); nz = vec3(nz.xy + N.xy, abs(nz.z) * N.z);
         gRockN = normalize(nx.zyx * tw.x + ny.xzy * tw.y + nz.xyz * tw.z);
@@ -230,7 +244,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
         c = mix(c, texture2D(tMoss, vRW.xz / 3.0).rgb * 0.8, moss);
         float wet = 1.0 - smoothstep(0.1, 0.9, vRW.y);
         c *= mix(1.0, 0.55, wet);
-        c *= mix(0.6, 1.0, smoothstep(-0.4, 0.6, vRW.y - vColor.b * 0.0)) * (0.75 + 0.25 * vColor.r);
+        c *= mix(0.6, 1.0, smoothstep(-0.4, 0.6, vRW.y)) * (0.75 + 0.25 * tone) * clamp(vColor.b, 0.0, 1.2);
         diffuseColor.rgb = c;`)
       .replace('#include <color_fragment>', '')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.85, 0.35, 1.0 - smoothstep(0.1, 0.9, vRW.y));')
@@ -270,18 +284,18 @@ export function vegMaterials(): Mats {
 // ───────────────────────── models ─────────────────────────
 const WHITE = new THREE.Color(1, 1, 1);
 
-function palm(seed: number, lo: boolean): Part[] {
+function palm(seed: number, lo: boolean, far = false): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
-  const H = 8 + r() * 3.5; const lean = 1.2 + r() * 2.2; const bend = 0.6 + r() * 0.8;
+  const H = 7 + r() * 5; const lean = 0.6 + r() * 3.4; const bend = 0.4 + r() * 1.2; const sCurve = r() < 0.4 ? 0.5 + r() * 0.7 : 0;
   const trunk = newBuild();
-  const segs = lo ? 5 : 12; const pts: THREE.Vector3[] = []; const rad: number[] = [];
+  const segs = far ? 3 : lo ? 5 : 12; const pts: THREE.Vector3[] = []; const rad: number[] = [];
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
-    pts.push(new THREE.Vector3(lean * Math.pow(t, 1.6 + bend * 0.5), H * t, Math.sin(t * 3.1 + seed) * 0.15 * t));
-    rad.push(0.17 + 0.11 * Math.pow(1 - t, 3) - 0.03 * t);
+    pts.push(new THREE.Vector3(lean * Math.pow(t, 1.3 + bend * 0.6) - sCurve * Math.sin(t * Math.PI) * 0.6, H * t, Math.sin(t * 3.1 + seed) * 0.22 * t));
+    rad.push(0.15 + 0.1 * Math.pow(1 - t, 3) + 0.12 * Math.pow(1 - t, 14) - 0.025 * t);
   }
   const top = pts[pts.length - 1];
-  tube(trunk, pts, rad, lo ? 5 : 8, 1 / 2.2, WHITE, (p) => [Math.pow(p.y / H, 2), 0]);
+  tube(trunk, pts, rad, far ? 4 : lo ? 5 : 8, 1 / 2.2, WHITE, (p) => [Math.pow(p.y / H, 2), 0]);
   if (!lo) { // coconut cluster + frond bases
     const nut = new THREE.Color(0.32, 0.3, 0.16);
     for (let k = 0; k < 4; k++) {
@@ -290,12 +304,12 @@ function palm(seed: number, lo: boolean): Part[] {
     }
   }
   const leaves = newBuild();
-  const nF = lo ? 7 : 13; const green = new THREE.Color(1, 1, 1);
+  const nF = far ? 6 : lo ? 7 : 11 + Math.floor(r() * 5); const green = new THREE.Color(1, 1, 1);
   for (let k = 0; k < nF; k++) {
     const yaw = (k / nF) * Math.PI * 2 + r() * 0.4;
     const ring = k % 3; const elev = ring === 0 ? 0.55 + r() * 0.2 : ring === 1 ? 0.15 + r() * 0.2 : -0.15 + r() * 0.15;
-    const len = 3.6 + r() * 1.1; const shade = green.clone().multiplyScalar(ring === 2 ? 0.8 : 1).lerp(new THREE.Color(0.95, 0.85, 0.55), ring === 2 ? 0.3 * r() : 0);
-    frond(leaves, top.clone().add(new THREE.Vector3(0, 0.1, 0)), yaw, elev, len, lo ? 1.6 : 1.35, 0.55 + r() * 0.25, lo ? 4 : 9, 0.22, shade, 1, (r() - 0.5) * 0.6);
+    const len = 3.1 + r() * 1.8; const shade = green.clone().multiplyScalar(ring === 2 ? 0.8 : 1).lerp(new THREE.Color(0.95, 0.85, 0.55), ring === 2 ? 0.3 * r() : 0);
+    frond(leaves, top.clone().add(new THREE.Vector3(0, 0.1, 0)), yaw, elev, len, far ? 1.9 : lo ? 1.6 : 1.35, 0.55 + r() * 0.25, far ? 2 : lo ? 4 : 9, 0.22, shade, 1, (r() - 0.5) * 0.6);
   }
   return [
     { geometry: toGeo(trunk), material: m.palmBark, shadow: true },
@@ -303,15 +317,15 @@ function palm(seed: number, lo: boolean): Part[] {
   ];
 }
 
-function jungleTree(seed: number, lo: boolean): Part[] {
+function jungleTree(seed: number, lo: boolean, far = false): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
   const H = 9.5 + r() * 4; const crown = H * (0.5 + r() * 0.1);
   const bark = newBuild(); const leaves = newBuild();
   const wind = (p: THREE.Vector3) => [Math.pow(Math.max(0, p.y) / H, 2), 0] as [number, number];
   // trunk with buttress flare
-  const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = lo ? 4 : 9; const lx = (r() - 0.5) * 1.2, lz = (r() - 0.5) * 1.2;
+  const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = far ? 2 : lo ? 4 : 9; const lx = (r() - 0.5) * 1.2, lz = (r() - 0.5) * 1.2;
   for (let i = 0; i <= ts; i++) { const t = i / ts; tp.push(new THREE.Vector3(lx * t * t + Math.sin(t * 4 + seed) * 0.2 * t, crown * t - 0.3, lz * t * t)); tr.push(0.32 + 0.45 * Math.pow(1 - t, 6) - 0.1 * t); }
-  tube(bark, tp, tr, lo ? 5 : 9, 1 / 3, WHITE, wind);
+  tube(bark, tp, tr, far ? 4 : lo ? 5 : 9, 1 / 3, WHITE, wind);
   if (!lo) for (let k = 0; k < 4; k++) { // buttress roots
     const a = k * Math.PI / 2 + r() * 0.6; const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
     tube(bark, bez(new THREE.Vector3(0, 1.6, 0).addScaledVector(d, 0.2), new THREE.Vector3(0, 0.4, 0).addScaledVector(d, 0.7), new THREE.Vector3(0, -0.3, 0).addScaledVector(d, 1.6), 4), [0.2, 0.18, 0.13, 0.1, 0.06], 5, 1 / 3, WHITE, () => [0, 0]);
@@ -330,12 +344,12 @@ function jungleTree(seed: number, lo: boolean): Part[] {
   }
   const leafCol = new THREE.Color(1, 1, 1);
   for (const c of clumps) {
-    const R = 3.0 + r() * 1.4; const nC = lo ? 6 : 18;
+    const R = 3.0 + r() * 1.4; const nC = far ? 3 : lo ? 6 : 18;
     for (let k = 0; k < nC; k++) {
       const a = r() * Math.PI * 2, rr = Math.sqrt(r()) * R;
       const off = new THREE.Vector3(Math.cos(a) * rr, (r() - 0.4) * R * 0.55 - (rr / R) * R * 0.25, Math.sin(a) * rr);
       const shade = leafCol.clone().multiplyScalar(0.55 + 0.45 * Math.min(1, Math.max(0, off.y / R + 0.55)));
-      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (lo ? 5.2 : 3.6) + r() * 1.2, r, shade, Math.pow(c.y / H, 2), 1.4);
+      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (far ? 6.8 : lo ? 5.2 : 3.6) + r() * 1.2, r, shade, Math.pow(c.y / H, 2), 1.4);
     }
   }
   return [
@@ -494,5 +508,6 @@ export function buildModel(kind: ScatterKind, variant: number): ModelLods {
       case 'seaweed': return seaweed(seed);
     }
   };
-  return { hi: compact(mk(false)), lo: compact(mk(true)) };
+  const far = kind === 'palm' ? palm(seed, true, true) : kind === 'jungle_tree' ? jungleTree(seed, true, true) : undefined;
+  return { hi: compact(mk(false)), lo: compact(mk(true)), far: far && compact(far) };
 }

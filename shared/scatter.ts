@@ -5,6 +5,7 @@
  */
 import { ISLANDS, POI_PADS, HOLLOW_ENTRANCES, sampleHeight, surfaceAt, smoothstep, type IslandDef } from './world';
 import { hash2 } from './rng';
+import { POI_CLEARINGS } from './pois';
 import { Noise2D } from './noise';
 
 export type ScatterKind =
@@ -28,7 +29,7 @@ const n = new Noise2D(4242);
 
 /** Number of mesh variants per kind (client builds this many). */
 export const SCATTER_VARIANTS: Record<ScatterKind, number> = {
-  palm: 3, jungle_tree: 3, mangrove: 2, bush: 2, fern: 2, beach_rock: 4, boulder: 4, driftwood: 3, seaweed: 2,
+  palm: 5, jungle_tree: 4, mangrove: 4, bush: 3, fern: 2, beach_rock: 4, boulder: 5, driftwood: 3, seaweed: 2,
 };
 
 interface Ctx { isl: IslandDef; out: ScatterItem[]; }
@@ -40,7 +41,24 @@ function slopeAt(x: number, z: number): [number, number, number] {
   return [Math.hypot(gx, gz), gx, gz];
 }
 
+/** POI structure footprints, hashed in 16 m cells (vegetation never grows through a building or deck). */
+const CLEAR_CELL = 16;
+const clearGrid = new Map<number, [number, number, number][]>();
+for (const c of POI_CLEARINGS) {
+  const [x, z, r] = c;
+  for (let j = Math.floor((z - r) / CLEAR_CELL); j <= Math.floor((z + r) / CLEAR_CELL); j++)
+    for (let i = Math.floor((x - r) / CLEAR_CELL); i <= Math.floor((x + r) / CLEAR_CELL); i++) {
+      const k = (i + 2048) * 4096 + (j + 2048); let a = clearGrid.get(k); if (!a) clearGrid.set(k, (a = [])); a.push(c);
+    }
+}
+export function inClearing(x: number, z: number, pad: number): boolean {
+  const a = clearGrid.get((Math.floor(x / CLEAR_CELL) + 2048) * 4096 + (Math.floor(z / CLEAR_CELL) + 2048));
+  if (a) for (const [cx, cz, r] of a) if (Math.hypot(x - cx, z - cz) < r + pad) return true;
+  return false;
+}
+
 function blocked(x: number, z: number, pad: number): boolean {
+  if (inClearing(x, z, pad * 0.6)) return true;
   for (const p of POI_PADS) { const d = Math.hypot(x - p.x, z - p.z); if (d < p.radius + pad) return true; }
   for (const e of HOLLOW_ENTRANCES) { if (Math.hypot(x - e.x, z - e.z) < (e.id === 'sinkhole' ? 22 : 9) + pad) return true; }
   return false;
@@ -62,6 +80,12 @@ function walk(isl: IslandDef, spacing: number, salt: number, cb: (x: number, z: 
 }
 
 function add(c: Ctx, kind: ScatterKind, x: number, z: number, rot: number, scale: number, vr: number, y?: number) {
+  if (kind === 'boulder' || kind === 'beach_rock') {
+    // seat rocks on the lowest ground under their footprint (+ embed), so no edge floats on a slope
+    const R = scale * (kind === 'boulder' ? 0.95 : 0.8); let lo = sampleHeight(x, z);
+    for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2 + rot; lo = Math.min(lo, sampleHeight(x + Math.cos(a) * R, z + Math.sin(a) * R)); }
+    y = lo - scale * (kind === 'boulder' ? 0.22 : 0.15);
+  }
   c.out.push({ kind, x, z, y: y ?? sampleHeight(x, z), rot, scale, variant: Math.floor(vr * SCATTER_VARIANTS[kind]) % SCATTER_VARIANTS[kind], island: c.isl.id });
 }
 
@@ -105,7 +129,7 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
       else if (kind === 'homestead') p = 0.6 * smoothstep(0.15, 0.45, forest) * smoothstep(10, 18, s.shore);
       if (r[2] > p) return;
       if (blocked(x, z, 4)) return;
-      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, 0.75 + r[4] * 0.5 + (kind === 'hollow' ? 0.1 : 0), r[3], h - 0.15);
+      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, 0.72 + r[4] * 0.5 + (kind === 'hollow' ? 0.1 : 0) + (r[2] < p * 0.12 ? 0.55 : 0), r[3], h - 0.15); // a few emergent giants break the canopy line
     });
   }
 

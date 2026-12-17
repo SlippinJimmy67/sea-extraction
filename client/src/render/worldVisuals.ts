@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { createTerrain } from './terrain';
 import { createVegetation, type VegetationSystem } from './vegetation';
 import { buildAllTiles } from './terrainData';
+import { createPois } from './pois';
 import { getColliders, setScatter, type Collider, type ScatterItem } from '@shared/scatter';
 import { importHeightCache, warmHeightCache, ISLANDS } from '@shared/world';
 import type { WorldJob, HeightsResult, BuildResult } from './worldWorker';
@@ -22,16 +23,17 @@ export interface WorldVisuals {
 const STATS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('worldStats');
 let statT = 0;
 /** Draw calls / triangles submitted by terrain + vegetation (approximate, ignores frustum culling). */
-export function worldStats(scene: THREE.Scene): { draws: number; tris: number; instances: number } {
-  let draws = 0, tris = 0, instances = 0;
+export function worldStats(scene: THREE.Scene): { draws: number; tris: number; instances: number; terrain: number; vegetation: number; pois: number } {
+  let draws = 0, tris = 0, instances = 0; const by = { terrain: 0, vegetation: 0, pois: 0 };
   scene.traverseVisible((o) => {
     const m = o as THREE.Mesh; if (!m.isMesh) return;
-    if (!(m.name === 'terrainTile' || (o.parent && o.parent.name === 'vegetation'))) return;
+    if (!(m.name === 'terrainTile' || (o.parent && (o.parent.name === 'vegetation' || o.parent.name === 'pois')))) return;
     const g = m.geometry; const t = (g.index ? g.index.count : g.attributes.position.count) / 3;
     const im = o as THREE.InstancedMesh; const n = im.isInstancedMesh ? im.count : 1;
     draws++; tris += t * n; instances += im.isInstancedMesh ? n : 0;
+    by[m.name === 'terrainTile' ? 'terrain' : (o.parent!.name as 'vegetation' | 'pois')]++;
   });
-  return { draws, tris: Math.round(tris), instances };
+  return { draws, tris: Math.round(tris), instances, ...by };
 }
 
 export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRenderer): WorldVisuals {
@@ -39,11 +41,12 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
   const terrain = createTerrain(renderer);
   scene.add(terrain.group);
   let veg: VegetationSystem | null = null;
+  const pois = createPois(); scene.add(pois.group);
   const out: WorldVisuals = {
     colliders: [],
     ready: Promise.resolve(),
     update(dt, camera) {
-      terrain.update(camera); veg?.update(dt, camera);
+      terrain.update(camera); veg?.update(dt, camera); pois.update(dt, camera);
       if (STATS && veg && performance.now() - statT > 1500) { statT = performance.now(); console.info('[world stats]', JSON.stringify(worldStats(scene))); }
     },
   };
@@ -54,10 +57,9 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
     veg = createVegetation(); scene.add(veg.group);
     console.info(`[world] main thread: terrain meshes ${(f1 - f0).toFixed(0)} ms, vegetation ${(performance.now() - f1).toFixed(0)} ms`);
     out.colliders = getColliders();
-    (window as unknown as { __worldReady?: boolean }).__worldReady = true;
-    console.info(`[world] ready in ${(performance.now() - t0).toFixed(0)} ms`);
+    console.info(`[world] terrain + vegetation ready in ${(performance.now() - t0).toFixed(0)} ms`);
   };
-  out.ready = (async () => {
+  const built = (async () => {
     const parts = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
     let workers: Worker[] = [];
     try {
@@ -84,5 +86,9 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
       warmHeightCache(); finish(buildAllTiles());
     } finally { workers.forEach((w) => w.terminate()); }
   })();
+  out.ready = Promise.all([built, pois.ready.catch((e) => console.warn('[pois] build failed', e))]).then(() => {
+    (window as unknown as { __worldReady?: boolean }).__worldReady = true;
+    console.info(`[world] ready (with locations) in ${(performance.now() - t0).toFixed(0)} ms`);
+  });
   return out;
 }

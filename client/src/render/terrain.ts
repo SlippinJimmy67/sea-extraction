@@ -102,7 +102,10 @@ const SPLAT_FRAG = /* glsl */`
   tnZ = vec3(tnZ.xy + N.xy, abs(tnZ.z) * N.z);
   vec3 nRock = normalize(tnX.zyx * tw.x + tnY.xzy * tw.y + tnZ.xyz * tw.z);
   // weathered warm-grey rock (desaturate the sandstone a bit, darker low down)
-  cRock = mix(vec3(lum(cRock)), cRock, 0.62) * vec3(0.92, 0.86, 0.78) * mix(0.75, 1.05, mac2.r);
+  cRock = mix(vec3(lum(cRock)), cRock, 0.44) * vec3(0.92, 0.87, 0.8) * mix(0.75, 1.05, mac2.r);
+  // second rock tone: cool grey basalt in macro patches and on the high crags (breaks the single red band)
+  float basalt = max(smoothstep(0.52, 0.74, mac.a + (mac2.g - 0.5) * 0.35), smoothstep(28.0, 60.0, h) * 0.75);
+  cRock = mix(cRock, vec3(lum(cRock)) * vec3(0.78, 0.8, 0.84) * 1.08, basalt * 0.8);
 
   // ---- weights
   float sandLine = 1.55 + (mac.g - 0.5) * 1.6 + (mac2.b - 0.5) * 0.5 + vSplat.y * 0.3;
@@ -193,7 +196,7 @@ export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.Mes
       // dry ground is matte: damp sky/sun-disc reflections except on wet sand and underwater
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular *= mix(0.3, 0.6, wet);');
   };
-  mat.customProgramCacheKey = () => 'saltwake-terrain-v1';
+  mat.customProgramCacheKey = () => 'saltwake-terrain-v2';
   return mat;
 }
 

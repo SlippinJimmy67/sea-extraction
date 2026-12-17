@@ -5,19 +5,19 @@
  * instance buffers are re-filled with distance culling + LOD selection when the camera moves.
  */
 import * as THREE from 'three';
-import { getScatter, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
+import { getScatter, inClearing, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
 import { sampleHeight, surfaceAt } from '@shared/world';
 import { hash2 } from '@shared/rng';
 import { buildModel, grassTuft, vegMaterials, vegUniforms, type Part } from './vegetationMeshes';
 
-/** [hi-LOD distance, max draw distance] per kind (m). */
-const RANGES: Record<ScatterKind, [number, number]> = {
-  palm: [110, 1100], jungle_tree: [95, 1100], mangrove: [80, 700], bush: [60, 260], fern: [38, 85],
+/** [hi-LOD distance, max draw distance, far-model distance] per kind (m). */
+const RANGES: Record<ScatterKind, [number, number, number?]> = {
+  palm: [110, 1100, 330], jungle_tree: [95, 1100, 300], mangrove: [80, 700], bush: [60, 260], fern: [38, 85],
   beach_rock: [45, 260], boulder: [80, 700], driftwood: [50, 200], seaweed: [70, 70],
 };
 
 interface Batch { meshes: THREE.InstancedMesh[]; cap: number; count: number; }
-interface Group { kind: ScatterKind; variant: number; items: ScatterItem[]; mats: Float32Array; cols: Float32Array; hi: Batch; lo: Batch; }
+interface Group { kind: ScatterKind; variant: number; items: ScatterItem[]; mats: Float32Array; cols: Float32Array; hi: Batch; lo: Batch; far: Batch | null; }
 
 function makeBatch(parts: Part[], cap: number, root: THREE.Object3D, name: string): Batch {
   const meshes = parts.map((p) => {
@@ -50,6 +50,7 @@ export function createVegetation(): VegetationSystem {
         const h1 = hash2(k, 11, v + kind.length), h2 = hash2(k, 12, v);
         const foliage = kind === 'jungle_tree' || kind === 'palm' || kind === 'bush' || kind === 'fern' || kind === 'mangrove';
         if (foliage) { tint.setRGB(0.86 + h1 * 0.3, 0.9 + h1 * 0.18 - h2 * 0.08, 0.78 + h2 * 0.22).multiplyScalar(0.85 + h2 * 0.3); if (h1 > 0.9) tint.setRGB(1.25, 1.12, 0.7); }
+        else if (kind === 'boulder' && h2 < 0.45 && (it.island === 'hollow' || it.island === 'lighthouse' || it.island === 'fort')) tint.setRGB(2.15, 0.85 + h1 * 0.3, 0.8 + h1 * 0.35); // grey basalt
         else tint.setScalar(0.85 + h1 * 0.3);
         tint.toArray(cols, k * 3);
         // palms lean along yaw (model leans to +x); others random yaw, slight tilt for rocks/driftwood
@@ -61,7 +62,8 @@ export function createVegetation(): VegetationSystem {
         m4.compose(p, q, s).toArray(mats, k * 16);
       });
       const name = `${kind}_${v}`;
-      groups.push({ kind, variant: v, items: its, mats, cols, hi: makeBatch(model.hi, its.length, root, name), lo: makeBatch(model.lo, its.length, root, name + '_lo') });
+      groups.push({ kind, variant: v, items: its, mats, cols, hi: makeBatch(model.hi, its.length, root, name), lo: makeBatch(model.lo, its.length, root, name + '_lo'),
+        far: model.far ? makeBatch(model.far, its.length, root, name + '_far') : null });
     }
   }
 
@@ -87,6 +89,7 @@ export function createVegetation(): VegetationSystem {
         const r0 = hash2(gi, gj, 7), r1 = hash2(gi, gj, 8), r2 = hash2(gi, gj, 9);
         const x = ci * GCELL + (i + r0) * step, z = cj * GCELL + (j + r1) * step;
         const h = sampleHeight(x, z); if (h < 1.25) continue;
+        if (inClearing(x, z, -0.3)) continue;
         const sl = Math.hypot(sampleHeight(x + 1, z) - sampleHeight(x - 1, z), sampleHeight(x, z + 1) - sampleHeight(x, z - 1)) / 2;
         if (sl > 0.75) continue;
         const sf = surfaceAt(x, z);
@@ -109,19 +112,22 @@ export function createVegetation(): VegetationSystem {
   const lastGrass = new THREE.Vector3(1e9, 0, 0);
   function refill() {
     for (const g of groups) {
-      const [hiD, maxD] = RANGES[g.kind];
-      const hi2 = hiD * hiD, max2 = maxD * maxD;
-      let nh = 0, nl = 0;
+      const [hiD, maxD, farD] = RANGES[g.kind];
+      const hi2 = hiD * hiD, max2 = maxD * maxD, far2 = g.far && farD ? farD * farD : Infinity;
+      let nh = 0, nl = 0, nf = 0;
       const hiArr = g.hi.meshes[0].instanceMatrix.array as Float32Array; const loArr = g.lo.meshes[0].instanceMatrix.array as Float32Array;
       const hiCol = g.hi.meshes[0].instanceColor!.array as Float32Array; const loCol = g.lo.meshes[0].instanceColor!.array as Float32Array;
+      const farArr = g.far ? g.far.meshes[0].instanceMatrix.array as Float32Array : null; const farCol = g.far ? g.far.meshes[0].instanceColor!.array as Float32Array : null;
       for (let k = 0; k < g.items.length; k++) {
         const it = g.items[k]; const dx = it.x - cam.x, dz = it.z - cam.z, dy = (it.y - cam.y) * 0.5;
         const d2 = dx * dx + dz * dz + dy * dy;
         if (d2 > max2) continue;
         if (d2 < hi2) { hiArr.set(g.mats.subarray(k * 16, k * 16 + 16), nh * 16); hiCol.set(g.cols.subarray(k * 3, k * 3 + 3), nh * 3); nh++; }
+        else if (d2 > far2 && farArr && farCol) { farArr.set(g.mats.subarray(k * 16, k * 16 + 16), nf * 16); farCol.set(g.cols.subarray(k * 3, k * 3 + 3), nf * 3); nf++; }
         else { loArr.set(g.mats.subarray(k * 16, k * 16 + 16), nl * 16); loCol.set(g.cols.subarray(k * 3, k * 3 + 3), nl * 3); nl++; }
       }
-      for (const [b, n] of [[g.hi, nh], [g.lo, nl]] as [Batch, number][]) {
+      const batches: [Batch, number][] = [[g.hi, nh], [g.lo, nl]]; if (g.far) batches.push([g.far, nf]);
+      for (const [b, n] of batches) {
         b.count = n;
         b.meshes.forEach((m, i) => {
           if (i > 0) {
