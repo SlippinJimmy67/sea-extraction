@@ -93,6 +93,8 @@ interface Client {
   action: { kind: 'unload'; ticks: number } | null;
   deadUntil: number;
   invDirty: boolean;
+  /** Stacks in the usable boat hold underfoot (last sent). */
+  holdN: number;
   priv: GameEvent[];
   trip: ItemStack[];
   applied: number;
@@ -236,6 +238,11 @@ export class GameServer {
     this.combat.stepProjectiles();
     this.combat.history.record(w);
     this.housekeeping();
+    if (w.tick % 6 === 0) for (const c of this.clients.values()) {
+      // The client's "Hold to unload" prompt needs to know whether the hold underfoot has cargo.
+      const p = w.players.get(c.pid); const hn = p && !c.npc ? this.holdCount(c, p) : 0;
+      if (hn !== c.holdN) { c.holdN = hn; c.invDirty = true; }
+    }
     for (const c of this.clients.values()) if (c.invDirty) this.pushInv(c);
     if (this.lootDirty && w.tick - this.lootSentTick >= 6) this.broadcastLoot();
     if (w.tick % NET_TICK_EVERY === 0) this.broadcastSnapshots();
@@ -400,7 +407,7 @@ export class GameServer {
   private newClient(pid: number, name: string, profile: Profile | null): Client {
     return {
       session: null, pid, profile, name, queue: [], lastSeq: 0, lastQueued: 0, credit: CREDIT_CAP, idleTicks: 0, homeBoat: 0, heldUntil: 0,
-      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, priv: [], trip: [], applied: 0, npc: null, kit: null,
+      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, holdN: 0, priv: [], trip: [], applied: 0, npc: null, kit: null,
     };
   }
 
@@ -472,11 +479,15 @@ export class GameServer {
     return pid;
   }
 
-  /** A strafing target dummy `dist` m in front of player `pid` (debug / autotests / tests). */
+  /**
+   * A strafing target dummy `dist` m from player `pid` (debug / autotests / tests): in front of them, or for a
+   * negative distance behind them (homestead spawns face the sea, so behind = inland).
+   */
   addDummy(pid: number, dist: number): number {
     const p = this.world.players.get(pid); if (!p) return 0;
     const wp = playerWorldPos(p, this.world.boats);
-    const yaw = p.yaw + (p.boat ? this.world.boats.get(p.boat)?.yaw ?? 0 : 0);
+    let yaw = p.yaw + (p.boat ? this.world.boats.get(p.boat)?.yaw ?? 0 : 0);
+    if (dist < 0) { yaw += Math.PI; dist = -dist; }
     const x = wp[0] + Math.sin(yaw) * dist, z = wp[2] + Math.cos(yaw) * dist;
     let k = 0;
     return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap']);
@@ -598,6 +609,7 @@ export class GameServer {
     const hold = this.ownHold(c, p);
     return !!hold && hold.some((s) => s);
   }
+  private holdCount(c: Client, p: PlayerState): number { const h = this.ownHold(c, p); return h ? h.reduce((n, x) => n + (x ? 1 : 0), 0) : 0; }
   /** The hold of the boat this player stands on, if they may use it (own boat, or an abandoned / dead owner's). */
   private ownHold(c: Client, p: PlayerState): Slots | null {
     if (!p.boat) return null;
@@ -819,7 +831,7 @@ export class GameServer {
     if (!c.session) return;
     const p = this.world.players.get(c.pid);
     if (p) this.syncMagsToStacks(c, p);
-    const inv: InvView = { bag: c.inv.bag.map((s) => (s ? { ...s } : null)), eq: c.inv.eq.map((s) => (s ? { ...s } : null)), ext: this.extView(c, p), carriedValue: totalValue(c.inv.all()) };
+    const inv: InvView = { bag: c.inv.bag.map((s) => (s ? { ...s } : null)), eq: c.inv.eq.map((s) => (s ? { ...s } : null)), ext: this.extView(c, p), carriedValue: totalValue(c.inv.all()), hold: c.holdN };
     this.send(c, { t: 'inv', inv });
   }
 

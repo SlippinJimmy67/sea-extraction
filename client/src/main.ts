@@ -5,12 +5,13 @@
  *   (none)                 main menu
  *   ?offline=1             start a solo game immediately (server sim runs in-browser)
  *   ?server=ws://host:port connect to a dedicated server immediately
- *   ?autotest=walk|wade|crouch|aim|boat|board|deck|swim [&boat=raft|skiff|trawler|runner|tug]
+ *   ?autotest=walk|wade|crouch|aim|boat|board|deck|swim|shoot|loot|extract|inventory [&boat=raft|skiff|trawler|runner|tug]
+ *   ?fps=1                 show the FPS / ping readout
  *                          offline game driven by a scripted input; sets window.__ready when done
  *   ?debugcam=1            free orbit camera while the game runs (offline unless ?server)
  *   ?cx&cy&cz&tx&ty&tz     camera pose. Alone (no game params) = environment-only view, as before.
  *   ?lag=120               simulated round-trip latency (ms) for the offline loopback
- *   ?token=abc12345        override the persistent player id (several local clients on one server)
+ *   ?token=slot2           use a separate stored identity slot (several local clients on one server)
  *   ?near=home_0           (debug servers) spawn your boat near another island, e.g. to meet a tools/bot.ts boat
  */
 import * as THREE from 'three';
@@ -67,20 +68,21 @@ const debugCam = params.get('debugcam') === '1';
 const offline = params.get('offline') === '1';
 const serverUrl = params.get('server');
 
-function token(): string {
-  const p = params.get('token'); if (p) return p;
-  try {
-    let t = localStorage.getItem('saltwake.token');
-    if (!t) { t = (crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`).toLowerCase(); localStorage.setItem('saltwake.token', t); }
-    return t;
-  } catch { return `anon-${Math.random().toString(36).slice(2, 12)}`; }
-}
+/**
+ * Identity: the server issues a secret token on first join; we keep it per server address (and per ?token= slot, so
+ * several local clients can share one browser profile).
+ */
+function tokenKey(server: string): string { return `saltwake.id.${params.get('token') ?? 'main'}.${server}`; }
+function loadToken(server: string): string { try { return localStorage.getItem(tokenKey(server)) ?? ''; } catch { return ''; } }
+function saveToken(server: string, t: string): void { try { localStorage.setItem(tokenKey(server), t); } catch { /* private mode */ } }
 
 function wsUrl(address: string): string {
   const a = address.trim();
   if (/^wss?:\/\//.test(a)) return a;
   return `ws://${a.includes(':') ? a : `${a}:${DEFAULT_SERVER_PORT}`}`;
 }
+
+function wsTransport(url: string): WsTransport { return new WsTransport(url); }
 
 function setupOrbit(): void {
   controls = new OrbitControls(camera, canvas);
@@ -90,10 +92,10 @@ function setupOrbit(): void {
 const menu = new Menu(uiRoot, {
   play: () => startGame(new LoopbackTransport(getOfflineServer(), num('lag', 0))),
   host: async () => {
-    try { const r = await desktopBridge()!.hostServer!(DEFAULT_SERVER_PORT); startGame(new WsTransport(`ws://localhost:${r.port}`)); }
+    try { const r = await desktopBridge()!.hostServer!(DEFAULT_SERVER_PORT); startGame(wsTransport(`ws://localhost:${r.port}`)); }
     catch (e) { menu.setError(`Could not host: ${String(e)}`); }
   },
-  join: (addr) => { if (!addr) return menu.setError('Enter an address, e.g. 192.168.1.20:7777'); startGame(new WsTransport(wsUrl(addr))); },
+  join: (addr) => { if (!addr) return menu.setError('Enter an address, e.g. 192.168.1.20:7777'); startGame(wsTransport(wsUrl(addr))); },
   quit: () => { const b = desktopBridge(); if (b?.quit) b.quit(); else { window.close(); menu.setError('Close this tab to quit.'); } },
   settingsChanged: (s) => { Object.assign(settings, s); audio.setVolume(s.volume); if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY }; },
 });
@@ -108,12 +110,15 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   else {
     const kmi = new KeyboardMouseInput(canvas);
     kmi.allowUnlocked = debugCam;
-    kmi.onLockChange = (locked) => { if (game && !menu.visible) menu.showPause(!locked); };
+    kmi.onLockChange = (locked) => { if (game && !menu.visible && !game.uiOpen) menu.showPause(!locked); };
     input = kmi;
   }
+  const server = transport.kind === 'ws' ? transport.label : 'local';
   game = new Game({
-    scene, camera, env, transport, name: settings.name, token: autotest ? `autotest-${Math.random().toString(36).slice(2, 10)}` : token(), debug, input, hud, debugCam,
+    scene, camera, env, transport, name: settings.name, token: autotest ? '' : loadToken(server), debug, input, hud, debugCam,
     onReady: () => { if (!scripted) window.__ready = true; },
+    reconnect: transport.kind === 'ws' ? () => new WsTransport(transport.label) : undefined,
+    onToken: autotest ? undefined : (t) => saveToken(server, t),
   });
   game.rig.settings = { sensitivity: settings.sensitivity, fov: settings.fov, invertY: settings.invertY };
   hud.show(true);
@@ -129,7 +134,7 @@ function leaveGame(showMenu = true): void {
 }
 
 canvas.addEventListener('click', () => {
-  if (game && input instanceof KeyboardMouseInput && !input.locked && !debugCam) { menu.showPause(false); input.requestLock(); }
+  if (game && !game.uiOpen && input instanceof KeyboardMouseInput && !input.locked && !debugCam) { menu.showPause(false); input.requestLock(); }
 });
 
 // ---- Boot mode ----
@@ -156,7 +161,7 @@ function enterMode(): void {
     // Environment-only view for screenshots (other workers rely on this).
     setupOrbit(); menuCam = false;
   } else if (autotest) {
-    const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null);
+    const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null, () => game);
     if (!plan) { console.error(`unknown autotest ${autotest}`); }
     else {
       const script = new ScriptedInput(plan.steps, () => { requestAnimationFrame(() => { window.__ready = true; }); });
@@ -190,6 +195,7 @@ renderer.setAnimationLoop((now) => {
   if (game) {
     game.update(dt);
     if (game.net.status === 'rejected' || game.net.status === 'disconnected') {
+      if (game.uiOpen) game.gameplay.inv.close();
       const why = game.net.statusText;
       if (game.net.transport.kind === 'ws') { leaveGame(); menu.setError(why); }
     }

@@ -70,7 +70,7 @@ function buildDefault() {
     const dock = POI_PADS.find((p) => p.islandId === h.id && /Dock/.test(p.name));
     if (dock) extract.push({ id: `X${h.id}d`, home: h.id, x: dock.x, z: dock.z, r: 16 });
     // Stash chest on the beach path between the base pad and the landing (near the spawn, facing the sea).
-    const sx = sp.px - Math.sin(sp.pface) * 3 + Math.cos(sp.pface) * 2.5, sz = sp.pz - Math.cos(sp.pface) * 3 - Math.sin(sp.pface) * 2.5;
+    const sx = sp.px - Math.sin(sp.pface) * 0.8 + Math.cos(sp.pface) * 3.4, sz = sp.pz - Math.cos(sp.pface) * 0.8 - Math.sin(sp.pface) * 3.4;
     stash.push({ home: h.id, x: sx, y: sampleHeight(sx, sz), z: sz, yaw: sp.pface });
   }
   return (defaultCache = { spots, extract, stash });

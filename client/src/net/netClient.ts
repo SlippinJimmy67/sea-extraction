@@ -27,6 +27,8 @@ export interface NetClientOptions {
   reconnect?: () => Transport;
   /** Called with the server-issued identity token (store it per server). */
   onToken?: (token: string) => void;
+  /** Heartbeat timeout (default true). Off for the in-page offline server, which can't drop but can stall with the frame. */
+  timeout?: boolean;
 }
 
 export class NetClient {
@@ -98,7 +100,7 @@ export class NetClient {
   /** Call every frame: heartbeat timeout + reconnect attempts. */
   update(): void {
     const t = this.now();
-    if (this.status === 'connected' && this.gotSnap && t - this.lastSnapAt > CLIENT_TIMEOUT_S) {
+    if (this.status === 'connected' && this.gotSnap && this.o.timeout !== false && t - this.lastSnapAt > CLIENT_TIMEOUT_S) {
       if (this.o.reconnect) this.beginReconnect('Connection lost');
       else { this.status = 'disconnected'; this.statusText = 'Connection lost'; }
     }

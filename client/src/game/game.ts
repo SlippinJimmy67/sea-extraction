@@ -22,6 +22,8 @@ import { createBoatView, type BoatView } from './boatView';
 import { CameraRig, type CamTarget } from './cameraRig';
 import type { InputSource } from './input';
 import type { Hud } from '../ui/hud';
+import { Gameplay } from './gameplay';
+import { canUseHands } from '@shared/sim/weapons';
 
 
 export interface GameOptions {
@@ -36,6 +38,10 @@ export interface GameOptions {
   debugCam?: boolean;
   /** Called once the first snapshot has been applied. */
   onReady?: () => void;
+  /** Fresh transport to the same server (auto-reconnect). */
+  reconnect?: () => Transport;
+  /** Store the server-issued identity token. */
+  onToken?: (token: string) => void;
 }
 
 interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; }
@@ -65,14 +71,24 @@ export class Game {
   readonly myPos = new THREE.Vector3();
   myBoatPose: Pose | null = null;
   private fpsAcc = 0; private fpsN = 0; private fps = 0;
+  readonly gameplay: Gameplay;
+  private remoteStates = new Map<number, PlayerState>();
 
   constructor(private o: GameOptions) {
-    this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug });
+    this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug, reconnect: o.reconnect, onToken: o.onToken, timeout: o.transport.kind === 'ws' });
     this.rig = new CameraRig(o.camera);
     o.scene.add(this.root);
     this.tagLayer = document.createElement('div');
     this.tagLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
     o.hud.root.appendChild(this.tagLayer);
+    const self = this;
+    this.gameplay = new Gameplay(this.net, this.rig, o.camera, o.scene, o.hud.root.parentElement ?? o.hud.root, o.hud, o.input, {
+      avatar: (id) => this.players.get(id)?.avatar ?? null,
+      boats: function* () { for (const b of self.boats.values()) yield b.state; },
+      remotePlayers: () => this.remoteStates.values(),
+      myPos: this.myPos,
+      waveT: () => this.displayT,
+    });
     this.net.onFirstSnapshot = () => {
       const me = this.net.predictor?.me;
       if (me) this.rig.yaw = me.boat ? (this.net.snaps.latest?.boats.get(me.boat)?.yaw ?? 0) + me.face : me.face;
@@ -82,7 +98,11 @@ export class Game {
   /** Wave clock for rendering (ocean shader + boat heights). */
   get waveTime(): number { return this.displayT; }
 
+  /** A UI panel (inventory) has the mouse. */
+  get uiOpen(): boolean { return this.gameplay.uiOpen; }
+
   dispose(): void {
+    this.gameplay.dispose();
     this.net.close();
     for (const b of this.boats.values()) b.view.dispose();
     for (const p of this.players.values()) { p.avatar.dispose(); p.tag?.remove(); }
@@ -93,8 +113,11 @@ export class Game {
     const { input, hud } = this.o;
     const net = this.net;
     input.tick?.(dt);
+    net.update();
+    this.gameplay.tickFrame();
     const [ldx, ldy] = input.takeLook();
-    if (!this.o.debugCam) this.rig.look(ldx, ldy);
+    const alive = (net.predictor?.me?.hp ?? 1) > 0;
+    if (!this.o.debugCam && alive) this.rig.look(ldx, ldy);
 
     const pred = net.predictor;
     // ---- Fixed-step input → prediction ----
@@ -104,9 +127,10 @@ export class Game {
       while (this.acc >= SIM_DT && steps < 8) {
         const me = pred.me;
         const mv = input.active ? input.move() : { mx: 0, mz: 0 };
-        const btn = input.active ? input.buttons() : 0;
+        const btn = this.gameplay.mapButtons(input.active ? input.buttons() : 0, me);
         const platYaw = me.boat && this.myBoatPose ? this.myBoatPose.yaw : 0;
-        net.pushCmd({ mx: mv.mx, mz: mv.mz, yaw: this.rig.yaw - platYaw, pitch: this.rig.pitch, btn });
+        const vt = (net.serverTime() - INTERP_DELAY) / SIM_DT;
+        net.pushCmd({ mx: mv.mx, mz: mv.mz, yaw: this.rig.yaw - platYaw, pitch: this.rig.pitch, btn, slot: input.slot?.() ?? me.slot, vt });
         input.consumePulses();
         this.acc -= SIM_DT; steps++;
       }
@@ -183,8 +207,10 @@ export class Game {
       if (platform && this.lastPlatform === me.boat) { let d = platform.yaw - this.lastPlatformYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.rig.carry(d); }
       this.lastPlatform = platform ? me.boat : 0; this.lastPlatformYaw = platform?.yaw ?? 0;
     }
+    this.remoteStates.clear();
     for (const [id, p] of sample.players) {
       if (id === net.myId) continue;
+      this.remoteStates.set(id, p);
       const platform = p.boat ? this.boats.get(p.boat)?.pose ?? null : null;
       if (p.boat && !platform) continue;
       this.placePlayer(id, p, platform, false, dt);
@@ -200,7 +226,7 @@ export class Game {
         const st = this.boats.get(me.boat)?.state;
         target = { kind: 'boat', pos: v2.set(bp.x, bp.y, bp.z), length: def.length, deckY: def.deckY, speed: st ? Math.hypot(st.vx, st.vz) : 0, boatYaw: bp.yaw, driving: me.seat === 0 };
       } else {
-        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch, swim: me.mode === 'swim', aim: me.aim };
+        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch || me.hp <= 0, swim: me.mode === 'swim', aim: me.aim && me.hp > 0 };
       }
       this.rig.update(dt, target, T);
     }
@@ -212,27 +238,43 @@ export class Game {
       const it = findInteraction(pred.world, me);
       const rb = me.boat ? this.boats.get(me.boat) : undefined;
       const isl = islandAt(this.myPos.x, this.myPos.z, 1.6);
+      const gp = this.gameplay.hudState(me);
+      const pr = this.gameplay.prompt(it ? it.label : null);
+      const shoot = this.gameplay.canShoot(me);
       hud.update(dt, {
         yaw: this.rig.yaw, px: this.myPos.x, pz: this.myPos.z,
         hp: me.hp, hpMax: PLAYER.hp,
-        prompt: it ? it.label : null,
-        crosshair: me.mode === 'seat' ? 'hidden' : me.aim ? 'aim' : 'normal',
+        prompt: this.uiOpen ? null : pr.text, promptKey: pr.key, uiOpen: this.uiOpen,
+        crosshair: me.mode === 'seat' || me.hp <= 0 ? 'hidden' : !shoot ? (canUseHands(me) ? 'normal' : 'hidden') : me.aim ? 'aim' : 'normal',
+        spreadPx: shoot ? gp.spreadPx : 6,
         boat: me.mode === 'seat' && rb ? { name: BOATS[rb.state.type].name, speed: Math.hypot(rb.state.vx, rb.state.vz), throttle: rb.state.throttle, hull: rb.state.hull, hullMax: BOATS[rb.state.type].hull } : null,
+        deckHull: rb && me.mode !== 'seat' ? { hull: rb.state.hull, hullMax: BOATS[rb.state.type].hull } : null,
         status: this.statusInfo(),
         net: `${Math.round(this.fps)} FPS${net.transport.kind === 'ws' ? ` · ${Math.round(net.rtt * 1000)} MS` : ''} · ${net.roster.size}P`,
         home: net.home,
         zone: isl ? (isl.id === net.home ? 'Your homestead' : isl.name) : null,
+        hotbar: gp.hotbar, slot: gp.slot, weapon: me.mode === 'seat' ? null : gp.weapon, action: gp.action, dead: gp.dead, carried: gp.carried,
       });
+      // ADS / tight boom: fade our own character so it never blocks the shot.
+      const mine = this.players.get(me.id)?.avatar;
+      mine?.setOpacity(this.rig.boom < 1.0 ? 0.25 : me.aim && this.rig.boom < 1.6 ? 0.55 : 1);
     } else {
       hud.update(dt, { yaw: this.rig.yaw, px: 0, pz: 0, hp: PLAYER.hp, hpMax: PLAYER.hp, prompt: null, crosshair: 'hidden', boat: null, status: this.statusInfo(), net: '', home: '', zone: null });
     }
+    this.gameplay.update(dt);
+    if (net.status === 'reconnecting') hud.setBanner('Connection lost', `Reconnecting… your sailor waits ${Math.ceil(net.reconnectLeft)} s`);
+    else if (this.reconBanner) hud.setBanner(null);
+    this.reconBanner = net.status === 'reconnecting';
     if (!this.ready && me) { this.ready = true; this.o.onReady?.(); }
   }
+
+  private reconBanner = false;
 
   private statusInfo(): { text: string; level: 'ok' | 'warn' | 'bad' } {
     const n = this.net;
     if (n.status === 'connected') return { text: n.transport.kind === 'local' ? 'Offline · solo' : `Online · ${n.transport.label.replace(/^wss?:\/\//, '')}`, level: 'ok' };
     if (n.status === 'connecting') return { text: 'Connecting…', level: 'warn' };
+    if (n.status === 'reconnecting') return { text: 'Reconnecting…', level: 'warn' };
     return { text: n.statusText || 'Disconnected', level: 'bad' };
   }
 
@@ -273,13 +315,17 @@ export class Game {
       const sd = bt ? BOATS[bt].seats[p.seat] : undefined;
       if (sd) seat = sd.pose === 'sit' ? (sd.driver ? 'drive' : 'sit') : (sd.driver ? 'helm' : 'stand');
     }
-    rp.avatar.setPose({ mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat });
+    const weapon = p.slot < 3 ? p.eq?.[p.slot] ?? '' : '';
+    rp.avatar.setPose({
+      mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat,
+      weapon, dead: p.hp <= 0, act: p.rel > 0 ? 'reload' : p.use > 0 ? 'heal' : null,
+    });
     rp.avatar.update(dt);
     if (rp.tag) {
       v1.copy(obj.position); v1.y += 2.15;
       const d = v1.distanceTo(this.o.camera.position);
       v1.project(this.o.camera);
-      const vis = v1.z < 1 && d < 80 && Math.abs(v1.x) < 1.1 && Math.abs(v1.y) < 1.1;
+      const vis = v1.z < 1 && d < 80 && Math.abs(v1.x) < 1.1 && Math.abs(v1.y) < 1.1 && p.hp > 0;
       rp.tag.style.display = vis ? 'block' : 'none';
       if (vis) {
         rp.tag.style.left = `${(v1.x * 0.5 + 0.5) * 100}%`; rp.tag.style.top = `${(-v1.y * 0.5 + 0.5) * 100}%`;

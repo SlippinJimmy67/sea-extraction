@@ -65,7 +65,7 @@ export interface ExtView {
   /** Stash only: total value and the part at risk if raided (30% rule). */
   value?: number; atRisk?: number;
 }
-export interface InvView { bag: (ItemStack | null)[]; eq: (ItemStack | null)[]; ext: ExtView | null; carriedValue: number; }
+export interface InvView { bag: (ItemStack | null)[]; eq: (ItemStack | null)[]; ext: ExtView | null; carriedValue: number; /** Stacks in the boat hold you stand on (own / abandoned boat), for the unload prompt. */ hold?: number; }
 
 export interface LootableView { id: number; kind: ContainerKind | 'sack'; x: number; y: number; z: number; yaw: number; empty: boolean; }
 

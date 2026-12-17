@@ -1,19 +1,42 @@
-/** OWNER: gameplay worker. In-game HUD (DOM): compass, crosshair, prompt, vitals, boat panel, net status. */
+/**
+ * OWNER: gameplay worker. In-game HUD (DOM): compass, crosshair with bloom, hit markers, damage direction,
+ * prompt, health, hotbar + ammo, action progress, boat panel (hull), death screen, trip summary, net status.
+ */
 import { ISLANDS } from '@shared/world';
+import { ITEMS, RARITY_COLOR, type ItemStack } from '@shared/items';
+import type { TripSummary } from '@shared/protocol';
 
 export interface HudBoatInfo { name: string; speed: number; throttle: number; hull: number; hullMax: number; }
+export interface HudHotbarSlot { key: string; label: string; count: string; empty: boolean; }
+export interface HudWeapon { name: string; mag: number; magMax: number; reserve: number; melee: boolean; }
 export interface HudState {
   /** Camera yaw (forward = (sin, cos)). */
   yaw: number;
   px: number; pz: number;
   hp: number; hpMax: number;
   prompt: string | null;
+  /** Key shown on the prompt chip. */
+  promptKey?: string;
+  /** An inventory panel is open (hides the hint bar). */
+  uiOpen?: boolean;
   crosshair: 'normal' | 'aim' | 'hidden';
+  /** Crosshair gap in CSS px (spread bloom). */
+  spreadPx?: number;
   boat: HudBoatInfo | null;
+  /** Hull of the boat you stand on / own while on foot nearby (small readout). */
+  deckHull?: { hull: number; hullMax: number } | null;
   status: { text: string; level: 'ok' | 'warn' | 'bad' };
   net: string;
   home: string;
   zone: string | null;
+  hotbar?: HudHotbarSlot[];
+  slot?: number;
+  weapon?: HudWeapon | null;
+  /** Timed action in progress (reload, bandage, unload, search). */
+  action?: { label: string; p: number } | null;
+  /** Seconds to respawn while dead. */
+  dead?: number | null;
+  carried?: number;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
@@ -23,31 +46,48 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HT
 /** Compass bearing in degrees (0 = north = -Z, 90 = east = +X) for a direction (dx, dz). */
 export function bearing(dx: number, dz: number): number { const b = (Math.atan2(dx, -dz) * 180) / Math.PI; return (b + 360) % 360; }
 
+const showFps = typeof location !== 'undefined' && new URLSearchParams(location.search).get('fps') === '1';
+
 export class Hud {
   readonly root: HTMLDivElement;
   private compass: HTMLCanvasElement;
   private cross: HTMLDivElement;
-  private prompt: HTMLDivElement; private promptText: HTMLSpanElement;
-  private hpBar: HTMLElement; private hpVal: HTMLElement;
+  private hit: HTMLDivElement;
+  private dmgLayer: HTMLDivElement;
+  private prompt: HTMLDivElement; private promptKey: HTMLSpanElement; private promptText: HTMLSpanElement;
+  private hpBar: HTMLElement; private hpVal: HTMLElement; private hpWrap: HTMLElement; private hpGhost: HTMLElement;
   private boat: HTMLDivElement; private boatName: HTMLElement; private boatSpeed: HTMLElement; private thrBar: HTMLElement; private hullBar: HTMLElement; private hullWrap: HTMLElement; private hullVal: HTMLElement;
+  private deckHull: HTMLDivElement;
   private status: HTMLDivElement; private statusText: HTMLSpanElement;
   private net: HTMLDivElement;
   private zone: HTMLDivElement;
   private hint: HTMLDivElement;
+  private hotbar: HTMLDivElement; private hotSlots: HTMLDivElement[] = [];
+  private ammo: HTMLDivElement;
+  private act: HTMLDivElement; private actBar: HTMLElement; private actLabel: HTMLElement;
+  private death: HTMLDivElement; private deathT: HTMLElement;
+  private tripCard: HTMLDivElement;
   readonly banner: HTMLDivElement;
-  private hintT = 0;
+  private hintT = 0; private hintForced = false;
   private lastPrompt = '';
+  private hitT = 0;
+  private hpShown = 100; private ghostT = 0;
+  private tripT = 0;
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'hud hidden', parent);
     const cw = el('div', 'hud-compass', this.root);
     this.compass = el('canvas', '', cw); this.compass.width = 1240; this.compass.height = 124;
     this.cross = el('div', 'hud-cross', this.root, '<i class="d"></i><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i>');
-    this.prompt = el('div', 'hud-prompt', this.root, '<span class="key">E</span>');
+    this.hit = el('div', 'hud-hit', this.root, '<i></i><i></i><i></i><i></i>');
+    this.dmgLayer = el('div', 'hud-dmg', this.root);
+    this.prompt = el('div', 'hud-prompt', this.root);
+    this.promptKey = el('span', 'key', this.prompt, 'E');
     this.promptText = el('span', '', this.prompt);
     const v = el('div', 'hud-vitals', this.root);
-    const lab = el('div', 'hud-label', v, '<span>Health</span>'); this.hpVal = el('span', '', lab);
-    const bar = el('div', 'hud-bar segs', v); this.hpBar = el('b', '', bar);
+    const lab = el('div', 'hud-label', v, '<span><b class="cross-ico"></b>Health</span>'); this.hpVal = el('span', 'val', lab);
+    this.hpWrap = el('div', 'hud-bar hp', v); this.hpGhost = el('i', 'ghost', this.hpWrap); this.hpBar = el('b', '', this.hpWrap);
+    this.deckHull = el('div', 'hud-deckhull', v);
     this.boat = el('div', 'hud-boat', this.root);
     this.boatName = el('div', 'name', this.boat);
     this.boatSpeed = el('div', 'speed', this.boat);
@@ -55,10 +95,17 @@ export class Hud {
     const r2 = el('div', 'row', this.boat); const hl = el('div', 'hud-label', r2, '<span>Hull</span>'); this.hullVal = el('span', '', hl);
     this.hullWrap = el('div', 'hud-bar hull segs', r2); this.hullBar = el('b', '', this.hullWrap);
     this.status = el('div', 'hud-status', this.root, '<span class="dot"></span>'); this.statusText = el('span', '', this.status);
-    this.net = el('div', 'hud-net', this.root);
+    this.net = el('div', 'hud-net', this.root); this.net.style.display = showFps ? '' : 'none';
     this.zone = el('div', 'hud-zone', this.root);
+    this.hotbar = el('div', 'hud-hotbar', this.root);
+    for (let i = 0; i < 4; i++) this.hotSlots.push(el('div', 'slot', this.hotbar));
+    this.ammo = el('div', 'hud-ammo', this.root);
+    this.act = el('div', 'hud-act', this.root); this.actLabel = el('div', 'lbl', this.act); const ab = el('div', 'bar', this.act); this.actBar = el('b', '', ab);
     this.hint = el('div', 'hud-hint', this.root,
-      '<span><span class="key">W A S D</span>Move</span><span><span class="key">Shift</span>Sprint</span><span><span class="key">Space</span>Jump</span><span><span class="key">C</span>Crouch</span><span><span class="key">RMB</span>Aim</span><span><span class="key">E</span>Interact</span><span><span class="key">Esc</span>Menu</span>');
+      '<span><span class="key">WASD</span>Move</span><span><span class="key">Shift</span>Sprint</span><span><span class="key">C</span>Crouch</span><span><span class="key">RMB</span>Aim</span><span><span class="key">LMB</span>Fire</span><span><span class="key">R</span>Reload</span><span><span class="key">1-4</span>Hotbar</span><span><span class="key">E</span>Use</span><span><span class="key">Tab</span>Inventory</span><span><span class="key">F1</span>Help</span>');
+    this.death = el('div', 'hud-death', this.root, '<h1>You were killed</h1><p>Everything you carried is in a sack where you fell.</p>');
+    this.deathT = el('div', 't', this.death);
+    this.tripCard = el('div', 'hud-trip', this.root);
     this.banner = el('div', 'hud-banner', this.root);
   }
 
@@ -67,17 +114,58 @@ export class Hud {
     this.banner.classList.toggle('show', !!text);
     if (text) this.banner.innerHTML = `${text}${sub ? `<small>${sub}</small>` : ''}`;
   }
+  toggleHints(): void { this.hintForced = !this.hintForced; if (this.hintForced) this.hintT = 0; }
+
+  /** Hit confirmation: body, head (distinct) or kill. */
+  hitMarker(head: boolean, kill: boolean): void {
+    this.hit.className = `hud-hit show${head ? ' head' : ''}${kill ? ' kill' : ''}`;
+    this.hitT = kill ? 0.45 : 0.22;
+  }
+
+  /** Damage indicator: an arc pointing at the attacker. `rel` = attacker bearing relative to the view (rad, 0 = ahead, + = right). */
+  damageFrom(rel: number, amount: number): void {
+    const d = el('div', 'arc', this.dmgLayer);
+    d.style.transform = `rotate(${(rel * 180) / Math.PI}deg)`;
+    d.style.opacity = String(Math.min(1, 0.45 + amount / 40));
+    setTimeout(() => d.classList.add('fade'), 30);
+    setTimeout(() => d.remove(), 1500);
+  }
+
+  showTrip(t: TripSummary): void {
+    const rows = t.items.slice(0, 8).map((s: ItemStack) => {
+      const d = ITEMS[s.id];
+      return `<li><i style="background:${RARITY_COLOR[d?.rarity ?? 'common']}"></i>${d?.name ?? s.id}<span>×${s.n}</span></li>`;
+    }).join('');
+    this.tripCard.innerHTML = `<h2>Trip extracted</h2><ul>${rows}${t.items.length > 8 ? `<li class="more">+${t.items.length - 8} more</li>` : ''}</ul>
+      <div class="sum"><span>Value banked</span><b>${t.value}</b></div><div class="sum dim"><span>Stash value</span><b>${t.stashValue}</b></div>
+      <div class="risk">At risk if raided: ${Math.round(t.stashValue * 0.3)}</div>`;
+    this.tripCard.classList.add('show'); this.tripT = 7;
+  }
 
   update(dt: number, s: HudState): void {
     this.hintT += dt;
-    this.hint.style.opacity = this.hintT < 14 ? '1' : '0';
-    this.cross.className = `hud-cross${s.crosshair === 'aim' ? ' aim' : s.crosshair === 'hidden' ? ' hidden' : ''}`;
-    const p = s.prompt ?? '';
+    this.hint.style.opacity = !s.uiOpen && (this.hintT < 60 || this.hintForced) ? '1' : '0';
+    // Crosshair + bloom
+    this.cross.className = `hud-cross${s.crosshair === 'aim' ? ' aim' : s.crosshair === 'hidden' || s.dead ? ' hidden' : ''}`;
+    const gap = Math.max(3, Math.min(60, s.spreadPx ?? (s.crosshair === 'aim' ? 4 : 8)));
+    this.cross.style.setProperty('--gap', `${gap}px`);
+    this.hitT -= dt; if (this.hitT <= 0 && this.hit.classList.contains('show')) this.hit.classList.remove('show');
+    // Prompt (right of / below the crosshair, never over the boat)
+    const p = s.dead ? '' : s.prompt ?? '';
     if (p !== this.lastPrompt) { this.lastPrompt = p; if (p) this.promptText.textContent = p; this.prompt.classList.toggle('show', !!p); }
+    this.promptKey.textContent = s.promptKey ?? 'E';
     this.prompt.classList.toggle('low', s.crosshair === 'hidden');
+    // Health (warm, with a ghost bar showing recent damage)
     const hpF = Math.max(0, s.hp / s.hpMax);
+    if (s.hp < this.hpShown) { this.ghostT = 0.6; }
+    this.hpShown = s.hp;
+    this.ghostT -= dt;
     this.hpBar.style.width = `${hpF * 100}%`; this.hpVal.textContent = `${Math.ceil(s.hp)}`;
-    this.hpBar.parentElement!.classList.toggle('low', hpF < 0.3);
+    if (this.ghostT <= 0) this.hpGhost.style.width = `${hpF * 100}%`;
+    this.hpWrap.classList.toggle('low', hpF < 0.3);
+    this.deckHull.style.display = s.deckHull && !s.boat ? '' : 'none';
+    if (s.deckHull && !s.boat) this.deckHull.innerHTML = `<span>Hull</span><i><b style="width:${(s.deckHull.hull / s.deckHull.hullMax) * 100}%"></b></i><em>${Math.ceil(s.deckHull.hull)}</em>`;
+    // Boat panel (teal, segmented hull)
     this.boat.classList.toggle('show', !!s.boat);
     if (s.boat) {
       const kn = s.boat.speed * 1.944;
@@ -89,9 +177,33 @@ export class Hud {
       this.hullBar.style.width = `${hf * 100}%`; this.hullVal.textContent = `${Math.ceil(s.boat.hull)} / ${s.boat.hullMax}`;
       this.hullWrap.classList.toggle('low', hf < 0.3);
     }
+    // Hotbar + ammo
+    const hb = s.hotbar;
+    this.hotbar.style.display = hb && !s.boat ? '' : 'none';
+    if (hb) hb.forEach((h, i) => {
+      const e = this.hotSlots[i];
+      const html = `<span class="k">${h.key}</span><span class="n">${h.label}</span>${h.count ? `<span class="c">${h.count}</span>` : ''}`;
+      if (e.innerHTML !== html) e.innerHTML = html;
+      e.classList.toggle('on', i === s.slot); e.classList.toggle('empty', h.empty);
+    });
+    const w = s.weapon;
+    this.ammo.style.display = w && !s.boat && !s.dead ? '' : 'none';
+    if (w) {
+      const html = w.melee ? `<b>${w.name}</b>` : `<b class="${w.mag === 0 ? 'out' : ''}">${w.mag}</b><small>/ ${w.reserve}</small><span>${w.name}</span>`;
+      if (this.ammo.innerHTML !== html) this.ammo.innerHTML = html;
+    }
+    // Timed action
+    this.act.classList.toggle('show', !!s.action && !s.dead);
+    if (s.action) { this.actLabel.textContent = s.action.label; this.actBar.style.width = `${Math.round(s.action.p * 100)}%`; }
+    // Death
+    this.death.classList.toggle('show', !!s.dead);
+    if (s.dead) this.deathT.textContent = `Back at your homestead in ${Math.ceil(s.dead)}`;
+    // Trip card
+    if (this.tripT > 0) { this.tripT -= dt; if (this.tripT <= 0) this.tripCard.classList.remove('show'); }
+
     this.status.className = `hud-status ${s.status.level === 'ok' ? '' : s.status.level}`;
     this.statusText.textContent = s.status.text;
-    this.net.textContent = s.net;
+    if (showFps) this.net.textContent = s.net;
     this.zone.innerHTML = s.zone ? `Near<b>${s.zone}</b>` : '';
     this.drawCompass(s);
   }
@@ -102,7 +214,6 @@ export class Hud {
     const heading = bearing(Math.sin(s.yaw), Math.cos(s.yaw));
     const span = 150; const pxPerDeg = W / span;
     const x = (deg: number) => { let d = deg - heading; d = ((d + 540) % 360) - 180; return W / 2 + d * pxPerDeg; };
-    // backdrop fade
     const grad = g.createLinearGradient(0, 0, W, 0);
     grad.addColorStop(0, 'rgba(14,20,24,0)'); grad.addColorStop(0.2, 'rgba(14,20,24,0.55)'); grad.addColorStop(0.8, 'rgba(14,20,24,0.55)'); grad.addColorStop(1, 'rgba(14,20,24,0)');
     g.fillStyle = grad; g.fillRect(0, 26, W, 44);
@@ -118,25 +229,26 @@ export class Hud {
         g.fillStyle = `rgba(236,230,214,${fade * 0.55})`; g.fillRect(xx - 1.5, 39, 3, 18);
       }
     }
-    // Island markers (named POIs + your homestead), nearest first
+    // Island markers: every POI gets a tick; labels only where they don't collide (nearest island wins a spot).
     const marks = ISLANDS.filter((i) => i.kind !== 'homestead' || i.id === s.home)
       .map((i) => ({ i, d: Math.hypot(i.x - s.px, i.z - s.pz), b: bearing(i.x - s.px, i.z - s.pz) }))
       .filter((m) => m.d > 25 && m.d < 1400)
-      .sort((a, b) => a.d - b.d);
-    let labelled = 0; const labelX: number[] = [];
+      .sort((a, b) => (a.i.id === s.home ? -1 : b.i.id === s.home ? 1 : a.d - b.d));
+    g.font = `600 25px 'Barlow Condensed', sans-serif`;
+    const taken: [number, number][] = [];
     for (const m of marks) {
       const xx = x(m.b); if (xx < 30 || xx > W - 30) continue;
       const fade = 1 - Math.min(1, Math.abs(xx - W / 2) / (W / 2)) ** 2;
       const home = m.i.id === s.home;
       g.fillStyle = home ? `rgba(111,165,157,${fade})` : `rgba(236,230,214,${fade * 0.9})`;
       g.beginPath(); g.moveTo(xx, 74); g.lineTo(xx - 8, 86); g.lineTo(xx + 8, 86); g.closePath(); g.fill();
-      if (Math.abs(xx - W / 2) < W * 0.34 && labelled < 3 && labelX.every((lx) => Math.abs(lx - xx) > 190)) {
-        labelled++; labelX.push(xx);
-        g.font = `600 25px 'Barlow Condensed', sans-serif`;
-        g.fillText(`${home ? 'HOME' : m.i.name.toUpperCase()}  ${m.d >= 1000 ? (m.d / 1000).toFixed(1) + 'KM' : Math.round(m.d) + 'M'}`, xx, 106);
-      }
+      if (Math.abs(xx - W / 2) > W * 0.36 || taken.length >= 3) continue;
+      const label = `${home ? 'HOME' : m.i.name.toUpperCase()}  ${m.d >= 1000 ? (m.d / 1000).toFixed(1) + 'KM' : Math.round(m.d) + 'M'}`;
+      const wdt = g.measureText(label).width; const l0 = xx - wdt / 2 - 14, l1 = xx + wdt / 2 + 14;
+      if (taken.some(([a, b]) => l0 < b && l1 > a)) continue;
+      taken.push([l0, l1]);
+      g.fillText(label, xx, 106);
     }
-    // center notch
     g.fillStyle = '#c8693c'; g.fillRect(W / 2 - 2, 22, 4, 14);
     g.font = `600 22px 'Barlow Condensed', sans-serif`; g.fillStyle = 'rgba(236,230,214,0.85)';
     g.fillText(String(Math.round(heading) % 360).padStart(3, '0'), W / 2, 11);

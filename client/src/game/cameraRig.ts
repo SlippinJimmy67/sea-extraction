@@ -7,6 +7,16 @@ import * as THREE from 'three';
 import { terrainHeight } from '@shared/world';
 import { waveHeight } from '@shared/waves';
 import { clamp } from '@shared/sim/math';
+import { AIM_CAM } from '@shared/sim/weapons';
+
+/**
+ * Pluggable camera collision: returns the distance along the (normalised) ray to the first blocker, or null.
+ * Terrain + water are built in; the game registers boats; static structures (POIs) plug in via
+ * shared/sim/colliders.ts registerStaticBlocker (see staticCameraCollider in game.ts).
+ */
+export interface CameraCollider {
+  raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, target: CamTarget): number | null;
+}
 
 export interface FootTarget { kind: 'foot'; pos: THREE.Vector3; crouch: boolean; swim: boolean; aim: boolean; }
 export interface BoatTarget { kind: 'boat'; pos: THREE.Vector3; length: number; deckY: number; speed: number; boatYaw: number; driving: boolean; }
@@ -26,13 +36,21 @@ export class CameraRig {
   private mode: 'foot' | 'boat' = 'foot';
   private modeBlend = 0;
   private idleLook = 0;
+  private recoilP = 0; private recoilY = 0;
+  private shake = 0;
+  private fovKick = 0;
+  /** Extra collision sources (boats, structures). */
+  colliders: CameraCollider[] = [];
+  /** Current boom length (m), for fading the character when the camera is very close. */
+  get boom(): number { return this.dist; }
   settings: CamSettings = { sensitivity: 1, fov: 72, invertY: false };
 
   constructor(readonly camera: THREE.PerspectiveCamera) {}
 
   /** Apply mouse delta (pixels). */
   look(dx: number, dy: number): void {
-    const s = 0.0022 * this.settings.sensitivity * (this.aimBlend > 0.5 ? 0.6 : 1);
+    // Aim sensitivity follows the zoom (same angular speed per screen fraction).
+    const s = 0.0022 * this.settings.sensitivity * (1 - this.aimBlend * (1 - AIM_CAM.fovAim * 0.85));
     this.yaw -= dx * s;
     this.pitch -= dy * s * (this.settings.invertY ? -1 : 1);
     this.pitch = clamp(this.pitch, -1.25, 1.1);
@@ -44,9 +62,27 @@ export class CameraRig {
 
   snap(): void { this.havePivot = false; }
 
+  /** Weapon recoil: kick the view up (rad) with a little random yaw; most of it recovers on a curve. */
+  addRecoil(pitch: number, yaw: number): void {
+    this.pitch = clamp(this.pitch + pitch, -1.25, 1.1); this.yaw += yaw;
+    this.recoilP += pitch; this.recoilY += yaw;
+    this.fovKick = Math.min(3, this.fovKick + pitch * 40);
+  }
+  /** Camera shake (getting hit, explosions). */
+  addShake(a: number): void { this.shake = Math.min(1, this.shake + a); }
+
   update(dt: number, target: CamTarget, waveT: number): void {
     const cam = this.camera;
     this.idleLook += dt;
+    // Recoil recovery (80% of the kick returns; the rest is real muzzle climb).
+    if (this.recoilP !== 0 || this.recoilY !== 0) {
+      const k = 1 - Math.exp(-dt * 10);
+      const rp = this.recoilP * k, ry = this.recoilY * k;
+      this.pitch = clamp(this.pitch - rp * 0.8, -1.25, 1.1); this.yaw -= ry * 0.6;
+      this.recoilP -= rp; this.recoilY -= ry;
+      if (Math.abs(this.recoilP) < 1e-5) this.recoilP = 0; if (Math.abs(this.recoilY) < 1e-5) this.recoilY = 0;
+    }
+    this.fovKick *= Math.exp(-dt * 14);
     const newMode = target.kind;
     if (newMode !== this.mode) { this.mode = newMode; }
     this.modeBlend += ((newMode === 'boat' ? 1 : 0) - this.modeBlend) * Math.min(1, dt * 4);
@@ -57,7 +93,7 @@ export class CameraRig {
     // Pivot target
     let px: number, py: number, pz: number;
     if (target.kind === 'foot') {
-      const h = target.swim ? 2.0 : target.crouch ? 1.12 : 1.58;
+      const h = target.swim ? AIM_CAM.pivotSwim : target.crouch ? AIM_CAM.pivotCrouch : AIM_CAM.pivotStand;
       px = target.pos.x; py = target.pos.y + h; pz = target.pos.z;
     } else {
       px = target.pos.x; py = target.pos.y + target.deckY + 1.6 + target.length * 0.06; pz = target.pos.z;
@@ -85,8 +121,8 @@ export class CameraRig {
     // Boom
     let back: number, side: number, up: number, fov: number;
     if (target.kind === 'foot') {
-      back = THREE.MathUtils.lerp(3.2, 2.1, ab); side = THREE.MathUtils.lerp(0.6, 0.78, ab); up = THREE.MathUtils.lerp(0.18, 0.24, ab);
-      fov = THREE.MathUtils.lerp(this.settings.fov, this.settings.fov * 0.76, ab);
+      back = THREE.MathUtils.lerp(AIM_CAM.back, AIM_CAM.backAim, ab); side = THREE.MathUtils.lerp(AIM_CAM.side, AIM_CAM.sideAim, ab); up = THREE.MathUtils.lerp(AIM_CAM.up, AIM_CAM.upAim, ab);
+      fov = THREE.MathUtils.lerp(this.settings.fov, this.settings.fov * AIM_CAM.fovAim, ab) + this.fovKick;
     } else {
       back = 3.2 + target.length * 0.85; side = 0; up = 0.3;
       fov = this.settings.fov + Math.min(6, target.speed * 0.35);
@@ -107,6 +143,11 @@ export class CameraRig {
       const floor = this.floorAt(x, z, waveT, target);
       if (y < floor) { allowed = Math.max(0.4, (back * (i - 1)) / steps); break; }
     }
+    // Boats / structures along the boom.
+    for (const c of this.colliders) {
+      const t = c.raycast(shoulder.x, shoulder.y, shoulder.z, -fwd.x, -fwd.y, -fwd.z, back + 0.3, target);
+      if (t !== null && t - 0.3 < allowed) allowed = Math.max(0.35, t - 0.3);
+    }
     if (allowed < this.dist) this.dist = allowed; // pull in instantly
     else this.dist += (allowed - this.dist) * Math.min(1, dt * 3.5); // ease back out
     cam.position.copy(shoulder).addScaledVector(fwd, -this.dist);
@@ -114,6 +155,11 @@ export class CameraRig {
     if (cam.position.y < floor) cam.position.y = floor;
 
     cam.lookAt(tmpV.copy(cam.position).add(fwd));
+    if (this.shake > 0.001) {
+      const a = this.shake * this.shake * 0.02; const t = performance.now() / 1000;
+      cam.rotateX(Math.sin(t * 61) * a); cam.rotateY(Math.sin(t * 47 + 1) * a); cam.rotateZ(Math.sin(t * 37 + 2) * a * 0.5);
+      this.shake *= Math.exp(-dt * 6);
+    }
     if (Math.abs(cam.fov - fov) > 0.01) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 10); cam.updateProjectionMatrix(); }
   }
 
