@@ -7,7 +7,7 @@ import type { Environment } from '../render/environment';
 import { NetClient, INTERP_DELAY } from '../net/netClient';
 import type { Transport } from '../net/transport';
 import type { DebugJoin } from '@shared/protocol';
-import { SIM_DT, type BoatState, type PlayerState, type Pose } from '@shared/sim/types';
+import { SIM_DT, SIM_HZ, type BoatState, type PlayerState, type Pose } from '@shared/sim/types';
 import { BOATS } from '@shared/boats';
 import { waveHeight, gerstner } from '@shared/waves';
 import { islandAt } from '@shared/world';
@@ -24,6 +24,7 @@ import type { InputSource } from './input';
 import type { Hud } from '../ui/hud';
 import { Gameplay } from './gameplay';
 import { canUseHands } from '@shared/sim/weapons';
+import { weaponOf } from '@shared/items';
 
 
 export interface GameOptions {
@@ -316,9 +317,13 @@ export class Game {
       if (sd) seat = sd.pose === 'sit' ? (sd.driver ? 'drive' : 'sit') : (sd.driver ? 'helm' : 'stand');
     }
     const weapon = p.slot < 3 ? p.eq?.[p.slot] ?? '' : '';
+    const wst = weaponOf(weapon);
+    let look = p.yaw - p.face; look = Math.atan2(Math.sin(look), Math.cos(look));
     rp.avatar.setPose({
-      mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat,
-      weapon, dead: p.hp <= 0, act: p.rel > 0 ? 'reload' : p.use > 0 ? 'heal' : null,
+      mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat, look,
+      weapon, eq: p.eq, dead: p.hp <= 0, act: p.rel > 0 ? 'reload' : p.use > 0 ? 'heal' : null,
+      reloadT: p.rel > 0 && wst ? 1 - p.rel / Math.max(1, Math.round(wst.reload * SIM_HZ)) : 0,
+      y: p.boat ? obj.position.y : p.y, onBoat: !!p.boat,
     });
     rp.avatar.update(dt);
     if (rp.tag) {
