@@ -160,19 +160,38 @@ function buildWalls(k: Kit, L: BaseLayout, lvl: number): void {
         const pw = 0.7 + k.rnd() * 0.5, ph = 0.6 + k.rnd() * 0.4;
         k.box('rust', pw, ph, 0.02, at(w.x, w.y, w.z, w.yaw, k.j(len / 2 - pw), H * (0.3 + k.rnd() * 0.3), 0.11, 0, 0, k.j(0.12)), 0.16, 1);
       }
-    } else {
+    } else { // art6: mirrored, iron outside
       for (const sx of [-1, 1]) {
         const lx = sx * (len / 2 - 0.08); const g = groundAt(w.x, w.z, w.yaw, lx, 0) - 0.3; const h = top + 0.3 - g;
-        k.box('log', 0.24, h, 0.24, at(w.x, g, w.z, w.yaw, lx, h / 2, -0.08), 0.1, 1);
+        k.box('log', 0.24, h, 0.24, at(w.x, g, w.z, w.yaw, lx, h / 2, 0.08), 0.1, 1);
       }
       const g0 = Math.min(groundAt(w.x, w.z, w.yaw, -len / 2, 0), groundAt(w.x, w.z, w.yaw, len / 2, 0), w.y) - 0.15;
-      k.box('plank', len - 0.04, top - g0, 0.08, at(w.x, g0, w.z, w.yaw, 0, (top - g0) / 2, -0.02), 0.1, 0);
+      k.box('plank', len - 0.04, top - g0, 0.08, at(w.x, g0, w.z, w.yaw, 0, (top - g0) / 2, 0.02), 0.1, 0);
       const n = Math.max(2, Math.round(len / 1.3));
       for (let j = 0; j < n; j++) { // riveted iron sheets, each a little off-square
-        const sw = len / n; k.box('iron', sw + 0.03, H - 0.25, 0.03, at(w.x, w.y, w.z, w.yaw, -len / 2 + (j + 0.5) * sw, H / 2 + 0.05, 0.06, 0, 0, k.j(0.01)), 0.22, 1);
+        const sw = len / n; k.box('iron', sw + 0.03, H - 0.25, 0.03, at(w.x, w.y, w.z, w.yaw, -len / 2 + (j + 0.5) * sw, H / 2 + 0.05, -0.06, 0, 0, k.j(0.01)), 0.22, 1);
       }
-      for (const fy of [0.18, 0.82]) k.box('iron', len, 0.09, 0.05, at(w.x, w.y, w.z, w.yaw, 0, H * fy, 0.09), 0.1, 0); // straps
-      k.box('log', len + 0.05, 0.12, 0.34, at(w.x, top, w.z, w.yaw, 0, 0.04, -0.05), 0.1, 0); // walkway lip
+      for (const fy of [0.18, 0.82]) k.box('iron', len, 0.09, 0.05, at(w.x, w.y, w.z, w.yaw, 0, H * fy, -0.09), 0.1, 0); // straps
+      k.box('log', len + 0.05, 0.12, 0.34, at(w.x, top, w.z, w.yaw, 0, 0.04, 0.05), 0.1, 0); // walkway lip
+      // art6: local +Z faces the yard (baseLayout), so the iron goes on the -Z (attack) face and the yard side is the frame the iron hangs on, not a flat board: studs behind every sheet seam, two
+      // girts, a raking brace, bolt heads + tie plates where the iron is bolted through, a dark tarred kick board.
+      const sw = len / n;
+      for (let j = 1; j < n; j++) {
+        const lx = -len / 2 + j * sw; const gs = groundAt(w.x, w.z, w.yaw, lx, 0) - 0.1;
+        k.box('log', 0.12, top - gs, 0.09, at(w.x, gs, w.z, w.yaw, lx + k.j(0.02), (top - gs) / 2, 0.105, 0, 0, k.j(0.008)), 0.12, 1);
+      }
+      for (const fy of [0.24, 0.7]) {
+        k.box('log', len - 0.3, 0.15, 0.1, at(w.x, w.y, w.z, w.yaw, 0, H * fy, 0.2, 0, 0, k.j(0.006)), 0.1, 0);
+        for (let j = 1; j < n * 2; j++) { // plates on the studs, a single bolt mid-bay
+          const lx = -len / 2 + j * sw / 2; const seam = j % 2 === 0;
+          if (seam) k.box('iron', 0.16, 0.2, 0.012, at(w.x, w.y, w.z, w.yaw, lx, H * fy, 0.256), 0.12, 0);
+          k.cyl('iron', 0.028, 0.028, 0.035, at(w.x, w.y, w.z, w.yaw, lx, H * fy + (seam ? 0.045 : 0), 0.27, Math.PI / 2), 6);
+          if (seam) k.cyl('iron', 0.028, 0.028, 0.035, at(w.x, w.y, w.z, w.yaw, lx, H * fy - 0.045, 0.27, Math.PI / 2), 6);
+        }
+      }
+      const br = Math.hypot(len - 0.5, H * 0.46);
+      k.box('log', 0.11, br, 0.09, at(w.x, w.y, w.z, w.yaw, 0, H * 0.47, 0.3, 0, 0, (i % 2 ? 1 : -1) * Math.atan2(len - 0.5, H * 0.46)), 0.1, 1);
+      k.box('dark', len - 0.1, 0.32, 0.04, at(w.x, g0 + 0.1, w.z, w.yaw, 0, 0.16, 0.17), 0.18, 0); // kick board
     }
   });
 }
