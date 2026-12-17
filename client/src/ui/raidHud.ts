@@ -65,7 +65,10 @@ export class RaidHud {
     switch (e.e) {
       case 'notice': this.toast(e.text, 'rust', 5); return;
       case 'error': this.toast(e.text, 'err', 3.5); return;
-      case 'contract': this.toast(`<small>Contract complete</small> ${e.title} · ${rewardHtml(e.reward)}`, 'ok', 6); return;
+      case 'contract':
+        if (e.ready) this.toast(`<small>Contract complete</small> ${e.title} · claim the reward at your radio board`, 'ok', 6);
+        else this.toast(`<small>Reward claimed</small> ${rewardHtml(e.reward)} · in your stash`, 'ok', 5);
+        return;
       case 'crafted': {
         const r = RECIPES.find((x) => x.id === e.recipe);
         const mods = e.item?.mods?.map((m) => modDef(m)?.name).filter(Boolean) ?? [];
@@ -75,6 +78,12 @@ export class RaidHud {
       case 'bought': this.toast(`<small>Dockyard</small> ${BOATS[e.type].name} is yours · launched at your mooring`, 'ok', 5); return;
       case 'upgraded': this.toast(`<small>Dockyard</small> ${BOATS[e.type].name}: ${e.slot} level ${e.level} fitted`, 'ok', 4); return;
       case 'warded': this.toast('<small>Warded</small> The owner is offline: this homestead is fogged and can\'t be entered', 'rust', 4); return;
+      case 'boatClaimed': {
+        const name = BOATS[e.type].name;
+        if (e.mine) this.showBoatCard(e.type, e.fresh, e.salvage);
+        else if (e.fresh) this.toast(`<small>Server</small> ${e.by} sailed a stolen ${name} home and kept her`, 'rust', 6);
+        return;
+      }
       case 'blueprint': {
         const d = ITEMS[e.id];
         if (e.mine) this.showCard(e.id);
@@ -90,7 +99,7 @@ export class RaidHud {
       case 'raidEnd': {
         this.alarmUntil = 0;
         if (e.mine === 'defender') this.toast(e.result === 'success' ? `<small>Raid</small> ${e.attacker} cracked your vault · −${e.value} value. Hunt them down before they extract.` : `<small>Raid</small> You held off ${e.attacker}${e.why ? ` (${e.why})` : ''}${e.value ? ` · their gear (+${e.value}) is in your stash` : ''}`, e.result === 'success' ? 'err' : 'ok', 8);
-        else if (e.mine === 'attacker') this.toast(e.result === 'success' ? `<small>Vault cracked</small> +${e.value} value in your pack · get it home to keep it` : `<small>Raid failed</small> ${e.why === 'left' ? 'You left the plot' : e.why === 'timeout' ? 'Out of time' : 'You fell'}`, e.result === 'success' ? 'ok' : 'err', 8);
+        else if (e.mine === 'attacker') this.toast(e.result === 'success' ? `<small>Vault cracked</small> +${e.value} value in your pack · get it home to keep it` : `<small>Raid failed</small> ${e.why === 'left' ? 'You left the plot' : e.why === 'timeout' ? 'Out of time' : e.why === 'offline' ? `${e.owner} went offline · raid called off` : 'You fell'}`, e.result === 'success' ? 'ok' : 'err', 8);
         return;
       }
       case 'horn': hornAt(e.x, e.y, e.z); return;
@@ -102,6 +111,19 @@ export class RaidHud {
     this.card.style.setProperty('--rar', RARITY_COLOR[d?.rarity ?? 'rare']);
     this.card.innerHTML = `<div class="in"><div class="k">Blueprint found</div><div class="big">${itemIcon(r?.out.kind === 'item' ? r.out.id : id)}</div><h1>${r?.name ?? d?.name ?? id}</h1>`
       + `<p>Recipe learned · craft it at your workbench (tier ${r?.tier ?? 1})</p><p style="font-size:15px;color:var(--ink-faint)">The whole sea heard about it.</p><div class="go">Click to continue</div></div>`;
+    this.card.classList.add('show'); this.cardT = performance.now();
+  }
+
+  private showBoatCard(type: keyof typeof BOATS, fresh: boolean, salvage: ItemStack[]): void {
+    const d = BOATS[type];
+    this.card.style.setProperty('--rar', fresh ? RARITY_COLOR.epic : RARITY_COLOR.uncommon);
+    const hull = `<svg viewBox="0 0 120 64" width="120" height="64" aria-hidden="true"><path d="M8 34 L112 34 L98 52 Q60 58 20 52 Z" fill="#7a4a2e" stroke="#e8dcc4" stroke-width="2"/>`
+      + `<rect x="46" y="18" width="30" height="16" fill="#2f5d5a" stroke="#e8dcc4" stroke-width="2"/><path d="M58 18 L58 6" stroke="#e8dcc4" stroke-width="2"/><path d="M58 6 L72 10 L58 14" fill="#a8402c"/></svg>`;
+    this.card.innerHTML = `<div class="in"><div class="k">${fresh ? 'Boat claimed' : 'Prize brought home'}</div><div class="big">${hull}</div><h1>${d.name}</h1>`
+      + (fresh
+        ? `<p>She's yours now · launch her from your dockyard (hull ${d.hull}, hold ${d.hold})</p><p style="font-size:15px;color:var(--ink-faint)">The whole sea heard you took her from the pirates.</p>`
+        : `<p>You already own one · stripped for parts</p><div class="pg-salv">${rewardHtml(salvage)}</div>`)
+      + '<div class="go">Click to continue</div></div>';
     this.card.classList.add('show'); this.cardT = performance.now();
   }
 

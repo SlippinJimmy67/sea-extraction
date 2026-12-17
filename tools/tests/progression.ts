@@ -10,14 +10,16 @@ import { Harness, openAll } from './_harness';
 import { FileStore } from '../../server/src/persist';
 import { computeRaidTake } from '../../server/src/raids';
 import { BTN, SIM_HZ } from '../../shared/sim/types';
-import { baseLayout } from '../../shared/baseLayout';
+import { baseLayout, syncBaseColliders } from '../../shared/baseLayout';
 import { BOATS } from '../../shared/boats';
 import { ITEMS, totalValue, weaponOf, type ItemStack } from '../../shared/items';
-import { RAID, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
+import { RAID, REFUEL_FULL_S, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
 import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
 import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
 import { createBoat, stepBoat } from '../../shared/sim/boat';
-import { playerWorldPos } from '../../shared/sim/player';
+import { playerWorldPos, createPlayer, groundHeight, attachToBoat } from '../../shared/sim/player';
+import { lootProvider } from '../../shared/sim/lootSpots';
+import { dynamicColliderCount, raycastStructures } from '../../shared/sim/staticWorld';
 import type { GameServer, Profile } from '../../server/src/game';
 import { check, finish } from './_util';
 
@@ -28,6 +30,18 @@ const front = (st: { x: number; z: number; yaw: number }, d: number): [number, n
 const give = (p: Profile, list: [string, number][]) => { for (const [id, n] of list) p.stash.push({ id, n }); };
 const count = (p: Profile, id: string) => countList(p.stash, id);
 const events = (g: GameServer) => g; void events;
+/** Walk a player in 3 m steps (one tick each) to (x, z): an arrival, not a teleport. */
+const walkTo = (h: Harness, pid: number, x: number, z: number, yaw: number) => {
+  const p = h.server.world.players.get(pid)!; const wp = playerWorldPos(p, h.server.world.boats);
+  const n = Math.max(1, Math.ceil(Math.hypot(x - wp[0], z - wp[2]) / 3));
+  for (let i = 1; i <= n; i++) { h.server.debugPlace(pid, wp[0] + ((x - wp[0]) * i) / n, wp[2] + ((z - wp[2]) * i) / n, yaw); h.run(1); }
+};
+/** From just outside a plot (teleport there), walk to (x, z) on it. */
+const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: number, z: number, yaw: number) => {
+  const a = Math.atan2(x - L.cx, z - L.cz); const r = RAID.PLOT_R + 8;
+  h.server.debugPlace(pid, L.cx + Math.sin(a) * r, L.cz + Math.cos(a) * r, yaw); h.run(2);
+  walkTo(h, pid, x, z, yaw);
+};
 
 // ───────────────────────── 1. crafting ─────────────────────────
 {
@@ -124,9 +138,18 @@ const events = (g: GameServer) => g; void events;
   check(Math.hypot(f.vx, f.vz) < BOATS.skiff.maxSpeed * 0.5, `empty tank limps (${Math.hypot(f.vx, f.vz).toFixed(2)} m/s, was ${v0.toFixed(2)})`);
   // Refuel at home.
   sk.fuel = 10; h.run(SIM_HZ * 2);
-  check(sk.fuel! > 10, `refuels at the home dock (${sk.fuel})`);
+  const cap = fuelCap('skiff', sk.up);
+  check(sk.fuel! > 10 && sk.fuel! < 10 + cap * 0.06, `refuels at the home dock, free but slow (${sk.fuel!.toFixed(1)} of ${cap} after 2 s)`);
+  h.run(SIM_HZ * (REFUEL_FULL_S + 1));
+  check(sk.fuel === cap, `empty to full in about ${REFUEL_FULL_S} s at the dock`);
+  // The tank level is persisted per boat: relaunching never hands out a free full tank.
+  sk.fuel = 40;
+  g.prog.onOp(pid, { k: 'setActive', type: 'raft' }); h.run(2);
+  g.prog.onOp(pid, { k: 'setActive', type: 'skiff' }); h.run(2);
+  const sk2 = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  check(sk2.id !== sk.id && sk2.type === 'skiff' && Math.abs(sk2.fuel! - 40) < 1 && prof.prog!.boats.skiff!.fuel !== undefined, `relaunched skiff keeps its tank (${sk2.fuel?.toFixed(1)})`);
   // Sinking loses the boat; one free skiff replacement per day.
-  g.prog.onBoatSunk(sk, pid);
+  g.prog.onBoatSunk(sk2, pid);
   check(!prof.prog!.boats.skiff && prof.prog!.active === 'raft', 'sunk skiff is lost (active back to the raft)');
   g.prog.onOp(pid, { k: 'freeSkiff' }); h.run(2);
   check(!!prof.prog!.boats.skiff && prof.prog!.freeSkiffDay !== '', 'free daily skiff replacement');
@@ -135,6 +158,39 @@ const events = (g: GameServer) => g; void events;
   // Stolen boat hook.
   check(g.boatExtracted(pid, 'runner') && !!prof.prog!.boats.runner && prof.prog!.unlocked.includes('runner'), 'onBoatExtracted unlocks a stolen runner');
   a.client.close();
+}
+
+// ───────────────────────── 2b. stolen pirate boat claimed at your dock ─────────────────────────
+{
+  const h = new Harness({ seed: 11, pirates: { budget: 0, patrols: 0 } });
+  const a = h.client('corsair'); const b = h.client('witness'); openAll(); h.run(20);
+  const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
+  const got: { e: string; mine?: boolean }[] = [];
+  b.client.transport.onMessage = ((orig) => (m) => { if (m.t === 'prog' && m.ev) for (const e of m.ev) got.push(e as { e: string }); orig(m); })(b.client.transport.onMessage);
+  const ex = lootProvider().extractPoints().find((e) => e.home === prof.home)!;
+  const home = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  // A runner commandeered at sea (the patrol AI's hook), sailed to the home dock.
+  const far = g.spawnBoat('runner', ex.x + 300, ex.z, 0); g.pirates!.stolen.set(far.id, { pid, type: 'runner' });
+  g.debugPlace(pid, far.x, far.z, 0); attachToBoat(g.world.players.get(pid)!, far, 0, BOATS.runner.deckY, 0, 0, 0, 0); h.run(20);
+  check(!prof.prog!.unlocked.includes('runner'), 'a stolen boat at sea is not yours yet');
+  far.x = home.x + 6; far.z = home.z + 6; h.run(20);
+  check(!!prof.prog!.boats.runner && prof.prog!.unlocked.includes('runner') && !g.pirates!.stolen.has(far.id), 'stolen runner at your own dock: unlocked at the dockyard');
+  check(got.some((e) => e.e === 'boatClaimed' && e.mine === false), 'server-wide "boat claimed" announcement');
+  check(g.world.boats.has(far.id), 'the boat stays while you are aboard');
+  g.holds.get(far.id)![0] = { id: 'brass', n: 2 };
+  const brass = count(prof, 'brass');
+  g.debugPlace(pid, ex.x, ex.z, 0); h.run(20);
+  check(!g.world.boats.has(far.id) && count(prof, 'brass') === brass + 2, 'stepped off: hauled into the dockyard, its cargo into the stash');
+  // A second runner (type already owned): stripped for parts.
+  const again = g.spawnBoat('runner', home.x + 6, home.z + 6, 0); g.pirates!.stolen.set(again.id, { pid, type: 'runner' });
+  const scrap = count(prof, 'scrap');
+  g.debugPlace(pid, again.x, again.z, 0); attachToBoat(g.world.players.get(pid)!, again, 0, BOATS.runner.deckY, 0, 0, 0, 0); h.run(20);
+  check(count(prof, 'scrap') > scrap, `already owned: salvaged for parts (+${count(prof, 'scrap') - scrap} scrap)`);
+  // Someone else's prize can't be claimed at your dock.
+  const theirs = g.spawnBoat('trawler', home.x + 6, home.z - 6, 0); g.pirates!.stolen.set(theirs.id, { pid: b.client.myId, type: 'trawler' });
+  g.debugPlace(pid, theirs.x, theirs.z, 0); attachToBoat(g.world.players.get(pid)!, theirs, 0, BOATS.trawler.deckY, 0, 0, 0, 0); h.run(20);
+  check(!prof.prog!.boats.trawler, 'only the player who stole a boat can claim it');
+  a.client.close(); b.client.close();
 }
 
 // ───────────────────────── 3. raids ─────────────────────────
@@ -153,10 +209,13 @@ const events = (g: GameServer) => g; void events;
   const LB = baseLayout(pb.home)!;
   check(RAID.HOLD_S === 45 && RAID.GRACE_S === 15 && RAID.COOLDOWN_S === 1200 && RAID.LOSS === 0.3 && RAID.TIMEOUT_S === 300, 'raid rules: 15 s grace, 45 s hold, 5 min timeout, 20 min cooldown, 30%');
   g.prog.raids.graceS = 1; g.prog.raids.holdS = 3;
-  // Land in B's yard next to the vault → raid + alarm.
   const [vx, vz, vyaw] = front(LB.vault, 1.4);
-  g.debugPlace(A, vx, vz, vyaw); h.run(3);
-  check(g.prog.raids.raids.has(pb.home), 'landing on an online owner\'s plot starts a raid');
+  // Teleported (spawn / respawn / placement) onto the plot: no raid. It takes an arrival from outside.
+  g.debugPlace(A, vx, vz, vyaw); h.run(5);
+  check(!g.prog.raids.raids.has(pb.home), 'teleporting onto a plot does not start a raid');
+  // Walk in from outside the plot to B's vault → raid + alarm.
+  arrive(h, A, LB, vx, vz, vyaw); h.run(2);
+  check(g.prog.raids.raids.has(pb.home), 'arriving on an online owner\'s plot starts a raid');
   // Holding Use during the grace does nothing.
   g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(20);
   check((g.prog.raids.vaultOf(A)?.p ?? 1) === 0, 'vault is locked during the alarm grace');
@@ -184,10 +243,10 @@ const events = (g: GameServer) => g; void events;
   check(totalValue(db.stash) === V - lost && db.prog?.raidLog.at(-1)?.result === 'success' && (db.prog?.raidCooldownUntil ?? 0) > Date.now(), 'defender loss + log + cooldown persisted to disk');
   check(da.prog?.raidLog.at(-1)?.role === 'attacker', 'attacker log persisted to disk');
   // Cooldown: landing again doesn't start a raid.
-  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(5); g.debugPlace(A, vx, vz, vyaw); h.run(5);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(!g.prog.raids.raids.has(pb.home), '20 min cooldown: no new raid');
   g.prog.skewMs = (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
-  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(3); g.debugPlace(A, vx, vz, vyaw); h.run(3);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(g.prog.raids.raids.has(pb.home), 'raidable again after the cooldown');
   // Raider dies on the plot: raid fails, defender gets the drop.
   g.clientInventory(A)!.bag[0] = { id: 'optics', n: 1 };
@@ -198,15 +257,76 @@ const events = (g: GameServer) => g; void events;
   check(!g.prog.raids.raids.has(pb.home) && pb.prog!.raidLog.at(-1)?.result === 'fail' && pb.prog!.raidLog.at(-1)?.why === 'died', 'raider death fails the raid');
   check(totalValue(pb.stash) === defBefore + dropValue && dropValue > 0, `defender's stash got the raider's drop (+${dropValue})`);
   check(![...g.containers.values()].some((k) => k.kind === 'sack' && k.name === "raider's body"), 'no death sack left behind');
-  // Owner offline → warded: no raid, pushed out.
+  // Owner disconnects mid-raid: the raid goes on through the 60 s reconnect hold; when the hold expires (owner gone
+  // for good) it is called off ('offline'), nothing changes hands.
   g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
   h.run(SIM_HZ * 7); // raider respawns
-  own.client.close(); g.kick(B); h.run(5);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home), 'raid running again');
+  const ownerStash = totalValue(pb.stash);
+  own.client.close(); h.run(SIM_HZ * 2);
+  check(g.isHeld(B) && g.prog.raids.raids.has(pb.home), 'owner disconnects mid-raid: raid continues during the reconnect hold');
+  g.kick(B); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home) && pa.prog!.raidLog.at(-1)?.why === 'offline' && totalValue(pb.stash) === ownerStash, 'hold expired: raid called off as "offline", owner stash untouched');
+  // Owner offline → warded: no raid, pushed out.
+  g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
+  h.run(5);
   const pA = g.world.players.get(A)!; g.debugPlace(A, vx, vz, vyaw); h.run(4);
   const wp = playerWorldPos(pA, g.world.boats);
   check(!g.prog.raids.raids.has(pb.home), 'can\'t raid an offline owner');
   check(Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz) >= RAID.WARD_R, `warded plot pushes intruders out (${Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz).toFixed(1)} m from centre)`);
   att.client.close();
+}
+
+// ───────────────────────── 3b. base walls are solid, the gate is a choke ─────────────────────────
+{
+  const h = new Harness({ seed: 9 });
+  const own = h.client('builder'); openAll(); h.run(20);
+  const g = h.server; const B = own.client.myId; const prof = g.profileOf(B)!;
+  prof.prog!.base.walls = 1; prof.prog!.base.gate = 1; g.prog.raids.dirty = true; h.run(8);
+  const L = baseLayout(prof.home)!;
+  check(dynamicColliderCount(`base:${prof.home}`) === L.walls.length + 2, `walls + gate leaves registered as structure (${dynamicColliderCount(`base:${prof.home}`)})`);
+  // Same registration again (the offline client sharing this module): no duplicates.
+  syncBaseColliders(prof.home, prof.prog!.base); syncBaseColliders(prof.home, prof.prog!.base);
+  check(dynamicColliderCount(`base:${prof.home}`) === L.walls.length + 2, 'registering the same base twice is a no-op');
+  const walk = (x: number, z: number, yaw: number, secs: number) => {
+    const p = createPlayer(900, x, z, yaw); p.y = groundHeight(x, z, p.y + 1);
+    for (let i = 0; i < secs * SIM_HZ; i++) g.world.applyCmd(p, { seq: i + 1, mx: 0, mz: 1, yaw, pitch: 0, btn: BTN.SPRINT });
+    return p;
+  };
+  const runs = () => { let crossed = 0, tried = 0;
+  for (const w of L.walls.filter((_, i) => i % 3 === 0)) {
+    const nx = Math.sin(w.yaw), nz = Math.cos(w.yaw);
+    for (const side of [1, -1]) {
+      const sx = w.x + nx * 2.2 * side, sz = w.z + nz * 2.2 * side;
+      if (Math.abs(groundHeight(sx, sz, w.y + 1) - w.y) > 1.2) continue;
+      tried++;
+      const p = walk(sx, sz, Math.atan2(-nx * side, -nz * side), 3);
+      if (((p.x - w.x) * nx + (p.z - w.z) * nz) * side < 0) crossed++;
+    }
+  }
+  return { crossed, tried }; };
+  const { crossed, tried } = runs();
+  check(tried >= 6 && crossed === 0, `sprinting into the palisade never gets through (${crossed}/${tried})`);
+  const gn = [Math.sin(L.gate.yaw), Math.cos(L.gate.yaw)];
+  let through = 0;
+  for (const side of [1, -1]) {
+    const p = walk(L.gate.x + gn[0] * 4 * side, L.gate.z + gn[1] * 4 * side, Math.atan2(-gn[0] * side, -gn[1] * side), 4);
+    if (((p.x - L.gate.x) * gn[0] + (p.z - L.gate.z) * gn[1]) * side < -1) through++;
+  }
+  check(through === 2, `the gate passage lets you through both ways (${through}/2)`);
+  let stopped = 0;
+  for (const w of L.walls) {
+    const nx = Math.sin(w.yaw), nz = Math.cos(w.yaw);
+    const hit = raycastStructures(w.x + nx * 1.5, w.y + 1, w.z + nz * 1.5, -nx, 0, -nz, 3);
+    if (hit && hit.src.poi === `base:${prof.home}`) stopped++;
+  }
+  check(stopped === L.walls.length, `walls stop bullets (${stopped}/${L.walls.length})`);
+  g.prog.dispose();
+  check(dynamicColliderCount('base:') === 0, 'dispose clears base colliders');
+  const open = runs();
+  check(open.crossed > open.tried / 2, `(control: without walls the same runs cross: ${open.crossed}/${open.tried})`);
+  own.client.close();
 }
 
 // ───────────────────────── 4. 30% math (pure) ─────────────────────────
@@ -238,9 +358,18 @@ const events = (g: GameServer) => g; void events;
   const startScrap = count(prof, 'scrap');
   const cay = (await import('../../shared/progression')).nearestCay(prof.home);
   g.prog.onSearch(pid, cay.id); g.prog.onSearch(pid, cay.id);
-  check(prof.prog!.chain === 1 && count(prof, 'scrap') === startScrap + 8, `starter contract "Loot ${cay.name}" paid out`);
+  check(prof.prog!.chain === 1 && count(prof, 'scrap') === startScrap && prof.prog!.claims.length === 1, `starter contract "Loot ${cay.name}" complete, reward waiting at the radio board`);
   const v = g.prog.view(pid)!;
-  check(v.contracts.length === 4 && v.contracts[0].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: next chain step + 3 dailies');
+  check(v.contracts.length === 5 && v.contracts[0].id === 'loot_cay' && v.contracts[0].done && !v.contracts[0].claimed && v.contracts[1].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: reward to claim + next chain step + 3 dailies');
+  g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
+  check(count(prof, 'scrap') === startScrap && prof.prog!.claims.length === 1, 'claiming away from the radio board is refused');
+  const LR = baseLayout(prof.home)!; const [rx, rz, ryaw] = front(LR.radio, 1.2); g.debugPlace(pid, rx, rz, ryaw); h.run(3);
+  g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
+  check(count(prof, 'scrap') === startScrap + 8 && prof.prog!.claims.length === 0, 'claimed at the radio board: paid once into the stash');
+  // A finished daily waits too; unclaimed ones survive the day rollover.
+  const d0 = prof.prog!.daily.list[0]; d0.done = true; d0.claimed = false; d0.prog = 999;
+  g.prog.skewMs = 86400 * 1000; g.prog.view(pid);
+  check(prof.prog!.claims.length === 1 && prof.prog!.claims[0].id.endsWith(d0.id), 'unclaimed daily reward carried past the day rollover');
   check(!!v.next && v.next.label === 'Patchwork Skiff', `next unlock: ${v.next?.label} · ${v.next?.have}/${v.next?.need} ${v.next?.item}`);
   a.client.close(); b.client.close();
 }

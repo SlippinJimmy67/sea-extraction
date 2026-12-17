@@ -79,6 +79,9 @@ export class Hud {
   private scope: HTMLDivElement; private breathBar: HTMLElement; private scopeTip: HTMLElement;
   private t = 0;
 
+  /** Hide the in-world HUD under a modal screen (inventory, stations, reward cards). */
+  setModal(on: boolean): void { this.root.classList.toggle('modal', on); }
+
   constructor(parent: HTMLElement) {
     this.root = el('div', 'hud hidden', parent);
     const cw = el('div', 'hud-compass', this.root);

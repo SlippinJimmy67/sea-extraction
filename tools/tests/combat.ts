@@ -15,6 +15,7 @@ import { ITEMS, falloffMul } from '../../shared/items';
 import { rewindCap, MAX_REWIND_S, REWIND_UNMEASURED_S } from '../../server/src/combat';
 import { RESPAWN_S } from '../../server/src/game';
 import { beachSpawn } from '../../shared/sim/spawn';
+import { structureGround } from '../../shared/sim/staticWorld';
 import { check, finish } from './_util';
 import type { Vec3 } from '../../shared/sim/math';
 
@@ -252,5 +253,24 @@ function lagRun(useVt: boolean, rttTicks = 9, fakeVtTicks = 0): { shots: number;
   check(rp.hp === 100 && rp.eq.every((e) => e === ''), `respawned after ${RESPAWN_S} s with full health and nothing equipped`);
   check((h.server.profileOf(victim.id)?.stash ?? []).some((s) => s.id === 'pipe_pistol'), 'stash holds a spare pipe pistol to gear up');
 }
+// ───────── Target dummy on a dock respawns on the planks, not on the sea floor under them ─────────
+{
+  const h = new Harness({ seed: 21 });
+  const a = h.client('dockhand'); openAll(); h.run(20);
+  const g = h.server; const me = g.world.players.get(a.client.myId)!;
+  const dockY = me.y;
+  // Face along the dock (a direction with planks 4 m away).
+  for (let k = 0; k < 32; k++) { const yaw = (k / 32) * Math.PI * 2; if (Math.abs(structureGround(me.x + Math.sin(yaw) * 4, me.z + Math.cos(yaw) * 4, dockY, 0.6) - dockY) < 0.3) { me.yaw = yaw; break; } }
+  const id = g.addDummy(a.client.myId, 4);
+  const d0 = g.world.players.get(id)!;
+  const under = sampleHeight(d0.x, d0.z);
+  check(Math.abs(d0.y - dockY) < 0.3 && dockY - under > 0.5, `dummy spawns on the dock (y ${d0.y.toFixed(2)}, dock ${dockY.toFixed(2)}, ground below ${under.toFixed(2)})`);
+  (g as unknown as { damagePlayer(v: number, d: number, by: number, head: boolean, from: number[], w: string): void }).damagePlayer(id, 999, a.client.myId, false, [0, 0, 0], 'rifle');
+  h.run(Math.round((RESPAWN_S + 0.5) / SIM_DT));
+  const d1 = g.world.players.get(id)!;
+  check(!!d1 && d1.hp > 0 && Math.abs(d1.y - dockY) < 0.3, `and respawns on the dock (y ${d1?.y.toFixed(2)})`);
+  a.client.close();
+}
+
 finish('combat');
 process.exit(process.exitCode ?? 0);

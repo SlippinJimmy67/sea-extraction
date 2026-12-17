@@ -74,6 +74,8 @@ export interface RaidHost {
   everyone(): Iterable<{ pid: number; p: PlayerState; wp: Vec3 }>;
   pos(pid: number): { p: PlayerState; wp: Vec3 } | null;
   isDead(pid: number): boolean;
+  /** Connected right now (not merely held in the world for the reconnect window). */
+  online(pid: number): boolean;
   /** Push a player / their boat so their world position is at (x, z). */
   pushTo(pid: number, x: number, z: number): void;
   respawnHome(pid: number): void;
@@ -104,6 +106,8 @@ export class RaidSystem {
   private useHeld = new Map<number, boolean>();
   private noticeAt = new Map<string, number>();
   private warnedAt = new Map<string, number>();
+  /** Per player: last position seen + homes they have been outside of since their last spawn / teleport. */
+  private track = new Map<number, { x: number; z: number; out: Set<string> }>();
   dirty = true;
   /** Timers (s); autotests shorten them. */
   graceS: number = RAID.GRACE_S;
@@ -153,7 +157,7 @@ export class RaidSystem {
       const o = owners.get(isl.id); const r = this.raids.get(isl.id);
       const parts = o?.profile.prog?.base ?? { walls: 0, gate: 0, tower: 0, vault: 0 };
       out.push({
-        home: isl.id, owner: o?.name ?? '', online: !!o || !!r, parts: { ...parts },
+        home: isl.id, owner: o?.name ?? '', online: (!!o && this.h.online(o.pid)) || !!r, parts: { ...parts },
         raid: r ? { attacker: r.attackerName, phase: this.elapsed(r) < this.graceS ? 'grace' : 'open', p: Math.round((r.hold / (this.holdS * SIM_HZ)) * 100) / 100 } : null,
         cooldown: Math.ceil(this.cooldownLeft(isl.id, o?.profile)),
       });
@@ -166,11 +170,13 @@ export class RaidSystem {
   step(): void {
     const t = this.h.tick();
     const owners = this.owners();
-    // ---- Warded plots: nobody gets in (owner offline / unclaimed). An ongoing raid keeps the plot open. ----
+    // ---- Warded plots: nobody gets in (owner offline, reconnect-held or unclaimed). An ongoing raid keeps it open. ----
     if (t % 2 === 0) {
       for (const isl of HOME_ISLANDS) {
-        if (owners.has(isl.id) || this.raids.has(isl.id)) continue;
+        const ow = owners.get(isl.id);
+        if ((ow && this.h.online(ow.pid)) || this.raids.has(isl.id)) continue;
         for (const e of this.h.everyone()) {
+          if (ow && e.pid === ow.pid) continue; // a held (disconnected) owner's body stays home
           const dx = e.wp[0] - isl.x, dz = e.wp[2] - isl.z; const d = Math.hypot(dx, dz);
           if (d >= RAID.WARD_R) continue;
           const k = (RAID.WARD_R + 0.6) / Math.max(0.01, d);
@@ -181,12 +187,24 @@ export class RaidSystem {
         }
       }
     }
-    // ---- New raids: an outsider lands on an online owner's plot. ----
+    // ---- Arrival tracking: a raid needs the attacker to come in from outside the plot (boat / swim / walk). A jump
+    // of more than TELEPORT_M in one tick (spawn, respawn, admin placement) forgets where they have been. ----
+    const seen = new Set<number>();
+    for (const a of this.h.humans()) {
+      const ap = this.h.pos(a.pid); if (!ap) continue;
+      seen.add(a.pid);
+      let tr = this.track.get(a.pid);
+      if (!tr || Math.hypot(ap.wp[0] - tr.x, ap.wp[2] - tr.z) > TELEPORT_M) { tr = { x: 0, z: 0, out: new Set() }; this.track.set(a.pid, tr); }
+      tr.x = ap.wp[0]; tr.z = ap.wp[2];
+      for (const isl of HOME_ISLANDS) if (Math.hypot(ap.wp[0] - isl.x, ap.wp[2] - isl.z) >= RAID.PLOT_R) tr.out.add(isl.id);
+    }
+    for (const pid of [...this.track.keys()]) if (!seen.has(pid)) this.track.delete(pid);
+    // ---- New raids: an outsider arrives on the plot of an owner who is online right now (connected, not held). ----
     for (const [home, o] of owners) {
-      if (this.raids.has(home) || !this.enabled) continue;
+      if (this.raids.has(home) || !this.enabled || !this.h.online(o.pid)) continue;
       const L = baseLayout(home); if (!L) continue;
       for (const a of this.h.humans()) {
-        if (a.pid === o.pid || this.h.isDead(a.pid)) continue;
+        if (a.pid === o.pid || a.profile.home === home || this.h.isDead(a.pid)) continue;
         const ap = this.h.pos(a.pid); if (!ap) continue;
         const d = Math.hypot(ap.wp[0] - L.cx, ap.wp[2] - L.cz);
         // Watchtower: early warning of anyone closing in (boat or swimmer).
@@ -195,7 +213,7 @@ export class RaidSystem {
           const key = `w:${home}:${a.pid}`;
           if (t - (this.noticeAt.get(key) ?? -1e9) > SIM_HZ * 60) { this.noticeAt.set(key, t); this.h.event(o.pid, { e: 'notice', text: `Watchtower: ${a.name} is closing on your homestead` }); }
         }
-        if (d >= RAID.PLOT_R || !landed(ap.p)) continue;
+        if (d >= RAID.PLOT_R || !landed(ap.p) || !this.track.get(a.pid)?.out.has(home)) continue;
         const cd = this.cooldownLeft(home, o.profile);
         if (cd > 0) {
           const key = `${home}:${a.pid}`;
@@ -211,6 +229,9 @@ export class RaidSystem {
       const L = baseLayout(r.home)!;
       const ap = this.h.pos(r.attacker);
       if (!ap || !this.isHuman(r.attacker)) { this.end(r, 'fail', 0, 'left'); continue; }
+      // The owner's reconnect hold ran out (they left for good): the raid is called off. During the hold the raid
+      // goes on (pulling the plug doesn't save your stash), consistent with the 60 s hold of the player's body.
+      if (!this.isHuman(r.owner)) { this.end(r, 'fail', 0, 'offline'); continue; }
       if (this.h.isDead(r.attacker)) continue; // onDeath ends it
       if (Math.hypot(ap.wp[0] - L.cx, ap.wp[2] - L.cz) > RAID.PLOT_R + 6) { this.end(r, 'fail', 0, 'left'); continue; }
       if (this.elapsed(r) > RAID.TIMEOUT_S) { this.end(r, 'fail', 0, 'timeout'); continue; }
@@ -277,6 +298,9 @@ export class RaidSystem {
   /** Tests / admin. */
   debugEnd(home: string): void { const r = this.raids.get(home); if (r) this.end(r, 'fail', 0, 'admin'); }
 }
+
+/** Moving further than this in one tick is a teleport (spawn / respawn / placement), not an arrival. */
+const TELEPORT_M = 8;
 
 /** On land (or the dock), not in a boat or swimming. */
 function landed(p: PlayerState): boolean { return !p.boat && (p.mode === 'ground' || p.mode === 'climb' || p.mode === 'air'); }

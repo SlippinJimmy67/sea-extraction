@@ -18,9 +18,9 @@ import { createBoat } from '../../shared/sim/boat';
 import { sitInSeat, leaveSeat } from '../../shared/sim/interact';
 import { attachToBoat, detachFromBoat } from '../../shared/sim/player';
 import { beachSpawn, homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
-import { bodyBlocked } from '../../shared/sim/staticWorld';
+import { bodyBlocked, raycastStructures } from '../../shared/sim/staticWorld';
 import { BOATS, type BoatType, BOAT_TYPES } from '../../shared/boats';
-import { ISLANDS } from '../../shared/world';
+import { ISLANDS, sampleHeight } from '../../shared/world';
 import { seaState } from '../../shared/waves';
 import { localToWorld, wrapAngle, clamp, type Vec3 } from '../../shared/sim/math';
 import { lootProvider } from '../../shared/sim/lootSpots';
@@ -112,7 +112,7 @@ interface Client {
   priv: GameEvent[];
   trip: ItemStack[];
   applied: number;
-  npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[]; role?: string; noRespawn?: boolean } | null;
+  npc: { brain: NpcBrain; spawn: [number, number, number]; face?: number; kit: string[]; role?: string; noRespawn?: boolean } | null;
   /** Debug kit given on (re)spawn. */
   kit: string[] | null;
   /** feel3: server-measured round trip (lag-compensation cap). */
@@ -485,7 +485,8 @@ export class GameServer {
       const [x, y, z, yaw] = dbg.at;
       p.x = x; p.z = z; p.y = groundHeight(x, z, y + 0.3); p.face = p.yaw = yaw;
     }
-    if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
+    if (dbg?.start === 'sea') { boat.yaw = openWaterHeading(boat.x, boat.z); sitInSeat(attachHelper(p, boat), boat, 0); }
+    else if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
     else if (dbg?.start === 'deck' || dbg?.start === 'dock') attachToBoat(p, boat, 0, BOATS[boat.type].deckY, 0, 0, 0, 0);
     else if (dbg?.start === 'water') {
       const def = BOATS[boat.type]; const wp = localToWorld(boat, def.beam / 2 + 1.6, 0, -def.length * 0.15);
@@ -518,11 +519,14 @@ export class GameServer {
   }
 
   /** Add an NPC (bots, target dummies). Returns its player id. */
-  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = [], opts: { role?: string; noRespawn?: boolean } = {}): number {
+  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = [], opts: { role?: string; noRespawn?: boolean; y?: number } = {}): number {
     const pid = this.nextPlayerId++;
     const c = this.newClient(pid, name, null);
-    c.npc = { brain, spawn: [x, 0, z], kit, ...opts };
+    const { y, ...rest } = opts;
+    c.npc = { brain, spawn: [x, 0, z], face, kit, ...rest };
     const p = createPlayer(pid, x, z, face);
+    // On the structure surface at that height (dock, deck, floor), not the terrain under it.
+    if (y !== undefined && Number.isFinite(y)) p.y = groundHeight(x, z, y + 0.3);
     c.npc.spawn[1] = p.y;
     this.world.players.set(pid, p); this.clients.set(pid, c);
     this.giveKit(c, kit); this.syncEqToPlayer(c, p);
@@ -541,7 +545,7 @@ export class GameServer {
     if (dist < 0) { yaw += Math.PI; dist = -dist; }
     const x = wp[0] + Math.sin(yaw) * dist, z = wp[2] + Math.cos(yaw) * dist;
     let k = 0;
-    return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap']);
+    return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap'], { y: wp[1] });
   }
 
   // ───────────────────────── [bots] hooks for server/src/ai ─────────────────────────
@@ -582,6 +586,8 @@ export class GameServer {
       if (b.seats.every((s) => s === 0) && ![...w.players.values()].some((q) => q.boat === b.id)) this.removeBoatSpill(b);
       else b.owner = 0;
     }
+    // Other boats they held (a commandeered pirate boat): ownerless now, so they drift off like any derelict.
+    for (const ob of w.boats.values()) if (ob.owner === c.pid) { ob.owner = 0; this.pirates?.stolen.delete(ob.id); }
     if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
     this.prog.left(c.pid); // prog3
     this.clients.delete(c.pid);
@@ -666,7 +672,8 @@ export class GameServer {
     if (c.npc?.noRespawn) { this.removeNpc(c.pid); return; } // [bots]
     if (c.npc) {
       w.removePlayer(c.pid);
-      const p = createPlayer(c.pid, c.npc.spawn[0], c.npc.spawn[2], 0); w.players.set(c.pid, p);
+      const [sx, sy, sz] = c.npc.spawn;
+      const p = createPlayer(c.pid, sx, sz, c.npc.face ?? 0); p.y = groundHeight(sx, sz, sy + 0.3); w.players.set(c.pid, p); // feel3 note: on the structure, not under it
       this.giveKit(c, c.npc.kit); this.syncEqToPlayer(c, p);
       return;
     }
@@ -1013,6 +1020,7 @@ export class GameServer {
       humans: () => humans(this),
       everyone: () => [...this.world.players.values()].map((p) => ({ pid: p.id, p, wp: playerWorldPos(p, this.world.boats) })),
       pos,
+      online: (pid) => !!this.clients.get(pid)?.session,
       isDead: (pid) => { const c = this.clients.get(pid); const p = this.world.players.get(pid); return !!c?.deadUntil || !p || p.hp <= 0; },
       pushTo: (pid, x, z) => {
         const p = this.world.players.get(pid); if (!p) return;
@@ -1042,6 +1050,7 @@ export class GameServer {
         const old = w.boats.get(c.homeBoat);
         if (old && old.owner === pid) {
           if (old.seats.some((x) => x) || [...w.players.values()].some((q) => q.boat === old.id) || Math.hypot(old.x - sp.bx, old.z - sp.bz) > 80) return false;
+          this.prog.storeFuel(old, c.profile);
           const hold = this.holds.get(old.id); if (hold) for (const s of hold) if (s) addToList(c.profile.stash, s);
           this.holds.delete(old.id); this.boatAge.delete(old.id); w.removeBoat(old.id);
         }
@@ -1061,6 +1070,12 @@ export class GameServer {
         const hold = this.holds.get(b.id); if (hold) while (hold.length < boatDef(b).hold) hold.push(null);
       },
       rng: () => this.rng(),
+      stolenBy: (id) => this.pirates?.stolenBy(id) ?? 0,
+      releaseStolen: (id) => { this.pirates?.stolen.delete(id); },
+      boat: (id) => this.world.boats.get(id),
+      boatOccupied: (id) => { const b = this.world.boats.get(id); return !!b && (b.seats.some((x) => x) || [...this.world.players.values()].some((q) => q.boat === id)); },
+      takeHold: (id) => { const hold = this.holds.get(id); if (!hold) return []; const out = hold.filter((x): x is ItemStack => !!x).map((x) => ({ ...x })); hold.fill(null); return out; },
+      removeBoat: (id) => { const b = this.world.boats.get(id); if (b) this.removeBoatSpill(b); },
     };
   }
 }
@@ -1073,6 +1088,24 @@ function publicState(p: PlayerState): PlayerState {
 function attachHelper(p: PlayerState, b: BoatState): PlayerState {
   attachToBoat(p, b, 0, BOATS[b.type].deckY, 0, 0, 0, 0);
   return p;
+}
+
+/** Heading (yaw) from (x, z) with the longest run of water at least 2 m deep and no structure (debug starts). */
+function openWaterHeading(x: number, z: number): number {
+  let best = 0, bestD = -1;
+  for (let k = 0; k < 48; k++) {
+    const yaw = (k / 48) * Math.PI * 2; const dx = Math.sin(yaw), dz = Math.cos(yaw);
+    let d = 4;
+    for (; d < 400; d += 2) {
+      // A boat's beam either side of the line.
+      const ok = [-3, 0, 3].every((o) => sampleHeight(x + dx * d - dz * o, z + dz * d + dx * o) < -2);
+      if (!ok) break;
+    }
+    const hit = raycastStructures(x, 0.6, z, dx, 0, dz, d);
+    if (hit) d = Math.min(d, hit.t);
+    if (d > bestD) { bestD = d; best = yaw; }
+  }
+  return best;
 }
 
 function now(): number {

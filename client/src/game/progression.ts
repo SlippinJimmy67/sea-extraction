@@ -47,6 +47,7 @@ export class ProgressionClient {
     this.dock.onUpgrade = (type, slot) => net.progOp({ k: 'upgrade', type, slot });
     this.dock.onLaunch = (type) => net.progOp({ k: 'setActive', type });
     this.dock.onFreeSkiff = () => net.progOp({ k: 'freeSkiff' });
+    this.radio.onClaim = (id) => { net.progOp({ k: 'claim', id }); audio.play('sfx_ui_click', { vol: 0.6 }); };
     addEventListener('keydown', this.keyH);
   }
 
@@ -86,9 +87,9 @@ export class ProgressionClient {
       this.hud.event(e, (x, y, z) => this.horn(x, y, z));
       if (e.e === 'crafted') audio.play('sfx_ui_confirm', { vol: 0.8 });
       if (e.e === 'error') audio.play('sfx_ui_error', { vol: 0.6 });
-      if (e.e === 'blueprint' && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
+      if ((e.e === 'blueprint' || e.e === 'boatClaimed') && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
       if (e.e === 'raidAlert') audio.play('sfx_ui_error', { vol: 1, rate: 0.7 });
-      if (e.e === 'contract') audio.play('sfx_ui_confirm', { vol: 0.7, rate: 1.2 });
+      if (e.e === 'contract') audio.play(e.ready ? 'sfx_ui_confirm' : 'sfx_pickup', { vol: 0.7, rate: 1.2 });
     }
     // E targets: your stations, or another online base's vault.
     this.target = null;
@@ -98,7 +99,10 @@ export class ProgressionClient {
       if (L) {
         if (nearStation(L.bench, p.x, p.y, p.z)) this.target = { kind: 'bench', label: net.prog?.job ? 'Workbench · crafting' : 'Use workbench' };
         else if (nearStation(L.dockyard, p.x, p.y, p.z)) this.target = { kind: 'dockyard', label: 'Dockyard · boats & upgrades' };
-        else if (nearStation(L.radio, p.x, p.y, p.z)) this.target = { kind: 'radio', label: 'Radio board · contracts' };
+        else if (nearStation(L.radio, p.x, p.y, p.z)) {
+          const n = net.prog?.contracts.filter((c) => c.done && !c.claimed).length ?? 0;
+          this.target = { kind: 'radio', label: n ? `Radio board · ${n} reward${n > 1 ? 's' : ''} to claim` : 'Radio board · contracts' };
+        }
       }
       if (!this.target) {
         for (const b of net.bases) {

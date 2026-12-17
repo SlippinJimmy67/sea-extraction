@@ -13,13 +13,13 @@ import { ITEMS, totalValue, type ItemStack } from '../../shared/items';
 import { BOATS, BOAT_TYPES, type BoatType } from '../../shared/boats';
 import {
   BOAT_OFFERS, BOAT_SLOTS, CONTRACT_BY_ID, DAILY_POOL, NO_UPGRADES, STARTER, UPGRADE_MAX, boatDef, boatName, boatSlots, contractText, dailyFor, dayKey,
-  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost,
+  fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost, REFUEL_FULL_S,
   type BoatSlot, type ContractEvent, type ContractView, type ProgEvent, type ProgOp, type ProgProfile, type ProgView, type Station,
 } from '../../shared/progression';
-import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe } from '../../shared/crafting';
-import { baseLayout, baseBlockerBoxes, nearStation, STATION_REACH } from '../../shared/baseLayout';
-import { extractAt } from '../../shared/sim/lootSpots';
-import { boxBlocker, registerStaticBlocker } from '../../shared/sim/colliders';
+import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe, type BasePart } from '../../shared/crafting';
+import { baseLayout, nearStation, syncBaseColliders, clearBaseColliders, STATION_REACH } from '../../shared/baseLayout';
+import { lootProvider } from '../../shared/sim/lootSpots';
+const extractPointOf = (home: string) => lootProvider().extractPoints().find((e) => e.home === home) ?? null;
 import { SIM_HZ, type BoatState } from '../../shared/sim/types';
 import type { ServerMsg } from '../../shared/protocol';
 import { RaidSystem, type RaidHost } from './raids';
@@ -36,7 +36,25 @@ export interface ProgHost extends RaidHost {
   /** Re-apply upgrades to the live home boat (stats, hull, hold size). */
   refit(pid: number): void;
   rng(): number;
+  /** Pirate boat `boatId` was commandeered by this player (0 = not stolen). */
+  stolenBy(boatId: number): number;
+  /** Forget a stolen pirate boat (claimed). */
+  releaseStolen(boatId: number): void;
+  boat(id: number): BoatState | undefined;
+  /** Anyone seated in or standing on the boat. */
+  boatOccupied(id: number): boolean;
+  /** Empty the boat's hold (returns its stacks). */
+  takeHold(id: number): ItemStack[];
+  removeBoat(id: number): void;
 }
+
+/** Parts you strip from a stolen boat whose type you already own. */
+const SALVAGE: Partial<Record<BoatType, ItemStack[]>> = {
+  skiff: [{ id: 'scrap', n: 10 }, { id: 'plank', n: 6 }],
+  runner: [{ id: 'scrap', n: 14 }, { id: 'engine_parts', n: 1 }],
+  trawler: [{ id: 'scrap', n: 14 }, { id: 'plank', n: 10 }, { id: 'cloth', n: 4 }],
+  tug: [{ id: 'scrap', n: 20 }, { id: 'engine_parts', n: 2 }],
+};
 
 interface Job { pid: number; recipe: Recipe; done: number; total: number; }
 
@@ -57,7 +75,8 @@ export class ProgressionServer {
   private pending = new Map<number, ProgEvent[]>();
   private viewDirty = new Set<number>();
   private lastVault = new Map<number, string>();
-  private blockers = new Map<string, { key: string; off: () => void }>();
+  /** Claimed stolen boats waiting for everyone to step off before they're hauled into the dockyard: boat → pid. */
+  private hauling = new Map<number, number>();
   /** Wall-clock skew for tests (cooldowns, daily rollover). */
   skewMs = 0;
 
@@ -127,11 +146,28 @@ export class ProgressionServer {
     }
     if (value > prog.bestTrip) prog.bestTrip = value;
     this.event(pid, { k: 'extract', value, items: moved });
-    if (boatUnderfoot && boatUnderfoot.id !== this.h.homeBoat(pid)?.id && onBoatExtracted(prof, boatUnderfoot.type)) {
-      boatUnderfoot.owner = pid;
-      this.notice(pid, `${BOATS[boatUnderfoot.type].name} brought home: she's yours now. Pick her at the dockyard.`);
-    }
     this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+    if (boatUnderfoot) this.checkClaim(pid, boatUnderfoot);
+  }
+
+  /**
+   * A pirate boat this player commandeered is at their own dock: it's theirs. A new type is unlocked at the dockyard
+   * (full-screen "Boat claimed" card + server-wide announcement); a type they already own is stripped for parts.
+   * Either way the boat is hauled into the dockyard (removed) once everyone has stepped off; its hold goes to the stash.
+   */
+  checkClaim(pid: number, b: BoatState): void {
+    if (this.hauling.has(b.id) || this.h.stolenBy(b.id) !== pid || this.h.homeBoat(pid)?.id === b.id) return;
+    const prof = this.h.profileOf(pid); if (!prof?.prog) return;
+    // At the dock end or the mooring beside it (a bit wider than the unload circle: a long hull noses in).
+    const ex = extractPointOf(prof.home); if (!ex || Math.hypot(b.x - ex.x, b.z - ex.z) > ex.r + 8) return;
+    this.h.releaseStolen(b.id);
+    this.hauling.set(b.id, pid);
+    const fresh = onBoatExtracted(prof, b.type);
+    const salvage = fresh ? [] : (SALVAGE[b.type] ?? [{ id: 'scrap', n: 8 }]).map((s) => ({ ...s }));
+    for (const s of salvage) addToList(prof.stash, s);
+    for (const c of this.h.humans()) this.push(c.pid, { e: 'boatClaimed', type: b.type, by: prof.name, mine: c.pid === pid, fresh, salvage });
+    this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+    this.h.log(`boat claimed: ${prof.name} ${b.type}${fresh ? ' (unlocked)' : ' (salvaged)'}`);
   }
 
   /** The stash changed (inventory moves at the stash): refresh counts shown at the bench / dockyard. */
@@ -149,7 +185,12 @@ export class ProgressionServer {
     b.up = o ? packUpgrades(o.up) : 0; if (!b.up) delete b.up;
     const def = boatDef(b);
     b.hull = def.hull;
-    if (def.motor) b.fuel = fuelCap(b.type, b.up); else delete b.fuel;
+    if (def.motor) { const cap = fuelCap(b.type, b.up); b.fuel = Math.min(cap, o?.fuel ?? cap); } else delete b.fuel;
+  }
+  /** Remember the live home boat's tank on the profile (relaunch / reconnect keep it). */
+  storeFuel(b: BoatState, profile: Profile): void {
+    const o = profile.prog?.boats[b.type]; if (!o || b.fuel === undefined) return;
+    o.fuel = Math.round(b.fuel);
   }
 
   // ───────────────────────── requests ─────────────────────────
@@ -220,6 +261,12 @@ export class ProgressionServer {
         this.afterBoatChange(pid, prof);
         return;
       }
+      case 'claim': {
+        if (this.stationAt(pid) !== 'radio') return err('Claim rewards at your radio board');
+        if (typeof op.id !== 'string') return;
+        this.claim(pid, prof, op.id);
+        return;
+      }
       case 'freeSkiff': {
         if (this.stationAt(pid) !== 'dockyard') return err('Stand at your dockyard');
         if (!this.freeSkiff(prof.prog)) return err('No free skiff today');
@@ -266,12 +313,34 @@ export class ProgressionServer {
       if (t >= j.done) this.finishJob(j, prof);
     }
     this.raids.step();
-    // Refuel motor boats tied up at your own dock.
+    // Stolen pirate boats brought to your own dock: claim them (unlock the type), haul them in once empty.
+    if (t % 15 === 0) {
+      for (const c of this.h.humans()) {
+        const pp = this.h.pos(c.pid); if (!pp?.p.boat) continue;
+        const b = this.h.boat(pp.p.boat); if (b) this.checkClaim(c.pid, b);
+      }
+      for (const [id, pid] of [...this.hauling]) {
+        const b = this.h.boat(id); if (!b) { this.hauling.delete(id); continue; }
+        if (this.h.boatOccupied(id)) continue;
+        this.hauling.delete(id);
+        const prof = this.h.profileOf(pid); const cargo = this.h.takeHold(id);
+        if (prof && cargo.length) {
+          for (const s of cargo) addToList(prof.stash, s);
+          this.notice(pid, `Cargo from the ${BOATS[b.type].name} (value ${totalValue(cargo)}) moved into your stash.`);
+          this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
+        }
+        this.h.removeBoat(id);
+      }
+    }
+    // Refuel motor boats tied up at your own dock: free but slow (empty → full in REFUEL_FULL_S), and the tank level is
+    // kept on the profile so relaunching or reconnecting never hands out a free full tank.
     if (t % 30 === 0) {
       for (const c of this.h.humans()) {
         const b = this.h.homeBoat(c.pid); if (!b || b.fuel === undefined) continue;
         const cap = fuelCap(b.type, b.up);
-        if (b.fuel < cap && extractAt(c.profile.home, b.x, b.z)) b.fuel = Math.min(cap, b.fuel + 15);
+        const ex = extractPointOf(c.profile.home);
+        if (b.fuel < cap && ex && Math.hypot(b.x - ex.x, b.z - ex.z) < ex.r + 8) b.fuel = Math.min(cap, b.fuel + (cap / REFUEL_FULL_S) * 0.5);
+        this.storeFuel(b, c.profile);
       }
     }
     // Bases: ray blockers for built walls / gate (cover), broadcast states.
@@ -296,18 +365,12 @@ export class ProgressionServer {
     }
   }
 
+  /** Built walls / gate become solid structure (movement + bullets) in the shared static world. */
   private syncBlockers(list: { home: string; parts: Record<string, number> }[]): void {
-    for (const b of list) {
-      const key = `${b.parts.walls}:${b.parts.gate}`;
-      const cur = this.blockers.get(b.home);
-      if (cur?.key === key) continue;
-      cur?.off();
-      const boxes = baseBlockerBoxes(b.home, b.parts as never);
-      this.blockers.set(b.home, { key, off: boxes.length ? registerStaticBlocker(boxBlocker(boxes)) : () => {} });
-    }
+    for (const b of list) syncBaseColliders(b.home, b.parts as Record<BasePart, number>);
   }
-  /** Unregister all ray blockers (server shutdown / tests creating many servers). */
-  dispose(): void { for (const b of this.blockers.values()) b.off(); this.blockers.clear(); }
+  /** Unregister all base colliders (server shutdown / tests creating many servers). */
+  dispose(): void { clearBaseColliders(); }
 
   private finishJob(j: Job, prof: Profile): void {
     this.jobs.delete(j.pid);
@@ -345,25 +408,33 @@ export class ProgressionServer {
   private rollDaily(prof: Profile): void {
     const prog = prof.prog!; const day = dayKey(this.now());
     if (prog.daily.day === day) return;
+    // Yesterday's finished-but-unclaimed dailies keep their reward waiting at the radio board.
+    for (const c of prog.daily.list) {
+      const d = CONTRACT_BY_ID.get(c.id);
+      if (c.done && !c.claimed && d) prog.claims.push({ id: `${prog.daily.day}:${c.id}`, title: d.title, reward: d.reward.map((r) => ({ ...r })) });
+    }
     prog.daily = { day, list: dailyFor(day, prof.id).map((id) => ({ id, prog: 0, done: false, claimed: false })) };
   }
 
-  /** Feed a gameplay event into the starter chain + dailies; completed contracts pay straight into the stash. */
+  /**
+   * Feed a gameplay event into the starter chain + dailies. A completed contract's reward waits at the radio board
+   * until claimed there (the chain moves on to its next step right away).
+   */
   event(pid: number, e: ContractEvent): void {
     const prof = this.h.profileOf(pid); if (!prof?.prog) return;
     const prog = prof.prog; let changed = false;
     this.rollDaily(prof);
-    const pay = (title: string, reward: ItemStack[]) => {
-      for (const s of reward) addToList(prof.stash, { ...s });
-      this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward });
-      this.h.stashChanged(pid);
-    };
+    const ready = (title: string, reward: ItemStack[]) => this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward, ready: true });
     const step = STARTER[prog.chain];
     if (step) {
       const n = step.count(e, prof.home);
       if (n > 0) {
         prog.chainProg += n; changed = true;
-        if (prog.chainProg >= step.goal) { prog.chain++; prog.chainProg = 0; pay(step.title, step.reward); }
+        if (prog.chainProg >= step.goal) {
+          prog.chain++; prog.chainProg = 0;
+          prog.claims.push({ id: step.id, title: contractText(step.title, prof.home), reward: step.reward.map((r) => ({ ...r })) });
+          ready(step.title, step.reward);
+        }
       }
     }
     for (const c of prog.daily.list) {
@@ -371,9 +442,25 @@ export class ProgressionServer {
       const def = CONTRACT_BY_ID.get(c.id); if (!def) continue;
       const n = def.count(e, prof.home); if (n <= 0) continue;
       c.prog = Math.min(def.goal, c.prog + n); changed = true;
-      if (c.prog >= def.goal) { c.done = true; c.claimed = true; pay(def.title, def.reward); }
+      if (c.prog >= def.goal) { c.done = true; c.claimed = false; ready(def.title, def.reward); }
     }
     if (changed) { this.h.save(prof); this.viewDirty.add(pid); }
+  }
+
+  /** Radio board "Claim": pay a completed contract's reward into the stash. */
+  private claim(pid: number, prof: Profile, id: string): void {
+    const prog = prof.prog!;
+    let title = ''; let reward: ItemStack[] | null = null;
+    const ci = prog.claims.findIndex((c) => c.id === id);
+    if (ci >= 0) { ({ title, reward } = prog.claims[ci]); prog.claims.splice(ci, 1); }
+    else {
+      const c = prog.daily.list.find((x) => x.id === id && x.done && !x.claimed); const d = c && CONTRACT_BY_ID.get(c.id);
+      if (!c || !d) return this.push(pid, { e: 'error', text: 'Nothing to claim' });
+      c.claimed = true; title = d.title; reward = d.reward;
+    }
+    for (const s of reward) addToList(prof.stash, { ...s });
+    this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward });
+    this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
   }
 
   // ───────────────────────── views ─────────────────────────
@@ -398,6 +485,7 @@ export class ProgressionServer {
     const prog = prof.prog;
     this.rollDaily(prof);
     const contracts: ContractView[] = [];
+    for (const c of prog.claims) contracts.push({ id: c.id, title: c.title, desc: 'Complete · reward waiting', prog: 1, goal: 1, done: true, claimed: false, reward: c.reward, daily: false });
     const step = STARTER[prog.chain];
     if (step) contracts.push({ id: step.id, title: contractText(step.title, prof.home), desc: contractText(step.desc, prof.home), prog: prog.chainProg, goal: step.goal, done: false, claimed: false, reward: step.reward, daily: false });
     for (const c of prog.daily.list) {

@@ -6,7 +6,7 @@
 import { ITEMS } from '@shared/items';
 import { BOATS, type BoatType } from '@shared/boats';
 import {
-  BOAT_OFFERS, NO_UPGRADES, SLOT_NAME, UPGRADE_MAX, boatName, boatSlots, fuelCap, isReinforced, packUpgrades, upgradedDef, upgradeCost,
+  REFUEL_FULL_S, BOAT_OFFERS, NO_UPGRADES, SLOT_NAME, UPGRADE_MAX, boatName, boatSlots, fuelCap, isReinforced, packUpgrades, upgradedDef, upgradeCost,
   type BoatSlot, type ProgView, type Upgrades,
 } from '@shared/progression';
 import { itemIcon } from './icons';
@@ -109,6 +109,10 @@ export class DockyardUI {
         } else el('div', 'eff', box, 'Maxed');
       }
       if (!base.motor) el('div', 'pg-note', d, 'No engine or fuel tank: the raft rows and sails forever.');
+      else {
+        const cap = fuelCap(t, packUpgrades(u)); const f = Math.min(cap, v?.boats[t]?.fuel ?? cap);
+        el('div', 'pg-note', d, `Tank ${Math.round((f / cap) * 100)}% · refuels free while moored at your dock (empty to full in ${REFUEL_FULL_S} s)`);
+      }
     } else {
       const why = this.lockedWhy(t);
       el('div', 'pg-h', d, why ? `Locked · ${why}` : 'Price');
