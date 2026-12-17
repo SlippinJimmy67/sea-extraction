@@ -8,6 +8,7 @@ import { terrainHeight } from '@shared/world';
 import { waveHeight } from '@shared/waves';
 import { clamp } from '@shared/sim/math';
 import { AIM_CAM } from '@shared/sim/weapons';
+import { CAVE_SHAFT } from '@shared/cave'; // vis7
 
 /**
  * Pluggable camera collision: returns the distance along the (normalised) ray to the first blocker, or null.
@@ -29,6 +30,8 @@ const tmpV = new THREE.Vector3(), fwd = new THREE.Vector3(), right = new THREE.V
 export class CameraRig {
   /** Look yaw (world): forward = (sin yaw, 0, cos yaw). Look pitch: + = up. */
   yaw = 0; pitch = -0.12;
+  /** vis7: look-up limit; raised inside the Summit Sinkhole column so the opening can be framed from the pool. */
+  pitchMax = 1.1;
   private pivot = new THREE.Vector3();
   private havePivot = false;
   private dist = 3;
@@ -66,7 +69,7 @@ export class CameraRig {
     const s = 0.0022 * this.settings.sensitivity * (1 - this.aimBlend * (1 - this.adsFov * 0.85));
     this.yaw -= dx * s;
     this.pitch -= dy * s * (this.settings.invertY ? -1 : 1);
-    this.pitch = clamp(this.pitch, -1.25, 1.1);
+    this.pitch = clamp(this.pitch, -1.25, this.pitchMax);
     if (dx !== 0 || dy !== 0) this.idleLook = 0;
   }
 
@@ -77,7 +80,7 @@ export class CameraRig {
 
   /** Weapon recoil: kick the view up (rad) with a little random yaw; most of it recovers on a curve. */
   addRecoil(pitch: number, yaw: number, recover = 0.8): void {
-    this.pitch = clamp(this.pitch + pitch, -1.25, 1.1); this.yaw += yaw;
+    this.pitch = clamp(this.pitch + pitch, -1.25, this.pitchMax); this.yaw += yaw;
     this.recoilP += pitch; this.recoilY += yaw; this.recover = recover;
     this.fovKick = Math.min(3, this.fovKick + pitch * 40 * (this.scoped ? 0.3 : 1));
   }
@@ -91,7 +94,7 @@ export class CameraRig {
     if (this.recoilP !== 0 || this.recoilY !== 0) {
       const k = 1 - Math.exp(-dt * 10);
       const rp = this.recoilP * k, ry = this.recoilY * k;
-      this.pitch = clamp(this.pitch - rp * this.recover, -1.25, 1.1); this.yaw -= ry * this.recover * 0.75;
+      this.pitch = clamp(this.pitch - rp * this.recover, -1.25, this.pitchMax); this.yaw -= ry * this.recover * 0.75;
       this.recoilP -= rp; this.recoilY -= ry;
       if (Math.abs(this.recoilP) < 1e-5) this.recoilP = 0; if (Math.abs(this.recoilY) < 1e-5) this.recoilY = 0;
     }
@@ -104,6 +107,8 @@ export class CameraRig {
     this.aimBlend += (aimT - this.aimBlend) * Math.min(1, dt * 12);
     const ab = this.aimBlend;
 
+    // vis7: under the sinkhole shaft the player may look further up (the sky is straight overhead there)
+    { const dS = Math.hypot(this.pivot.x - CAVE_SHAFT.x, this.pivot.z - CAVE_SHAFT.z); this.pitchMax = this.havePivot && this.pivot.y < 50 && dS < CAVE_SHAFT.r + 9 ? 1.4 : 1.1; }
     // Pivot target
     let px: number, py: number, pz: number;
     if (target.kind === 'foot') {
@@ -192,7 +197,7 @@ export class CameraRig {
     const t = this.swayT;
     const sy = amp * (Math.sin(t * 0.9) + 0.35 * Math.sin(t * 2.3 + 1.3));
     const sp = amp * (0.6 * Math.sin(t * 1.8 + 0.4) + 0.4 * Math.sin(t * 0.55)) + (this.holding ? 0 : k * 0.0016 * Math.sin(t * 1.6));
-    this.yaw += sy - this.swayY; this.pitch = clamp(this.pitch + sp - this.swayP, -1.25, 1.1);
+    this.yaw += sy - this.swayY; this.pitch = clamp(this.pitch + sp - this.swayP, -1.25, this.pitchMax);
     this.swayY = sy; this.swayP = sp;
   }
 

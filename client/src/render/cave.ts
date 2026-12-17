@@ -9,6 +9,7 @@
  *  - `caveFactor`: how deep underground the camera is (0 outside .. 1 deep), for the environment's light / exposure.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   CAVE_LIGHTS, CAVE_SPANS, CAVE_STEPS, CAVE_RAILS, CAVE_TIMBERS, CAVE_FUNGI, CAVE_GLOWPOOLS, CAVE_SHAFT, CAVE_X0, CAVE_X1, CAVE_Z0, CAVE_Z1,
   CAVE_LIP, caveDV, caveFloor, caveCeil, type CaveLight,
@@ -48,6 +49,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0 });
   const U = {
     tRD: { value: rd }, tRN: { value: rn }, tDirt: { value: dd }, tMoss: { value: gd }, uTime,
+    uShaftL: { value: new THREE.Vector4(CAVE_SHAFT.x, CAVE_SHAFT.z, CAVE_SHAFT.r, sampleTopHeight(CAVE_SHAFT.x, CAVE_SHAFT.z + CAVE_SHAFT.r + 1.2)) }, // vis7
     uSkyIrr: { value: new THREE.Color(1.15, 1.3, 1.6) }, uFill: { value: new THREE.Color(0.1, 0.125, 0.165) }, uLagoon: { value: new THREE.Color(0.05, 0.15, 0.16) }, uLampK: { value: LAMP_K }, uPointK: { value: 0.45 },
   };
   m.onBeforeCompile = (sh) => {
@@ -60,7 +62,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('getPointLightInfo( pointLight, geometryPosition, directLight );', 'getPointLightInfo( pointLight, geometryPosition, directLight ); directLight.color *= uPointK;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform sampler2D tRD, tRN, tDirt, tMoss; uniform float uTime; uniform vec3 uSkyIrr, uFill, uLagoon; uniform float uLampK, uPointK;
+        uniform sampler2D tRD, tRN, tDirt, tMoss; uniform float uTime; uniform vec3 uSkyIrr, uFill, uLagoon; uniform float uLampK, uPointK; uniform vec4 uShaftL;
         varying vec3 vRW; varying vec3 vRN; varying vec3 vLamp; varying vec4 vAux; vec3 gRockN; float gWet;`)
       .replace('#include <map_fragment>', `
         vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
@@ -113,12 +115,21 @@ function rockMaterial(): THREE.MeshStandardMaterial {
         // the lagoon on the low walls and the underside of the rock (faces turned down / sideways near the water)
         vec3 lagoonB = uLagoon * smoothstep(9.0, 0.4, vRW.y) * (0.7 - 0.45 * N.y) * (0.75 + 0.25 * sin(vRW.x * 0.7 + uTime * 0.6) * sin(vRW.z * 0.6 - uTime * 0.45));
         vec3 bakedIrr = (vLamp * uLampK * PI + uSkyIrr * vAux.y * (0.55 + 0.45 * N.y * 0.5 + 0.225) + (uFill + lagoonB) * PI) * mix(1.0, vAux.x, 0.6);
+        // vis7: daylight pouring down the sinkhole shaft: the walls brighten toward the opening (grazing sky light,
+        // strongest on faces turned to the shaft's axis), and the pool floor under it catches a soft disc of light
+        { vec2 toAx = uShaftL.xy - vRW.xz; float dS = length(toAx);
+          float inS = smoothstep(uShaftL.z + 5.0, uShaftL.z + 0.6, dS);
+          float hS = clamp(vRW.y / uShaftL.w, 0.0, 1.0);
+          float facing = 0.45 + 0.55 * clamp(dot(normalize(N.xz + 1e-4), toAx / max(dS, 1e-3)), 0.0, 1.0);
+          float fall = 0.06 + 0.55 * hS * hS + 0.5 * pow(hS, 8.0);
+          bakedIrr += vec3(1.0, 1.04, 1.1) * uSkyIrr * inS * facing * fall * PI * 0.32;
+          bakedIrr += vec3(1.0, 0.97, 0.9) * smoothstep(uShaftL.z * 1.4, uShaftL.z * 0.4, dS) * smoothstep(0.3, 0.9, N.y) * PI * 0.12; }
         irradiance = mix(bakedIrr, irradiance + vLamp * uLampK * PI, outK);
         #if defined( USE_ENVMAP )
         iblIrradiance *= mix(vAux.y, 1.0, outK); radiance *= mix(vAux.y * vAux.y, 1.0, outK);
         #endif`);
   };
-  m.customProgramCacheKey = () => 'cave-rock-v1';
+  m.customProgramCacheKey = () => 'cave-rock-v2'; // vis7: shaft light
   return m;
 }
 
@@ -416,49 +427,76 @@ function buildShaft(group: THREE.Group): void {
         float streak = n(vec2(ang * 5.0, y * 2.0 - uTime * 0.05)) * 0.6 + n(vec2(ang * 13.0, y * 5.0 + uTime * 0.03)) * 0.4;
         vec3 V = normalize(cameraPosition - vW); float edge = pow(1.0 - abs(dot(normalize(vN), V)), 1.5);
         float a = (0.35 + 0.65 * streak) * smoothstep(0.0, 0.3, y) * (0.25 + 0.75 * (1.0 - edge));
-        gl_FragColor = vec4(vec3(0.95, 0.92, 0.82) * a * a * 0.05, 1.0); }`,
+        gl_FragColor = vec4(vec3(0.95, 0.92, 0.82) * a * a * 0.11, 1.0); }`, // vis7: 0.05 -> 0.11, reads from the floor
   });
   const col = new THREE.Mesh(sg, sm); col.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); col.renderOrder = 5; col.name = 'cave_lightshaft'; group.add(col);
-  // god rays: vertical camera-facing beams of varied width hanging from the opening, fading toward the pool
-  const R = rnd(4242); const BEAMS = 9;
-  const P: number[] = [], UV: number[] = [], C: number[] = [], I: number[] = [];
+  // vis7: god rays as soft volumetric tubes (open cones with a view-dependent thickness term) hanging from the
+  // opening. Camera-facing billboards went edge-on, and faded out, exactly when the player looked up the shaft; a
+  // tube has width from every angle and, seen from below, its streaks converge on the opening in perspective.
+  const R = rnd(4242); const BEAMS = 7;
+  const tubes: THREE.BufferGeometry[] = [];
   for (let b = 0; b < BEAMS; b++) {
-    const a = R() * Math.PI * 2, rr = Math.sqrt(R()) * CAVE_SHAFT.r * 0.75;
-    const w = 0.8 + R() * 2.4, len = H * (0.55 + R() * 0.45), lean = (R() - 0.5) * 0.08;
-    const cx = Math.cos(a) * rr, cz = Math.sin(a) * rr; const base = P.length / 3;
-    for (const [v, y] of [[0, top - 0.5], [1, top - 0.5 - len]] as const) for (const u of [0, 1]) {
-      P.push(cx + lean * (top - y) * Math.cos(a), y, cz + lean * (top - y) * Math.sin(a)); UV.push(u, v); C.push(w, 0.4 + R() * 0.6, R() * 10);
-    }
-    I.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    const a = R() * Math.PI * 2, rr = Math.sqrt(R()) * CAVE_SHAFT.r * 0.55;
+    const w = 0.5 + R() * 1.1, len = H * (0.7 + R() * 0.3), k = 0.45 + R() * 0.55, seed = R() * 10;
+    const g = new THREE.CylinderGeometry(w * 1.15, w * 0.8, len, 14, 6, true); g.translate(0, top - 0.5 - len / 2, 0);
+    // a slight lean outward-and-down from the opening (the sky is brighter off-zenith on the sun side)
+    const lean = new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), (R() - 0.5) * 0.05);
+    g.applyMatrix4(lean); g.translate(Math.cos(a) * rr, 0, Math.sin(a) * rr);
+    const n = g.attributes.position.count; const at = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) { at[i * 4] = k; at[i * 4 + 1] = seed; at[i * 4 + 2] = top - 0.5; at[i * 4 + 3] = len; }
+    g.setAttribute('aBeam', new THREE.BufferAttribute(at, 4)); g.deleteAttribute('uv');
+    tubes.push(g);
   }
-  const bg = new THREE.BufferGeometry();
-  bg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); bg.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
-  bg.setAttribute('aBeam', new THREE.Float32BufferAttribute(C, 3)); bg.setIndex(I);
+  const bg = mergeGeometries(tubes, false)!; for (const g of tubes) g.dispose();
   const bm = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: { uTime },
-    vertexShader: /* glsl */`attribute vec3 aBeam; varying vec2 vUv; varying float vK; varying float vS; varying float vFace;
-      void main(){
-        vUv = uv; vK = aBeam.y; vS = aBeam.z;
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        // cylindrical billboard: widen across the view direction (around the vertical axis)
-        vec3 toCam = cameraPosition - w.xyz; vec3 side = normalize(vec3(-toCam.z, 0.0, toCam.x) + vec3(1e-4, 0.0, 0.0));
-        w.xyz += side * (uv.x - 0.5) * aBeam.x;
-        // looking straight up the beams go edge-on: fade them, the column carries the light there
-        vFace = 1.0 - smoothstep(0.75, 0.97, abs(normalize(toCam).y));
-        gl_Position = projectionMatrix * viewMatrix * w;
-      }`,
-    fragmentShader: /* glsl */`uniform float uTime; varying vec2 vUv; varying float vK; varying float vS; varying float vFace;
+    vertexShader: /* glsl */`attribute vec4 aBeam; varying vec3 vW; varying vec3 vN; varying vec4 vB;
+      void main(){ vB = aBeam; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: /* glsl */`uniform float uTime; varying vec3 vW; varying vec3 vN; varying vec4 vB;
       float h(float p){ return fract(sin(p * 127.1) * 43758.5453); }
       float n(float p){ float i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(h(i), h(i + 1.0), f); }
       void main(){
-        float across = 1.0 - abs(vUv.x - 0.5) * 2.0; across = across * across * (3.0 - 2.0 * across);
-        float along = pow(1.0 - vUv.y, 1.6) * smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
-        float st = 0.6 + 0.4 * n(vUv.x * 7.0 + vS + uTime * 0.04);
-        float a = across * along * st * vK * (0.35 + 0.65 * vFace);
-        gl_FragColor = vec4(vec3(1.0, 0.94, 0.8) * a * 0.12, 1.0);
+        vec3 V = normalize(cameraPosition - vW);
+        // thickness: the middle of the tube (normal facing the eye) is the longest path through the beam
+        float core = abs(dot(normalize(vN), V)); core = core * core * (3.0 - 2.0 * core);
+        float t = clamp((vB.z - vW.y) / vB.w, 0.0, 1.0); // 0 at the opening .. 1 at the beam's foot
+        float along = pow(1.0 - t, 1.2) * smoothstep(0.0, 0.2, t) * smoothstep(1.0, 0.75, t); // fades in below the lip: the hole itself stays sky
+        float ang = atan(vN.z, vN.x);
+        float st = 0.55 + 0.45 * n(ang * 3.0 + vB.y * 7.0 + uTime * 0.05) * n(vW.y * 0.08 + vB.y - uTime * 0.03);
+        // light seen down the beam's length reads stronger (looking up the shaft)
+        float upView = 0.6 + 0.8 * smoothstep(0.3, 0.95, -V.y);
+        float a = core * along * st * vB.x * upView;
+        gl_FragColor = vec4(vec3(1.0, 0.95, 0.84) * a * 0.16, 1.0);
       }`,
   });
   const beams = new THREE.Mesh(bg, bm); beams.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); beams.frustumCulled = false; beams.renderOrder = 5; beams.name = 'cave_godrays'; group.add(beams);
+  // vis7: the opening glows: a camera-facing halo just under the rim, HDR at the edge of the hole so the bloom
+  // spills daylight over the lip and the sky inside reads as a bright, graded window rather than a flat blue disc.
+  // Only drawn from below the rim (it would float in the air seen from the summit).
+  const hm = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, uniforms: { uTime, uTop: { value: top } },
+    vertexShader: /* glsl */`uniform float uTop; varying vec2 vUv; varying float vVis;
+      void main(){
+        vUv = uv - 0.5;
+        vec4 c = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        vVis = smoothstep(uTop - 1.0, uTop - 6.0, cameraPosition.y) * smoothstep(${(CAVE_SHAFT.r + 40).toFixed(1)}, ${(CAVE_SHAFT.r + 10).toFixed(1)}, length(cameraPosition.xz - c.xz));
+        vec3 camR = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); vec3 camU = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 w = c.xyz + (camR * position.x + camU * position.y);
+        gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+        // pull toward the eye in depth a little so the rim rock does not clip the glow's soft edge
+      }`,
+    fragmentShader: /* glsl */`uniform float uTime; varying vec2 vUv; varying float vVis;
+      void main(){
+        float r = length(vUv) * 2.0;
+        float ring = exp(-pow((r - 0.5) / 0.12, 2.0));           // bright annulus on the rim of the hole (light bleed)
+        float core = exp(-r * r * 5.0) * 0.07;                    // a touch of haze: the sky stays a graded blue
+        float wide = exp(-r * r * 2.2) * 0.12;                    // soft spill into the shaft
+        float a = (ring * 0.4 + core + wide) * (1.0 - smoothstep(0.8, 1.0, r)) * vVis;
+        gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * a, 1.0);
+      }`,
+  });
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(CAVE_SHAFT.r * 4.2, CAVE_SHAFT.r * 4.2), hm);
+  halo.position.set(CAVE_SHAFT.x, top - 3.5, CAVE_SHAFT.z); halo.frustumCulled = false; halo.renderOrder = 6; halo.name = 'cave_sky_halo'; group.add(halo);
   // mist on the pool: two soft drifting layers, lit from the shaft above (normal blend, never a white sheet)
   const mg = new THREE.PlaneGeometry(1, 1, 1, 1); mg.rotateX(-Math.PI / 2);
   const mm = new THREE.ShaderMaterial({

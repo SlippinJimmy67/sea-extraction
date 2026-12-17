@@ -238,9 +238,10 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
         { dur: 0.4, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.2, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
       ],
     };
-    case 'cave_sink': return { // the Summit Sinkhole: walk off the rim, drop into the pool, then look up the light shaft (pitch > 0 = up)
-      debug: { at: [4 + 7.5, 150, -23.3 + 3.2, Math.atan2(-7.5, -3.2)] },
-      steps: [{ dur: 0.6 }, { dur: 1.4, mz: 1, each: holdView(game, Math.atan2(-7.5, -3.2), -0.5) }, { dur: 2.4, each: holdView(game, Math.atan2(-7.5, -3.2), 1.05) }],
+    case 'cave_sink': return { // the Summit Sinkhole from below (vis7): standing on the slipway at the pool's south edge, ~11 m off the
+      // shaft's axis, looking up it (pitch > 1.1 is allowed under the shaft) so the opening sits ~40 % down the screen
+      debug: { at: [7, 4, -35, Math.atan2(-3, 11.7)] },
+      steps: [{ dur: 1.0, each: holdView(game, Math.atan2(-3, 11.7), 0.2) }, { dur: 2.6, each: holdView(game, Math.atan2(-3, 11.7), 1.3) }],
     };
     case 'cave_at': { // any pose: ?at=x,y,z,yaw[&pitch=rad]
       const q = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
