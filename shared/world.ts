@@ -9,6 +9,7 @@
  * and POI pads are flattened last.
  */
 import { Noise2D } from './noise';
+import { caveCarve } from './cave'; // cave4
 
 export const WORLD_SIZE = 2400;
 export const HALF = WORLD_SIZE / 2;
@@ -548,8 +549,13 @@ function seabedHeight(x: number, z: number): number {
   return SEABED + noise.fbm(x * 0.002, z * 0.002, 3) * 6 + noise.fbm(x * 0.02, z * 0.02, 2) * 0.8;
 }
 
-/** Terrain height at world (x,z). Ocean floor where no island. Pure & deterministic (server collision). */
-export function terrainHeight(x: number, z: number): number {
+/**
+ * cave4: terrain height at world (x,z) with The Hollow's cave carved in (inside the cave void the ground is the cave
+ * floor, see shared/cave.ts). This is what everything physical uses (players, bots, boats, bullets, water).
+ */
+export function terrainHeight(x: number, z: number): number { return caveCarve(x, z, terrainTopHeight(x, z)); }
+/** Uncarved terrain: the visible mountain surface (cave4: also the top of the rock over the cave). */
+export function terrainTopHeight(x: number, z: number): number {
   let h = seabedHeight(x, z);
   for (const rt of RT) {
     const dx = x - rt.def.x, dz = z - rt.def.z; const e = extentOf(rt);
@@ -675,7 +681,7 @@ function gridFor(x: number, z: number): Grid | undefined {
 function coarseOf(g: Grid): Float32Array {
   if (g.coarse) return g.coarse;
   const n = g.cn; const d = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) d[j * n + i] = terrainHeight(g.x0 + i * COARSE, g.z0 + j * COARSE);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) d[j * n + i] = terrainTopHeight(g.x0 + i * COARSE, g.z0 + j * COARSE); // cave4: cache the uncarved surface
   g.coarse = d; return d;
 }
 function coarseSample(g: Grid, x: number, z: number): number {
@@ -697,14 +703,16 @@ function blockOf(g: Grid, bi: number, bj: number): Float32Array | 0 {
   // coarse is enough for open water, and for smooth sub-tidal flats
   if (mx < DEEP_CUTOFF || (mx < -0.6 && mx - mn < 2.5)) { g.blocks[idx] = 0; return 0; }
   const d = new Float32Array(BN * BN); const bx = g.x0 + bi * BLOCK, bz = g.z0 + bj * BLOCK;
-  for (let j = 0; j < BN; j++) for (let i = 0; i < BN; i++) d[j * BN + i] = terrainHeight(bx + i * SAMPLE_RES, bz + j * SAMPLE_RES);
+  for (let j = 0; j < BN; j++) for (let i = 0; i < BN; i++) d[j * BN + i] = terrainTopHeight(bx + i * SAMPLE_RES, bz + j * SAMPLE_RES); // cave4
   g.blocks[idx] = d; return d;
 }
 /**
  * Fast terrain height: bilinear over lazily computed 1 m blocks (32 m) per island, 4 m grid in deep water.
  * Error vs terrainHeight: a few cm on walkable ground, up to ~1.5 m on vertical cliff faces.
  */
-export function sampleHeight(x: number, z: number): number {
+export function sampleHeight(x: number, z: number): number { return caveCarve(x, z, sampleTopHeight(x, z)); } // cave4
+/** cave4: fast uncarved terrain (the mountain surface, also over the cave): terrain mesh, vegetation, cave roof. */
+export function sampleTopHeight(x: number, z: number): number {
   const g = gridFor(x, z);
   if (!g) return seabedHeight(x, z);
   const bi = Math.floor((x - g.x0) / BLOCK), bj = Math.floor((z - g.z0) / BLOCK);

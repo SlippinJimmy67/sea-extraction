@@ -8,6 +8,7 @@
  */
 import { getStaticColliders, type StaticCollider, type SurfaceMat } from '../pois';
 import { registerStaticBlocker, type HitSurface, type RayHit } from './colliders';
+import { caveRoofTop, caveCeilingAt, rayCaveRoof, roofHit, CAVE_ROOF_COLLIDER } from './caveRoof'; // cave4
 
 interface SC {
   box: boolean;
@@ -89,6 +90,7 @@ export function structureGround(x: number, z: number, yFeet: number, stepUp: num
     if (footprintDist(s, x, z) > footR) continue;
     if (fpTop <= lim && fpTop > best) best = fpTop;
   }
+  const rt = caveRoofTop(x, z); if (rt > best && rt <= lim) best = rt; // cave4: the summit over the cave
   return best;
 }
 
@@ -100,6 +102,7 @@ export function structureCeiling(x: number, z: number, r: number, yFrom: number,
     if (footprintDist(s, x, z) >= r) continue;
     best = s.y0;
   }
+  const cc = caveCeilingAt(x, z); if (cc > yFrom && cc <= yTo && cc < best) best = cc; // cave4: cave ceiling
   return best;
 }
 
@@ -264,6 +267,10 @@ export function raycastStructures(ox: number, oy: number, oz: number, dx: number
       if (rayOne(s, ox, oy, oz, dx, dy, dz, Math.min(maxT, bestT)) && rayHit.t < bestT) { bestT = rayHit.t; best = s; bnx = rayHit.nx; bny = rayHit.ny; bnz = rayHit.nz; }
     }
     if (tb >= maxT) break;
+  }
+  // cave4: the rock over The Hollow's cave
+  if (rayCaveRoof(ox, oy, oz, dx, dy, dz, Math.min(maxT, bestT)) && roofHit.t < bestT) {
+    return { t: roofHit.t, surface: 'rock', nx: roofHit.nx, ny: roofHit.ny, nz: roofHit.nz, src: CAVE_ROOF_COLLIDER };
   }
   if (!best) return null;
   return { t: bestT, surface: best.surface, nx: bnx, ny: bny, nz: bnz, src: best.src };

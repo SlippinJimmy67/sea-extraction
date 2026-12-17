@@ -17,6 +17,7 @@ import { staticCollidersNear, colliderTopAt, LADDERS, type StaticCollider } from
 import { bodyBlocked, structureCeiling, raycastStructures } from '../sim/staticWorld';
 import { groundHeight } from '../sim/player';
 import { ladderExitTop, LADDER } from '../sim/ladder';
+import { caveRoofTop } from '../sim/caveRoof'; // cave4
 
 export const NAV_LEVELS = 4;
 /** Lowest walkable terrain (m, still water level 0): anything deeper counts as sea. */
@@ -97,6 +98,7 @@ export class NavGrid {
       staticCollidersNear(x, z, 2.0, stat);
       if (stat.length) this.busy[cell] = 1;
       for (const c of stat) { if (!c.walk) continue; const t = colliderTopAt(c, x, z); if (t > -Infinity && t > th + 0.05) ys.push(t); }
+      { const rt = caveRoofTop(x, z); if (rt > th + 0.5) ys.push(rt); } // cave4: summit over the cave
       collidersNear(x, z, 1.6, scat);
       if (scat.length) this.busy[cell] = 1;
       if (!ys.length) continue;

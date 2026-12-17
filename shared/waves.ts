@@ -8,6 +8,7 @@
  * bilinear lookup with texelFetch, so gameplay and visuals agree to float precision.
  */
 import { terrainHeight } from './world';
+import { caveCalm } from './cave'; // cave4: the lagoon and the sea channel past the arch are sheltered
 
 export interface Wave { dirX: number; dirZ: number; steepness: number; wavelength: number; }
 export const WAVES: Wave[] = [
@@ -51,7 +52,8 @@ export function getShoalGrid(): Float32Array {
     if (mx < DEEP) continue;
     for (let j = cj * C; j <= Math.min(N - 1, cj * C + C); j++) for (let i = ci * C; i <= Math.min(N - 1, ci * C + C); i++) {
       const k = j * N + i; if (g[k] !== 1) continue;
-      g[k] = shoalCurve(-terrainHeight(SHOAL_ORIGIN + i * SHOAL_CELL, SHOAL_ORIGIN + j * SHOAL_CELL));
+      const sx = SHOAL_ORIGIN + i * SHOAL_CELL, sz = SHOAL_ORIGIN + j * SHOAL_CELL;
+      g[k] = shoalCurve(-terrainHeight(sx, sz)) * caveCalm(sx, sz); // cave4
     }
   }
   shoalGrid = g; return g;
