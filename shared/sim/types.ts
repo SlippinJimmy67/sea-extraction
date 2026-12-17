@@ -107,6 +107,10 @@ export interface BoatState {
   grounded: number;
   /** Recent vertical slam strength (m/s), decays; for spray/sfx. */
   slam: number;
+  /** prog3: packed upgrade levels (shared/progression.ts packUpgrades); absent = stock boat. */
+  up?: number;
+  /** prog3: fuel left (s at full throttle) for motor boats; absent = unmetered (pirates, debug boats). */
+  fuel?: number;
 }
 
 /** Minimal world-pose view of anything with a transform. */

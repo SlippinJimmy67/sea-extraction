@@ -1,6 +1,6 @@
 export const TICK_RATE = 20;
 export const DEFAULT_PORT = 7777;
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3; // prog3: `prog` messages
 export const PLAYER_HEIGHT = 1.8;
 export const PLAYER_RADIUS = 0.4;
 export const WALK_SPEED = 4.2;

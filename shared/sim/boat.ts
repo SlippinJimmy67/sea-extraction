@@ -10,6 +10,7 @@ import { waveHeight, GRAVITY } from '../waves';
 import { sampleHeight, BOUNDARY_RADIUS, HALF } from '../world';
 import { SIM_DT, type BoatState } from './types';
 import { approach, clamp, localToWorld, wrapAngle, type Vec3 } from './math';
+import { boatDef, OUT_OF_FUEL_THRUST } from '../progression'; // prog3: upgrades + fuel
 
 export function createBoat(id: number, type: BoatType, x: number, z: number, yaw: number, t = 0): BoatState {
   const def = BOATS[type];
@@ -45,7 +46,7 @@ function terrainGrad(x: number, z: number): [number, number] {
 
 /** Advance one boat by SIM_DT. `t` = wave time at the start of the step. */
 export function stepBoat(b: BoatState, t: number): void {
-  const def = BOATS[b.type];
+  const def = boatDef(b); // prog3: upgraded stats (== BOATS[b.type] for stock boats)
   const dt = SIM_DT;
   const driver = b.seats[0] !== 0;
   if (!driver) { b.inThrottle = 0; b.inSteer = 0; }
@@ -93,7 +94,9 @@ export function stepBoat(b: BoatState, t: number): void {
   let w = -b.vx * fzv + b.vz * fx;          // sway (+ = left/port)
   const kDrag = def.accel / (def.maxSpeed * def.maxSpeed);
   const thrustAuth = inWater * (1 - b.grounded * 0.85);
-  const thrust = b.throttle >= 0 ? b.throttle * def.accel : b.throttle * def.accel * (def.reverseSpeed / def.maxSpeed) * 1.6;
+  let thrust = b.throttle >= 0 ? b.throttle * def.accel : b.throttle * def.accel * (def.reverseSpeed / def.maxSpeed) * 1.6;
+  // prog3: metered fuel (motor boats you own). Empty tank: the engine only limps home.
+  if (b.fuel !== undefined && def.motor) { b.fuel = Math.max(0, b.fuel - Math.abs(b.throttle) * dt); if (b.fuel <= 0) thrust *= OUT_OF_FUEL_THRUST; }
   u += (thrust * thrustAuth - kDrag * u * Math.abs(u) * (0.25 + 0.75 * inWater) - 0.08 * u) * dt;
   if (u < 0) u = Math.max(u, -def.reverseSpeed * 1.05);
   w *= Math.exp(-def.latDrag * (0.3 + 0.7 * inWater) * dt);

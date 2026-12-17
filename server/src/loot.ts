@@ -5,6 +5,7 @@
 import { ITEMS, RARITIES, type ItemStack } from '../../shared/items';
 import type { ContainerKind, LootSpot } from '../../shared/sim/lootSpots';
 import { makeSlots, addTo, type Slots } from './inventory';
+import { BLUEPRINT_LOOT } from '../../shared/crafting'; // prog3
 
 interface Entry { id: string; w: number; min: number; max: number; }
 /** Weighted tables per tier. Higher tiers include better guns, armor and rare materials. */
@@ -35,6 +36,8 @@ export const LOOT_TABLES: Record<number, Entry[]> = {
   ],
 };
 LOOT_TABLES[4] = LOOT_TABLES[3].map((e) => ({ ...e, w: ITEMS[e.id].rarity === 'common' ? e.w * 0.5 : e.w * 1.6 }));
+// PROGRESSION (prog3): blueprints are rare loot (learned when extracted); late-game ones only in tier 3-4 caches.
+for (const b of BLUEPRINT_LOOT) LOOT_TABLES[b.tier].push({ id: b.id, w: b.w, min: 1, max: 1 });
 
 /** Kind bias: ammo crates roll ammo, toolboxes materials, chests an extra roll. */
 const KIND_BIAS: Record<ContainerKind, (id: string) => number> = {

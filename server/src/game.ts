@@ -37,6 +37,11 @@ import { RttMeter, PING_EVERY_TICKS } from './rtt'; // feel3
 import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, RESPAWN_TICKS, type Container } from './loot';
 import { PirateDirector } from './ai/director'; // [bots]
 import type { PirateOptions } from './ai/config'; // [bots]
+// ── PROGRESSION (prog3): crafting, dockyard, contracts, bases & raids live in ./crafting + ./raids ──
+import { ProgressionServer, onBoatExtracted, type ProgHost } from './crafting';
+import { eqIdOf } from '../../shared/progressionItems';
+import { boatDef, type ProgProfile } from '../../shared/progression';
+import { progDebugPreset } from './progDebug';
 
 export interface Profile {
   id: string; name: string; home: string;
@@ -45,6 +50,9 @@ export interface Profile {
   /** Server-issued secret (never sent to other players). */
   token?: string;
   stats?: { trips: number; extracted: number; deaths: number; kills: number };
+  /** prog3: profile schema version (shared/progression.ts PROFILE_SCHEMA) + progression state. */
+  schema?: number;
+  prog?: ProgProfile;
 }
 /** Persistence backend (Node: JSON files with atomic writes; browser: localStorage). */
 export interface PlayerStore {
@@ -180,7 +188,10 @@ export class GameServer {
     this.world.onFire = (p, cmd, ev) => this.combat.fire(p, cmd, ev);
     for (const spot of lootProvider().lootSpots()) { const c = makeContainer(this.nextContId++, spot, this.rng); this.containers.set(c.id, c); }
     if (opts.pirates) this.pirates = new PirateDirector(this, opts.pirates === true ? {} : opts.pirates); // [bots]
+    this.prog = new ProgressionServer(this.progHost()); // prog3
   }
+  /** prog3: crafting / dockyard / contracts / raids. */
+  readonly prog: ProgressionServer;
 
   get playerCount(): number { let n = 0; for (const c of this.clients.values()) if (!c.npc) n++; return n; }
   get tick(): number { return this.world.tick; }
@@ -250,6 +261,7 @@ export class GameServer {
     this.combat.stepProjectiles();
     this.combat.history.record(w);
     this.housekeeping();
+    this.prog.step(); // prog3
     if (w.tick % 6 === 0) for (const c of this.clients.values()) {
       // The client's "Hold to unload" prompt needs to know whether the hold underfoot has cargo.
       const p = w.players.get(c.pid); const hn = p && !c.npc ? this.holdCount(c, p) : 0;
@@ -269,6 +281,7 @@ export class GameServer {
     this.consumeReserves(c, p);
     if (p.hp <= 0) return;
     const edge = cmd.btn & ~prev;
+    if (!c.npc) this.prog.onInput(c.pid, cmd.btn, BTN.USE); // prog3: vault hold
     if (edge & BTN.USE) this.onUse(c, p);
     if (c.action) {
       if (!(cmd.btn & BTN.USE)) c.action = null;
@@ -367,6 +380,7 @@ export class GameServer {
         return;
       }
       case 'inv': { const c = s.client; if (c && m.op && typeof m.op === 'object') this.onInvOp(c, m.op); return; }
+      case 'prog': { const c = s.client; if (c && !c.npc && m.op && typeof m.op === 'object') this.prog.onOp(c.pid, m.op); return; } // prog3
     }
   }
 
@@ -388,6 +402,7 @@ export class GameServer {
       const view: ProfileView = { id: p.id, name: p.name, home: p.home, stash: p.stash, boats: p.boats };
       this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: existing.pid, tick: this.world.tick, home: p.home, seaState, profile: view, token: p.token!, resumed: true });
       this.broadcastRoster(); this.sendLoot(existing); this.pushInv(existing);
+      this.prog.joined(existing.pid); // prog3
       this.log(`resume #${existing.pid} ${p.name}`);
       return;
     }
@@ -400,6 +415,7 @@ export class GameServer {
     profile.name = name;
     profile.stash = (profile.stash ?? []).map(cleanStack).filter((x): x is ItemStack => !!x);
     profile.stats ??= { trips: 0, extracted: 0, deaths: 0, kills: 0 };
+    this.prog.prepare(profile); // prog3: schema migration + dailies
     const used = new Set([...this.clients.values()].filter((o) => o.profile).map((o) => o.profile!.home));
     if (!profile.home || used.has(profile.home) || !HOME_ISLANDS.some((h) => h.id === profile!.home)) {
       const free = HOME_ISLANDS.find((h) => !used.has(h.id)) ?? HOME_ISLANDS[0];
@@ -421,6 +437,8 @@ export class GameServer {
     this.broadcastRoster(); this.sendLoot(c); this.pushInv(c);
     if (dbg?.dummy) this.addDummy(pid, dbg.dummy);
     if (dbg?.patrol && typeof dbg.patrol === 'number') this.pirates?.debugPatrol(pid, Math.max(40, Math.min(300, dbg.patrol))); // [bots]
+    this.prog.joined(pid); // prog3
+    if (typeof dbg?.prog === 'string') progDebugPreset(this, pid, dbg.prog); // prog3 autotests
     this.log(`join #${pid} ${name} (${profile.id}) home=${profile.home}`);
   }
 
@@ -450,7 +468,7 @@ export class GameServer {
     // Boat: keep a home boat near the mooring, else launch a fresh raft.
     let boat = w.boats.get(c.homeBoat);
     if (boat && (boat.owner !== c.pid || Math.hypot(boat.x - sp.bx, boat.z - sp.bz) > 80)) { if (boat.owner === c.pid) boat.owner = 0; boat = undefined; }
-    const btype: BoatType = dbg?.boat && BOAT_TYPES.includes(dbg.boat) ? dbg.boat : 'raft';
+    const btype: BoatType = dbg?.boat && BOAT_TYPES.includes(dbg.boat) ? dbg.boat : this.prog.spawnType(profile); // prog3: active boat
     let bx = sp.bx, bz = sp.bz, byaw = sp.byaw;
     if (dbg?.near && ISLANDS.some((i) => i.id === dbg.near)) {
       const ns = homeSpawn(dbg.near); const a = sp.byaw + (c.pid % 4) * 1.3;
@@ -459,7 +477,8 @@ export class GameServer {
     if (!boat) {
       boat = createBoat(this.nextBoatId++, btype, bx, bz, byaw, w.time);
       boat.owner = c.pid; w.boats.set(boat.id, boat); c.homeBoat = boat.id;
-      this.holds.set(boat.id, makeSlots(BOATS[btype].hold));
+      if (!dbg?.boat) this.prog.fit(boat, profile); // prog3: upgrades + fuel
+      this.holds.set(boat.id, makeSlots(boatDef(boat).hold));
     }
     if (dbg?.start === 'shore') { const bs = beachSpawn(profile.home); p.x = bs.px; p.z = bs.pz; p.y = bs.py; p.face = p.yaw = bs.pface; }
     if (Array.isArray(dbg?.at) && dbg.at.length === 4 && dbg.at.every((v) => typeof v === 'number' && Number.isFinite(v))) {
@@ -564,6 +583,7 @@ export class GameServer {
       else b.owner = 0;
     }
     if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
+    this.prog.left(c.pid); // prog3
     this.clients.delete(c.pid);
     this.broadcastRoster();
     this.log(`leave #${c.pid} ${c.name}`);
@@ -580,6 +600,7 @@ export class GameServer {
     p.hp = Math.max(0, p.hp - dmg);
     const vc = this.clients.get(victim); const kill = p.hp <= 0;
     if (vc?.action) vc.action = null; // damage interrupts unloading
+    this.prog.onDamage(victim); // prog3: damage interrupts a vault crack
     const ev: GameEvent = { e: 'hit', tgt: victim, by, dmg, head, kill, from: [Math.round(from[0] * 10) / 10, Math.round(from[1] * 10) / 10, Math.round(from[2] * 10) / 10], boat: false };
     this.clients.get(by)?.priv.push(ev);
     if (vc && by !== victim) vc.priv.push(ev);
@@ -591,7 +612,7 @@ export class GameServer {
     const b = this.world.boats.get(id); if (!b) return;
     b.hull = Math.max(0, b.hull - dmg);
     this.clients.get(by)?.priv.push({ e: 'hit', tgt: id, by, dmg: Math.round(dmg), head: false, kill: b.hull <= 0, from: [0, 0, 0], boat: true });
-    if (b.hull <= 0) this.removeBoatSpill(b);
+    if (b.hull <= 0) { this.prog.onBoatSunk(b, b.owner); this.removeBoatSpill(b); } // prog3: sunk boats are lost
   }
 
   /** Boat lost: occupants into the sea, cargo hold spills as a floating sack. */
@@ -616,7 +637,9 @@ export class GameServer {
     }
     const wp = playerWorldPos(p, w.boats);
     if (c.npc) this.pirates?.onKilled(pid); // [bots] tier extras into the bag before it drops
-    this.dropAll(c, p, `${c.name}'s body`);
+    // prog3: a raider killed on the plot loses their gear to the defender's stash; contracts count kills.
+    const diverted = this.prog.onKill(pid, by, !!c.npc, () => { this.syncMagsToStacks(c, p); const it = c.inv.all(); c.inv.clear(); this.syncEqToPlayer(c, p); p.res = {}; return it; });
+    if (!diverted) this.dropAll(c, p, `${c.name}'s body`);
     p.vx = p.vy = p.vz = 0; p.rel = 0; p.use = 0; p.useId = '';
     c.deadUntil = w.tick + RESPAWN_S * SIM_HZ; c.open = null; c.action = null; c.invDirty = true;
     this.events.push({ ev: { e: 'death', id: pid, by, x: Math.round(wp[0] * 10) / 10, y: Math.round(wp[1] * 10) / 10, z: Math.round(wp[2] * 10) / 10 }, x: wp[0], z: wp[2] });
@@ -682,7 +705,8 @@ export class GameServer {
     if (c.npc) return;
     const wp = playerWorldPos(p, this.world.boats);
     const u = findUse(p, wp, this.lootViews(), c.profile?.home ?? '', this.canUnload(c, p));
-    if (!u) return;
+    if (!u) { this.prog.onUse(c.pid); return; } // prog3: bench / dockyard / radio board
+    if (u.kind === 'search') { const k = this.containers.get(u.id); if (k?.spot && !k.revealed.has(c.pid) && c.open?.id !== k.id && k.items.some((x) => x)) this.prog.onSearch(c.pid, k.spot.island); } // prog3 contracts
     if (u.kind === 'search') this.openExt(c, p, { kind: this.containers.get(u.id)?.kind === 'sack' ? 'sack' : 'cont', id: u.id });
     else if (u.kind === 'stash') this.openExt(c, p, { kind: 'stash', id: 0 });
     else if (u.kind === 'unload') c.action = { kind: 'unload', ticks: 0 };
@@ -736,6 +760,7 @@ export class GameServer {
     const merged: ItemStack[] = []; for (const s of moved) addToList(merged, { id: s.id, n: s.n });
     const trip: TripSummary = { items: merged, value, stashValue: totalValue(prof.stash) };
     this.send(c, { t: 'trip', trip });
+    this.prog.onUnload(c.pid, merged, value, p.boat ? this.world.boats.get(p.boat) ?? null : null); // prog3
     c.invDirty = true;
     this.log(`unload #${c.pid}: ${moved.length} stacks, value ${value}`);
   }
@@ -748,7 +773,7 @@ export class GameServer {
   /** Equipped stacks → sim loadout. */
   private syncEqToPlayer(c: Client, p: PlayerState): void {
     for (let i = 0; i < 3; i++) {
-      const s = c.inv.eq[i]; const id = s?.id ?? '';
+      const s = c.inv.eq[i]; const id = eqIdOf(s); // prog3: crafted mods ride on the eq id (`smg~lb.tg`)
       if (p.eq[i] !== id) { p.eq[i] = id; if (p.slot === i) { p.rel = 0; p.swap = Math.max(p.swap, 12); } }
       p.mags[i] = s ? Math.max(0, Math.min(weaponOf(s.id)?.mag ?? 0, s.m ?? 0)) : 0;
     }
@@ -835,6 +860,7 @@ export class GameServer {
       this.syncEqToPlayer(c, p);
       if (c.open?.kind === 'cont' || c.open?.kind === 'sack') this.lootDirty = true;
       if (c.open?.kind === 'stash' || (op.k === 'move' && (op.from.c === 'ext' || op.to?.c === 'ext'))) { if (c.profile) this.opts.store.save(c.profile); }
+      if (c.open?.kind === 'stash') this.prog.stashTouched(c.pid); // prog3
     }
     c.invDirty = true;
   }
@@ -952,6 +978,91 @@ export class GameServer {
   debugOpen(pid: number, contId: number): void { const c = this.clients.get(pid); const p = this.world.players.get(pid); if (c && p) this.openExt(c, p, { kind: this.containers.get(contId)?.kind === 'sack' ? 'sack' : 'cont', id: contId }); }
   debugInvOp(pid: number, op: InvOp): void { const c = this.clients.get(pid); if (c) this.onInvOp(c, op); }
   debugCount(pid: number, id: string): number { const c = this.clients.get(pid); return c ? countIn(c.inv.bag, id) : 0; }
+
+  // ───────────────────────── PROGRESSION (prog3) host + hooks ─────────────────────────
+  /**
+   * Hook for the pirate AI: a boat of `boatType` was brought home by player `pid` (e.g. a stolen pirate skiff unloaded
+   * at their dock; unloading on a non-home boat at your dock also calls this automatically). Returns true if new.
+   */
+  boatExtracted(pid: number, boatType: BoatType): boolean {
+    const c = this.clients.get(pid); if (!c?.profile) return false;
+    const fresh = onBoatExtracted(c.profile, boatType);
+    if (fresh) { this.opts.store.save(c.profile); this.prog.joined(pid); }
+    return fresh;
+  }
+  /** Debug / autotest helpers (server/src/progDebug.ts). */
+  debugClient(pid: number): { profile: Profile | null; inv: Inventory; homeBoat: number } | null { const c = this.clients.get(pid); return c ? { profile: c.profile, inv: c.inv, homeBoat: c.homeBoat } : null; }
+  debugSession(conn: Conn, name: string, token = ''): number {
+    const h = this.connect(conn); h.message({ t: 'hello', v: PROTOCOL_VERSION, name, token });
+    for (const s of this.sessions) if (s.client && s.conn === conn) { s.lastHeard = 1e12; return s.client.pid; }
+    return 0;
+  }
+  debugPlace(pid: number, x: number, z: number, yaw: number): void {
+    const p = this.world.players.get(pid); if (!p) return;
+    if (p.boat) { const b = this.world.boats.get(p.boat); if (p.mode === 'seat') leaveSeat(p, b); detachFromBoat(p, b); }
+    p.x = x; p.z = z; p.y = groundHeight(x, z, 30); p.face = p.yaw = yaw; p.vx = p.vy = p.vz = 0; p.mode = 'ground';
+  }
+  savePlayer(pid: number): void { const c = this.clients.get(pid); if (c?.profile) { this.opts.store.save(c.profile); c.invDirty = true; } }
+
+  private progHost(): ProgHost {
+    const humans = function* (self: GameServer) { for (const c of self.clients.values()) if (c.profile && !c.npc) yield { pid: c.pid, profile: c.profile, name: c.name }; };
+    const pos = (pid: number) => { const p = this.world.players.get(pid); return p ? { p, wp: playerWorldPos(p, this.world.boats) } : null; };
+    return {
+      tick: () => this.world.tick,
+      nowMs: () => Date.now() + (this.prog?.skewMs ?? 0),
+      humans: () => humans(this),
+      everyone: () => [...this.world.players.values()].map((p) => ({ pid: p.id, p, wp: playerWorldPos(p, this.world.boats) })),
+      pos,
+      isDead: (pid) => { const c = this.clients.get(pid); const p = this.world.players.get(pid); return !!c?.deadUntil || !p || p.hp <= 0; },
+      pushTo: (pid, x, z) => {
+        const p = this.world.players.get(pid); if (!p) return;
+        const b = p.boat ? this.world.boats.get(p.boat) : undefined;
+        if (b) { const wp = playerWorldPos(p, this.world.boats); b.x += x - wp[0]; b.z += z - wp[2]; b.vx *= -0.3; b.vz *= -0.3; }
+        else { p.x = x; p.z = z; p.vx = p.vz = 0; }
+      },
+      respawnHome: (pid) => { const c = this.clients.get(pid); if (c?.deadUntil) this.respawn(c); },
+      giveCarried: (pid, stacks) => {
+        const c = this.clients.get(pid); if (!c) return stacks;
+        const over: ItemStack[] = [];
+        for (const s of stacks) { const left = addTo(c.inv.bag, s); if (left > 0) over.push({ ...s, n: left }); }
+        c.invDirty = true; return over;
+      },
+      dropSack: (x, y, z, stacks, name) => { const k = makeSack(this.nextContId++, x, y, z, stacks, this.world.tick, name); this.containers.set(k.id, k); this.lootDirty = true; },
+      save: (prof) => this.opts.store.save(prof),
+      event: (pid, ev) => this.prog.pushEvent(pid, ev),
+      eventNear: (x, z, r, ev) => { for (const h of humans(this)) { const q = pos(h.pid); if (q && Math.hypot(q.wp[0] - x, q.wp[2] - z) <= r) this.prog.pushEvent(h.pid, ev); } },
+      stashChanged: (pid) => { const c = this.clients.get(pid); if (c) c.invDirty = true; },
+      log: (m) => this.log(m),
+      send: (pid, m) => { const c = this.clients.get(pid); if (c) this.send(c, m); },
+      profileOf: (pid) => this.clients.get(pid)?.profile ?? null,
+      homeBoat: (pid) => { const c = this.clients.get(pid); const b = c ? this.world.boats.get(c.homeBoat) : undefined; return b && b.owner === pid ? b : null; },
+      relaunch: (pid) => {
+        const c = this.clients.get(pid); if (!c?.profile) return false;
+        const sp = homeSpawn(c.profile.home); const w = this.world;
+        const old = w.boats.get(c.homeBoat);
+        if (old && old.owner === pid) {
+          if (old.seats.some((x) => x) || [...w.players.values()].some((q) => q.boat === old.id) || Math.hypot(old.x - sp.bx, old.z - sp.bz) > 80) return false;
+          const hold = this.holds.get(old.id); if (hold) for (const s of hold) if (s) addToList(c.profile.stash, s);
+          this.holds.delete(old.id); this.boatAge.delete(old.id); w.removeBoat(old.id);
+        }
+        const type = this.prog.spawnType(c.profile);
+        const b = createBoat(this.nextBoatId++, type, sp.bx, sp.bz, sp.byaw, w.time);
+        b.owner = pid; w.boats.set(b.id, b); c.homeBoat = b.id;
+        this.prog.fit(b, c.profile);
+        this.holds.set(b.id, makeSlots(boatDef(b).hold));
+        c.invDirty = true;
+        return true;
+      },
+      refit: (pid) => {
+        const c = this.clients.get(pid); const b = c ? this.world.boats.get(c.homeBoat) : undefined; if (!c?.profile || !b) return;
+        const ratio = b.hull / Math.max(1, boatDef(b).hull); const fuel = b.fuel;
+        this.prog.fit(b, c.profile);
+        b.hull = Math.round(boatDef(b).hull * ratio); if (fuel !== undefined && b.fuel !== undefined) b.fuel = Math.min(b.fuel, fuel);
+        const hold = this.holds.get(b.id); if (hold) while (hold.length < boatDef(b).hold) hold.push(null);
+      },
+      rng: () => this.rng(),
+    };
+  }
 }
 
 /** Remote view of a player: no private reserve counts. */

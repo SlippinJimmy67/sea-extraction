@@ -5,6 +5,10 @@
  */
 import { ITEMS, RARITY_COLOR, weaponOf, type ItemStack } from '@shared/items';
 import type { InvLoc, InvOp, InvView } from '@shared/protocol';
+// prog3: item icons, crafted-mod labels and "Used in: …" in tooltips
+import { itemIcon } from './icons';
+import { usedInAll } from '@shared/progression';
+import { modDef } from '@shared/progressionItems';
 
 const EQ_LABEL = ['Primary', 'Secondary', 'Melee', 'Armor', 'Helmet'];
 
@@ -38,6 +42,8 @@ export class InventoryUI {
   holdAvailable = false;
   onOp: (op: InvOp) => void = () => {};
   onClose: () => void = () => {};
+  /** prog3: extra stash footer content (raid log). */
+  stashExtra: ((foot: HTMLElement) => void) | null = null;
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'inv hidden', parent);
@@ -74,6 +80,8 @@ export class InventoryUI {
     const col = RARITY_COLOR[d?.rarity ?? 'common'];
     e.style.setProperty('--rar', col);
     el('span', 'name', e, d?.name ?? s.id);
+    el('span', 'pg-i', e, itemIcon(s.id)); // prog3
+    if (s.mods?.length) el('span', 'pg-mod', e, s.mods.map((m) => modDef(m)?.name ?? m).join(' · ')); // prog3
     const w = weaponOf(s.id);
     if (w && w.mag > 0) el('span', 'cnt', e, `${s.m ?? 0}/${w.mag}`);
     else if (s.n > 1) el('span', 'cnt', e, `×${s.n}`);
@@ -85,7 +93,9 @@ export class InventoryUI {
       this.ghost.textContent = d?.name ?? s.id; this.ghost.style.setProperty('--rar', col);
     });
     e.addEventListener('pointerenter', () => {
-      this.tip.innerHTML = `<b style="color:${col}">${d?.name ?? s.id}</b><span class="r">${d?.rarity ?? ''}</span><div>${statLine(s)}</div>${d?.desc && !d.armor ? `<i>${d.desc}</i>` : ''}`;
+      const mods = s.mods?.map((m) => modDef(m)).filter((m) => !!m).map((m) => `${m!.name}: ${m!.effect}`) ?? []; const used = usedInAll(s.id); // prog3
+      this.tip.innerHTML = `<b style="color:${col}">${d?.name ?? s.id}</b><span class="r">${d?.rarity ?? ''}</span><div>${statLine(s)}</div>${d?.desc && !d.armor ? `<i>${d.desc}</i>` : ''}`
+        + (mods.length ? `<div class="pg-mods">${mods.join('<br>')}</div>` : '') + (used.length ? `<div class="pg-used">Used in: <em>${used.slice(0, 5).join(', ')}${used.length > 5 ? '…' : ''}</em></div>` : '');
       const r = e.getBoundingClientRect(); this.tip.style.display = 'block'; this.tip.style.left = `${r.right + 8}px`; this.tip.style.top = `${r.top}px`;
     });
     e.addEventListener('pointerleave', () => { this.tip.style.display = 'none'; });
@@ -136,6 +146,7 @@ export class InventoryUI {
     this.prevExt = now;
     if (x.kind === 'stash') {
       el('div', 'inv-risk', this.extFoot, `<span>At risk if raided</span><b>${x.atRisk}</b><small>30% of stash value</small>`);
+      this.stashExtra?.(this.extFoot); // prog3: raid log
     } else if (x.items.some(Boolean)) {
       const b = el('button', 'inv-btn', this.extFoot, 'Take all'); b.onclick = () => this.onOp({ k: 'takeAll' });
     }

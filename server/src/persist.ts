@@ -40,6 +40,8 @@ export class FileStore implements PlayerStore {
         created: Number(raw.created) || Date.now(), lastSeen: Number(raw.lastSeen) || Date.now(),
         ...(raw.token ? { token: String(raw.token) } : {}),
         ...(raw.stats ? { stats: raw.stats } : {}),
+        // prog3: progression state + schema (migrated on join by shared/progression.ts migrateProfile)
+        ...(raw.prog ? { prog: raw.prog } : {}), ...(raw.schema ? { schema: Number(raw.schema) } : {}),
       };
     } catch { return null; }
   }

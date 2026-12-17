@@ -26,6 +26,8 @@ import { Gameplay } from './gameplay';
 import { canUseHands } from '@shared/sim/weapons';
 import { weaponOf } from '@shared/items';
 import { PirateFx, pirateAvatarKey, pirateLabel, stylePirate } from './pirates'; // [bots]
+import { syncBoatUpgrades } from './boatUpgrades'; // prog3: visible boat upgrades
+import { boatDef } from '@shared/progression'; // prog3: upgraded hull max
 
 
 export interface GameOptions {
@@ -188,6 +190,7 @@ export class Game {
       rb.view.object3d.rotation.set(s.pitch, s.yaw, s.roll, 'YXZ');
       const speed = Math.hypot(s.vx, s.vz);
       rb.view.update(dt, { throttle: s.throttle, steer: s.steer, speed });
+      syncBoatUpgrades(rb.view.object3d, s.type, s.up); // prog3
       this.wake(rb);
       const def = BOATS[s.type];
       localToWorld(s, 0, 0.3, -def.length * 0.45, tmp3);
@@ -256,8 +259,8 @@ export class Game {
         prompt: this.uiOpen ? null : pr.text, promptKey: pr.key, uiOpen: this.uiOpen,
         crosshair: me.mode === 'seat' || me.hp <= 0 ? 'hidden' : !shoot ? (canUseHands(me) ? 'normal' : 'hidden') : me.aim ? 'aim' : 'normal',
         spreadPx: shoot ? gp.spreadPx : 6,
-        boat: me.mode === 'seat' && rb ? { name: BOATS[rb.state.type].name, speed: Math.hypot(rb.state.vx, rb.state.vz), throttle: rb.state.throttle, hull: rb.state.hull, hullMax: BOATS[rb.state.type].hull } : null,
-        deckHull: rb && me.mode !== 'seat' ? { hull: rb.state.hull, hullMax: BOATS[rb.state.type].hull } : null,
+        boat: me.mode === 'seat' && rb ? { name: BOATS[rb.state.type].name, speed: Math.hypot(rb.state.vx, rb.state.vz), throttle: rb.state.throttle, hull: rb.state.hull, hullMax: boatDef(rb.state).hull } : null,
+        deckHull: rb && me.mode !== 'seat' ? { hull: rb.state.hull, hullMax: boatDef(rb.state).hull } : null,
         status: this.statusInfo(),
         net: `${Math.round(this.fps)} FPS${net.transport.kind === 'ws' ? ` · ${Math.round(net.rtt * 1000)} MS` : ''} · ${net.roster.size}P`,
         home: net.home,
@@ -332,7 +335,7 @@ export class Game {
     let look = p.yaw - p.face; look = Math.atan2(Math.sin(look), Math.cos(look));
     rp.avatar.setPose({
       mode: p.mode, speed: Math.hypot(p.vx, p.vz), vy: p.vy, crouch: p.crouch, aim: p.aim, sprint: p.sprint, pitch: p.pitch, seat, look,
-      weapon, eq: p.eq, dead: p.hp <= 0, act: p.rel > 0 ? 'reload' : p.use > 0 ? 'heal' : null,
+      weapon, eq: p.eq, dead: p.hp <= 0, act: p.rel > 0 ? 'reload' : p.use > 0 ? 'heal' : local && this.gameplay.prog.crafting ? 'reload' : null,
       reloadT: p.rel > 0 && wst ? 1 - p.rel / Math.max(1, Math.round(wst.reload * SIM_HZ)) : 0,
       y: p.boat ? obj.position.y : p.y, onBoat: !!p.boat,
     });

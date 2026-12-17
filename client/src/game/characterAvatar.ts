@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { loadAsset, type LoadedModel } from '../assets/loader';
 import { MANIFEST, type AssetKey, type WeaponMeta } from '../assets/manifest';
 import { weaponOf, type WeaponStats } from '@shared/items';
+import { decorateWeapon } from './weaponMods'; // prog3
 import type { PlayerMode } from '@shared/sim/types';
 import { groundHeight } from '@shared/sim/player';
 import { PlaceholderAvatar, AVATAR_STYLES, type AvatarState } from './avatar';
@@ -535,6 +536,7 @@ class CharacterAvatar implements Avatar {
       if (this.disposed) return null;
       const meta = (MANIFEST[key].meta?.type === 'weapon' ? MANIFEST[key].meta : null) as WeaponMeta | null;
       m.root.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.material = (mm.material as THREE.Material).clone(); mm.castShadow = true; } });
+      decorateWeapon(m.root, id, m.markers.muzzle ?? null); // prog3: crafted mod attachments
       const butt = MANIFEST[key].bounds?.min[2] ?? -(meta?.length ?? 0.6) * 0.35;
       return { obj: m.root, muzzle: m.markers.muzzle ?? null, support: m.markers.support ?? null, meta, w, butt: Math.min(-0.12, butt) };
     }, (e) => { console.warn('[avatar] weapon load failed', key, e); return null; });

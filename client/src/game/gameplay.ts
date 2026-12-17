@@ -8,7 +8,7 @@
  *  - HUD gameplay state (hotbar, ammo, bloom, actions, death)
  */
 import * as THREE from 'three';
-import { ITEMS, RARITIES, weaponOf, type Rarity } from '@shared/items';
+import { ITEMS, RARITIES, weaponOf, itemDef, type Rarity } from '@shared/items';
 import { BTN, type BoatState, type InputCmd, type PlayerState } from '@shared/sim/types';
 import { aimRay, spreadDir, currentSpread, activeWeapon, canUseHands, type FireEvent } from '@shared/sim/weapons';
 import { traceRay, playerHitbox, rayBoat, type TraceTarget } from '@shared/sim/hitscan';
@@ -29,6 +29,7 @@ import type { CameraRig, CameraCollider } from './cameraRig';
 import type { Avatar } from './characterAvatar';
 import type { Hud, HudHotbarSlot, HudWeapon } from '../ui/hud';
 import type { InputSource } from './input';
+import { ProgressionClient } from './progression'; // prog3: crafting / dockyard / contracts / raids
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
 /** Hotbar labels that fit a slot (full names stay in the inventory / ammo readout). */
@@ -64,6 +65,8 @@ export class Gameplay {
   readonly fx: CombatFx;
   readonly loot = new LootView();
   readonly inv: InventoryUI;
+  /** prog3: stations, progression HUD, base visuals. */
+  readonly prog: ProgressionClient;
   private useTarget: UseTarget | null = null;
   private openOnExt = 0;
   private lastInvVersion = -1; private lastLootVersion = -1;
@@ -90,6 +93,8 @@ export class Gameplay {
       (this.input as { requestLock?: () => void }).requestLock?.();
     };
     this.input.onUiKey = (code) => this.uiKey(code);
+    this.prog = new ProgressionClient(net, uiRoot, scene, input, { boats: hooks.boats, myPos: hooks.myPos, camera }); // prog3
+    this.inv.stashExtra = (foot) => this.prog.stashFooter(foot); // prog3: raid log in the stash screen
     audio.warmCombat(COMBAT_SFX);
     // Camera: boats + static structures block the boom.
     rig.colliders.push(this.boatCollider(), this.staticCollider());
@@ -99,9 +104,10 @@ export class Gameplay {
     if (net.predictor) this.bindPredictor();
   }
 
-  get uiOpen(): boolean { return this.inv.isOpen; }
+  get uiOpen(): boolean { return this.inv.isOpen || this.prog.uiOpen; }
 
   private uiKey(code: string): void {
+    if (this.prog.uiKey(code)) return; // prog3
     if (code === 'F1') { this.hud.toggleHints(); return; }
     if (code === 'Tab') { if (this.inv.isOpen) this.inv.close(); else this.openInventory(); return; }
     if ((code === 'Escape' || code === 'KeyE') && this.inv.isOpen) this.inv.close();
@@ -133,11 +139,11 @@ export class Gameplay {
   /** Adjust the buttons of the next command: E → USE when a use target is in reach. */
   mapButtons(btn: number, me: PlayerState): number {
     if (!(btn & BTN.INTERACT)) { this.eLatched = false; return btn; }
-    if (this.useTarget || this.eLatched) {
+    if (this.useTarget || this.eLatched || this.prog.target) {
       // An E press that started as a gameplay use stays a use until released, so finishing a hold-to-unload
       // never falls through to boat INTERACT (taking the helm) while the key is still down.
       this.eLatched = true;
-      btn = (btn & ~BTN.INTERACT) | (this.useTarget ? BTN.USE : 0);
+      btn = (btn & ~BTN.INTERACT) | (this.useTarget || this.prog.target ? BTN.USE : 0); // prog3: stations + vault
       if (this.useTarget && !(me.btn & BTN.USE) && (this.useTarget.kind === 'search' || this.useTarget.kind === 'stash')) this.openOnExt = 1;
     }
     return btn;
@@ -164,12 +170,14 @@ export class Gameplay {
       const canUnload = !!net.inv && (net.inv.bag.some((s) => s && !['bandage', 'medkit'].includes(s.id) && !this.equippedAmmo(s.id)) || this.holdHasItems(me));
       this.useTarget = me.mode === 'seat' ? null : findUse(me, wp, net.loot.values(), net.home, canUnload);
     } else this.useTarget = null;
+    this.prog.update(dt, me, !!me?.boat); // prog3
     for (const e of net.takeEvents()) this.onEvent(e);
-    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); }
+    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); this.prog.onTrip(); }
     // Respawn: snap the camera behind the new body.
     const dead = net.deadFor > 0 || (!!me && me.hp <= 0);
     if (this.wasDead && !dead && me) { this.rig.snap(); this.rig.yaw = me.face; this.rig.pitch = -0.1; (this.input as { setSlot?: (s: number) => void }).setSlot?.(me.slot); }
     if (dead && this.inv.isOpen) this.inv.close();
+    if (dead) this.prog.uiKey('Escape'); // prog3
     this.wasDead = dead;
     // Remote reload sounds (state edge).
     for (const p of this.hooks.remotePlayers()) {
@@ -430,6 +438,7 @@ export class Gameplay {
       if (u.kind === 'unload') return { text: 'Hold · Unload to stash', key: 'E' };
       return { text: u.label, key: 'E' };
     }
+    if (this.prog.target) return { text: this.prog.target.label, key: 'E' }; // prog3
     return { text: simLabel, key: 'E' };
   }
 
@@ -438,11 +447,11 @@ export class Gameplay {
     const meds = (res.bandage ?? 0) + (res.medkit ?? 0);
     const hotbar: HudHotbarSlot[] = [0, 1, 2].map((i) => {
       const id = me.eq[i]; const w = weaponOf(id);
-      return { key: String(i + 1), label: id ? SHORT_NAME[id] ?? ITEMS[id]?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
+      return { key: String(i + 1), label: id ? SHORT_NAME[id] ?? itemDef(id)?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
     });
     hotbar.push({ key: '4', label: 'Meds', count: meds ? `${res.bandage ?? 0}·${res.medkit ?? 0}` : '', empty: meds === 0 });
     const w = activeWeapon(me);
-    const weapon: HudWeapon | null = w && me.slot < 3 ? { name: ITEMS[me.eq[me.slot]]?.name ?? '', mag: me.mags[me.slot], magMax: w.mag, reserve: w.ammo ? res[w.ammo] ?? 0 : 0, melee: w.cls === 'melee' } : null;
+    const weapon: HudWeapon | null = w && me.slot < 3 ? { name: itemDef(me.eq[me.slot])?.name ?? '', mag: me.mags[me.slot], magMax: w.mag, reserve: w.ammo ? res[w.ammo] ?? 0 : 0, melee: w.cls === 'melee' } : null;
     // Crosshair bloom → pixels.
     let spreadPx = 8;
     if (w && w.cls !== 'melee') {
@@ -462,7 +471,7 @@ export class Gameplay {
   canShoot(me: PlayerState): boolean { return canUseHands(me) && me.slot < 3 && !!activeWeapon(me); }
 
   dispose(): void {
-    this.fx.dispose(); this.loot.dispose(); this.inv.close(); this.inv.root.remove();
+    this.fx.dispose(); this.loot.dispose(); this.inv.close(); this.inv.root.remove(); this.prog.dispose();
     this.input.onUiKey = null; this.input.uiOpen = false;
   }
 }

@@ -224,6 +224,7 @@ function lagRun(useVt: boolean, rttTicks = 9, fakeVtTicks = 0): { shots: number;
   openAll(); h.run(30);
   const w = h.server.world;
   const victim = w.players.get(b.client.myId)!; const killer = w.players.get(a.client.myId)!;
+  h.server.prog.raids.enabled = false; // prog3: this fixture stands the victim on the killer's plot (that would be a raid)
   const carried = h.server.clientInventory(victim.id)!.all().map((s) => s.id).sort();
   // Move the killer onto their home beach (spawn is on the dock, facing the water), the victim 4 m in front.
   const bs = beachSpawn(h.server.profileOf(killer.id)!.home);

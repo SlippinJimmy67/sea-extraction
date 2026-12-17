@@ -9,6 +9,7 @@ import {
   type TripSummary, type ActionView, type InvOp,
 } from '@shared/protocol';
 import { SIM_DT, type InputCmd } from '@shared/sim/types';
+import type { ProgView, BaseView, ProgEvent, VaultView, Station, ProgOp } from '@shared/progression'; // prog3
 import { setSeaState } from '@shared/waves';
 import { Predictor } from './prediction';
 import { SnapshotBuffer } from './interp';
@@ -52,6 +53,17 @@ export class NetClient {
   lootVersion = 0;
   trip: TripSummary | null = null;
   action: ActionView | null = null;
+  // ── prog3: progression state (crafting / dockyard / contracts / bases & raids) ──
+  prog: ProgView | null = null;
+  progVersion = 0;
+  bases: BaseView[] = [];
+  basesVersion = 0;
+  vault: VaultView | null = null;
+  /** Station screen the server just opened (consumed by the UI). */
+  progOpen: Station | null = null;
+  private progEvents: ProgEvent[] = [];
+  takeProgEvents(): ProgEvent[] { const e = this.progEvents; this.progEvents = []; return e; }
+  progOp(op: ProgOp): void { if (this.connected) this.transport.send({ t: 'prog', op }); }
   /** Seconds until respawn (0 = alive). */
   deadFor = 0;
   /** Reconnect bookkeeping (seconds left in the server's hold window). */
@@ -160,6 +172,13 @@ export class NetClient {
       case 'inv': this.inv = m.inv; this.invVersion++; break;
       case 'loot': this.loot = new Map(m.list.map((l) => [l.id, l])); this.lootVersion++; break;
       case 'trip': this.trip = m.trip; break;
+      case 'prog': // prog3
+        if (m.view) { this.prog = m.view; this.progVersion++; }
+        if (m.bases) { this.bases = m.bases; this.basesVersion++; }
+        if (m.ev) for (const e of m.ev) this.progEvents.push(e);
+        if (m.vault !== undefined) this.vault = m.vault;
+        if (m.open) this.progOpen = m.open;
+        break;
       case 'snap': {
         this.lastSnapAt = this.now();
         const sample = m.tick * SIM_DT - this.now();
