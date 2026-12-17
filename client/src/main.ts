@@ -62,14 +62,14 @@ const env = createEnvironment(renderer, scene);
 const world = createWorldVisuals(scene, renderer);
 env.holdRender(world.ready); // no half-built frames while the world streams in (loading screen covers the canvas)
 
+// perf6: GPU detection + Auto quality, dynamic resolution, frame cap, culling, ?perf=1 / F3 overlay, ?bench=1
+const perfHost = new PerfHost({ renderer, scene, env, world, camera, game: () => game });
 const settings = loadSettings();
 const hud = new Hud(uiRoot);
 // polish5: settings apply live (audio buses, quality preset, resolution scale, camera, FPS readout).
 function applySettings(s: Settings): void {
   audio.setVolumes({ master: s.volume, music: s.music, sfx: s.sfx, voice: s.voice });
-  if (!params.has('quality') && env.quality !== s.quality) env.setQuality(s.quality);
-  const pr = Math.min(devicePixelRatio, 2) * s.resScale;
-  if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) { renderer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); }
+  perfHost.applyGraphics(s); // perf6: quality (Auto / preset), AA, pixel ratio (preset cap × scale × dynamic)
   hud.setShowFps(s.showFps || params.get('fps') === '1');
   if (game) game.rig.settings = { sensitivity: s.sensitivity, fov: s.fov, invertY: s.invertY };
 }
@@ -216,11 +216,10 @@ boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); 
 // ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });
 const timer = new THREE.Timer();
-// perf6: frame timing, ?perf=1 / F3 overlay, ?bench=1
-const perfHost = new PerfHost({ renderer, scene, env, world, camera, game: () => game, preset: () => env.quality, scale: () => 1, gpuName: () => '' });
 let elapsed = 0;
 let firstFrame = true;
 renderer.setAnimationLoop((now) => {
+  if (perfHost.skipFrame(now)) return; // perf6: frame cap
   perfHost.frameStart(now); // perf6
   timer.update(now); const dt = Math.min(timer.getDelta(), 0.1); elapsed += dt;
   if (game) {

@@ -37,6 +37,8 @@ class Perf {
   readonly interval = new Float32Array(N); // ms between frames
   readonly cpu = new Float32Array(N); // ms main-thread frame loop
   count = 0; private head = 0;
+  /** Last frame interval (ms). */
+  lastInterval = 16.7;
   private lastNow = 0; private cpuT0 = 0;
   /** Averaged GPU (or fenced) ms per probe, exponential moving average. */
   readonly gpu: Record<Probe, number> = { frame: 0, shadow: 0, scene: 0, post: 0, ocean: 0, wakes: 0 };
@@ -82,7 +84,7 @@ class Perf {
   frameStart(now: number): void {
     const dt = this.lastNow ? now - this.lastNow : 16.7;
     this.lastNow = now;
-    this.interval[this.head] = dt;
+    this.interval[this.head] = dt; this.lastInterval = dt;
     if (dt > this.worst) this.worst = dt;
     this.cpuT0 = performance.now();
     this.renderer?.info.reset();

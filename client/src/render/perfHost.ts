@@ -1,22 +1,34 @@
 /**
- * OWNER: perf6. Glue between main.ts' frame loop and the perf tooling: frame timing, the ?perf=1 / F3 overlay, the
- * ?bench=1 run, auto quality (perfQuality.ts) and playtest telemetry samples. main.ts calls frameStart / beforeEnv /
- * frameEnd once per frame.
+ * OWNER: perf6. Glue between main.ts' frame loop and the perf systems:
+ *  - frame timing + the ?perf=1 / F3 overlay + the ?bench=1 run (perf.ts, perfOverlay.ts, perfBench.ts)
+ *  - graphics settings: Auto / preset quality, pixel-ratio cap, dynamic resolution, preset drops, frame cap, AA
+ *    (perfQuality.ts)
+ *  - scene culling / far LODs (perfCull.ts)
+ * main.ts calls `skipFrame` / `frameStart` / `beforeEnv` / `frameEnd` once per animation frame and
+ * `applyGraphics(settings)` when settings change.
  */
 import * as THREE from 'three';
 import { perf } from './perf';
 import { PerfOverlay } from './perfOverlay';
 import { Bench } from './perfBench';
+import { SkinnedCuller, StaticLod } from './perfCull';
+import { AdaptiveQuality, PRESETS, QUALITIES, autoInfo, autoPreset, detectGpu, loadAuto, saveAuto, onQualityChange, currentSpec, type GpuInfo, type Quality } from './perfQuality';
 import type { Environment } from './environment';
 import type { WorldVisuals } from './worldVisuals';
 import type { Game } from '../game/game';
+import type { Settings } from '../ui/settings';
 import { getOfflineServer } from '../net/offline';
 import { ISLANDS } from '@shared/world';
+import { telemetry, setAreaResolver } from '../telemetry';
 
 const q = new URLSearchParams(location.search);
 export const BENCH = q.get('bench') === '1';
 /** &hide=vegetation,pois,...: hide scene objects by name (cost breakdown experiments). */
 const HIDE = (q.get('hide') ?? '').split(',').filter(Boolean);
+/** ?quality= pins a preset (tests, screenshots): no auto picks, no dynamic resolution. */
+const PINNED = QUALITIES.find((x) => x === q.get('quality')) ?? null;
+/** Playtest telemetry only for real play sessions (not automation, autotests, benches). */
+const TELEMETRY = !BENCH && !q.has('autotest') && !q.has('lab') && !navigator.webdriver && q.get('telemetry') !== '0';
 
 /** Coarse area name for a world position (telemetry, overlay). */
 export function areaAt(x: number, z: number, caveK: number): string {
@@ -33,18 +45,62 @@ export function areaAt(x: number, z: number, caveK: number): string {
 export interface PerfHostOpts {
   renderer: THREE.WebGLRenderer; scene: THREE.Scene; env: Environment; world: WorldVisuals; camera: THREE.PerspectiveCamera;
   game: () => Game | null;
-  /** Quality / render scale readouts for the overlay and the bench report. */
-  preset: () => string; scale: () => number; gpuName: () => string;
 }
 
 export class PerfHost {
   readonly overlay: PerfOverlay;
   readonly bench: Bench | null = null;
+  readonly gpu: GpuInfo;
+  readonly adaptive: AdaptiveQuality;
+  private skinned: SkinnedCuller;
+  private lod: StaticLod;
   private areaName = 'menu';
+  private settings: Settings | null = null;
+  private autoQ: Quality;
+  private nextFrame = 0;
+  private lastSetting = '';
+
   constructor(private o: PerfHostOpts) {
     perf.attach(o.renderer);
-    this.overlay = new PerfOverlay(o.renderer, { preset: o.preset, scale: o.scale, gpuName: o.gpuName, area: () => this.areaName });
+    this.gpu = detectGpu(o.renderer);
+    this.autoQ = autoPreset(this.gpu, innerWidth * innerHeight * devicePixelRatio * devicePixelRatio);
+    Object.assign(autoInfo, { preset: this.autoQ, gpu: this.gpu.renderer.replace(/^ANGLE \((.*)\)$/, '$1'), kind: this.gpu.kind });
+    console.info(`[quality] GPU "${this.gpu.renderer}" (${this.gpu.kind}, tier ${this.gpu.tier}) → auto preset ${this.autoQ}${this.gpu.timerQuery ? ', GPU timer available' : ''}`);
+    if (BENCH || q.has('perf')) Object.assign(window, { __perfScene: o.scene, __perfCam: o.camera, __perfRenderer: o.renderer });
+    this.overlay = new PerfOverlay(o.renderer, {
+      preset: () => `${o.env.quality}${this.settings?.quality === 'auto' && !PINNED ? ' (auto)' : ''}`, scale: () => this.adaptive.scale,
+      gpuName: () => this.gpu.renderer.replace(/^ANGLE \(|\)$/g, ''), area: () => this.areaName,
+    });
     if (q.get('perf') === '1' || q.get('perf') === 'sync') this.overlay.show(true);
+    if (TELEMETRY) {
+      setAreaResolver((x, z) => areaAt(x, z, 0));
+      telemetry.start({ gpu: this.gpu.renderer, gpuKind: this.gpu.kind, gpuTier: this.gpu.tier, autoPreset: this.autoQ, timerQuery: this.gpu.timerQuery });
+      o.renderer.domElement.addEventListener('webglcontextlost', () => telemetry.warn('contextlost', 'WebGL context lost'));
+    }
+
+    const spec = currentSpec();
+    this.skinned = new SkinnedCuller(o.scene, { charRange: spec.charRange, lodBias: spec.lodBias });
+    this.lod = new StaticLod({ charRange: spec.charRange, lodBias: spec.lodBias });
+    onQualityChange((_q, p) => { this.skinned.settings.charRange = p.charRange; this.lod.settings.lodBias = p.lodBias; });
+    void o.world.ready.then(() => {
+      for (const n of ['pois', 'cave']) { const g = o.scene.getObjectByName(n); if (g) this.lod.add(g); }
+    });
+
+    this.adaptive = new AdaptiveQuality({
+      targetFps: () => (this.settings?.fpsCap === 120 ? 120 : 60),
+      dynamic: () => !PINNED && !!this.settings?.dynamicRes,
+      autoDrop: () => !PINNED && this.settings?.quality === 'auto',
+      onScale: (sc) => { this.applyPixelRatio(); if (TELEMETRY) telemetry.quality({ scale: sc, preset: o.env.quality, why: 'dynamic' }); },
+      onDrop: () => {
+        const i = QUALITIES.indexOf(o.env.quality); if (i <= 0) return false;
+        this.autoQ = QUALITIES[i - 1]; autoInfo.preset = this.autoQ;
+        const st = loadAuto(this.gpu.renderer); saveAuto({ gpu: this.gpu.renderer, preset: this.autoQ, drops: (st?.drops ?? 0) + 1 });
+        o.env.setQuality(this.autoQ); this.applyPixelRatio();
+        if (TELEMETRY) telemetry.quality({ preset: this.autoQ, why: 'auto_drop', area: this.areaName });
+        return true;
+      },
+    });
+
     if (BENCH) {
       this.bench = new Bench({
         myPos: () => { const g = o.game(); return g && g.myPos.lengthSq() > 0 ? g.myPos : null; },
@@ -60,28 +116,80 @@ export class PerfHost {
           console.info(`[bench] pulled ${k} patrol boats alongside`);
           return k;
         },
-        info: () => ({ preset: o.preset(), scale: o.scale(), gpu: o.gpuName(), size: [innerWidth, innerHeight], dpr: o.renderer.getPixelRatio() }),
+        info: () => ({ preset: o.env.quality, scale: this.adaptive.scale, gpu: this.gpu.renderer, size: [innerWidth, innerHeight], dpr: o.renderer.getPixelRatio() }),
       });
     }
+    addEventListener('resize', () => this.adaptive.pause(2));
+    document.addEventListener('visibilitychange', () => this.adaptive.pause(3));
   }
 
   get area(): string { return this.areaName; }
+  /** The preset Auto resolves to right now (detected, minus any drops). */
+  get autoQuality(): Quality { return this.autoQ; }
+
+  /** Apply the graphics part of the settings (quality / Auto, AA, pixel ratio). */
+  applyGraphics(s: Settings): void {
+    const prevQ = this.o.env.quality;
+    this.settings = s;
+    if (!PINNED) {
+      const want = s.quality === 'auto' ? this.autoQ : s.quality;
+      if (this.o.env.quality !== want) this.o.env.setQuality(want);
+    }
+    this.o.env.setAntialias(s.aa);
+    if (this.o.env.quality !== prevQ) this.adaptive.pause(4);
+    if (TELEMETRY && (this.o.env.quality !== prevQ || s.quality !== this.lastSetting)) telemetry.quality({ preset: this.o.env.quality, setting: s.quality, fpsCap: s.fpsCap, dynamicRes: s.dynamicRes, aa: s.aa, resScale: s.resScale, why: 'settings' });
+    this.lastSetting = s.quality;
+    if (!s.dynamicRes && this.adaptive.scale !== 1) this.adaptive.setScale(1);
+    this.applyPixelRatio();
+  }
+
+  /** Pixel ratio = min(devicePixelRatio, preset cap) × resolution-scale setting × dynamic scale. */
+  applyPixelRatio(): void {
+    const r = this.o.renderer; const s = this.settings;
+    const cap = PRESETS[this.o.env.quality].dprCap;
+    const pr = Math.min(devicePixelRatio, cap) * (s?.resScale ?? 1) * (s?.dynamicRes && !PINNED ? this.adaptive.scale : 1);
+    if (Math.abs(r.getPixelRatio() - pr) > 1e-3) {
+      r.setPixelRatio(pr); r.setSize(innerWidth, innerHeight); this.o.env.resize(innerWidth, innerHeight);
+    }
+  }
 
   /** Start the bench once the game has its first snapshot and the world is built. */
   startBench(): void { this.bench?.start(); }
 
+  /** Frame cap (60 / 120): true = skip this animation frame entirely. */
+  skipFrame(now: number): boolean {
+    const cap = this.settings?.fpsCap ?? 0;
+    if (!cap || BENCH) return false;
+    const iv = 1000 / cap;
+    if (now < this.nextFrame - 2) return true;
+    this.nextFrame = Math.max(this.nextFrame + iv, now - iv);
+    return false;
+  }
+
   frameStart(now: number): void { perf.frameStart(now); }
 
-  /** After the game update, before env.update: the bench drives the camera. */
+  /** After the game update, before env.update: the bench drives the camera; culling for this frame's camera. */
   beforeEnv(dt: number): void {
     this.bench?.update(dt, this.o.camera);
-    if (HIDE.length) for (const n of HIDE) { const ob = this.o.scene.getObjectByName(n); if (ob) ob.visible = false; }
+    if (HIDE.length) for (const n of HIDE) {
+      if (n === 'shadows') { this.o.renderer.shadowMap.enabled = false; continue; }
+      const ob = this.o.scene.getObjectByName(n); if (ob) ob.visible = false;
+    }
+    this.skinned.update(dt, this.o.camera);
+    this.lod.update(dt, this.o.camera);
   }
 
   frameEnd(dt: number): void {
     perf.frameEnd();
     const c = this.o.camera.position;
-    this.areaName = this.o.game() ? areaAt(c.x, c.z, this.o.world.caveFactor) : 'menu';
+    const g = this.o.game();
+    this.areaName = g ? areaAt(c.x, c.z, this.o.world.caveFactor) : 'menu';
+    this.adaptive.active = !!g && !BENCH;
+    this.adaptive.frame(dt);
     this.overlay.update(dt);
+    if (TELEMETRY) {
+      telemetry.watch(g, g ? g.net.transport.kind : '');
+      telemetry.frame(perf.lastInterval, this.areaName, dt);
+    }
   }
 }

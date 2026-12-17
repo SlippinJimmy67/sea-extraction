@@ -8,12 +8,13 @@
 import * as THREE from 'three';
 import {
   EffectComposer, RenderPass, EffectPass, Effect, EffectAttribute, BlendFunction,
-  BloomEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect, SMAAEffect, SMAAPreset,
+  BloomEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect, SMAAEffect, SMAAPreset, FXAAEffect,
 } from 'postprocessing';
+import type { PresetSpec } from './perfQuality'; // perf6
 import { SKY_GLSL, type AtmosphereUniforms } from './sky';
 import { perf } from './perf'; // perf6
 
-export type Quality = 'low' | 'medium' | 'high';
+export type { Quality } from './perfQuality'; // perf6
 
 class AtmosphereEffect extends Effect {
   constructor(atmo: AtmosphereUniforms) {
@@ -130,14 +131,16 @@ class GradeEffect extends Effect {
 export interface PostFx {
   composer: EffectComposer;
   atmosphere: AtmosphereEffect;
-  setQuality(q: Quality): void;
+  setQuality(p: PresetSpec): void;
+  /** perf6: anti-aliasing override ('auto' = the preset's). */
+  setAntialias(mode: 'auto' | 'fxaa' | 'smaa' | 'off'): void;
   setCamera(camera: THREE.Camera): void;
   update(camera: THREE.Camera, t: number, underwater: boolean): void;
   render(dt: number): void;
   resize(w: number, h: number): void;
 }
 
-export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, atmo: AtmosphereUniforms, quality: Quality): PostFx {
+export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, atmo: AtmosphereUniforms, quality: PresetSpec): PostFx {
   // stencil: boat hulls mask the ocean out of their interiors (see OCEAN_MASK_REF in ocean.ts)
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0, stencilBuffer: true });
   const renderPass = new RenderPass(scene, camera);
@@ -156,16 +159,22 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   const finalHigh = new EffectPass(camera, bloom, tone, grade, vignette);
   const finalLow = new EffectPass(camera, tone, grade, vignette);
   const smaaPass = new EffectPass(camera, smaa);
+  // perf6: FXAA (one cheap pass) on low; SMAA is three passes (edges, weights, blend)
+  const fxaaPass = new EffectPass(camera, new FXAAEffect());
   composer.addPass(renderPass); composer.addPass(atmoPass);
-  composer.addPass(finalHigh); composer.addPass(finalLow); composer.addPass(smaaPass);
+  composer.addPass(finalHigh); composer.addPass(finalLow); composer.addPass(smaaPass); composer.addPass(fxaaPass);
 
+  let spec = quality; let aaMode: 'auto' | 'fxaa' | 'smaa' | 'off' = 'auto'; // perf6
   const fx: PostFx = {
     composer, atmosphere,
-    setQuality(q) {
-      finalHigh.enabled = q !== 'low'; finalLow.enabled = q === 'low';
-      smaaPass.enabled = q !== 'low';
-      bloom.resolution.scale = q === 'high' ? 0.75 : 0.5;
-      smaa.applyPreset(q === 'high' ? SMAAPreset.ULTRA : SMAAPreset.MEDIUM);
+    setAntialias(mode) { aaMode = mode; fx.setQuality(spec); },
+    setQuality(p) { // perf6: driven by the preset spec (bloom resolution, 0 = off; FXAA / SMAA level)
+      spec = p;
+      finalHigh.enabled = p.bloom > 0; finalLow.enabled = p.bloom <= 0;
+      if (p.bloom > 0) bloom.resolution.scale = p.bloom;
+      const aa = aaMode === 'auto' ? p.aa : aaMode === 'smaa' ? (p.aa === 'fxaa' ? 'smaa-medium' : p.aa) : aaMode;
+      smaaPass.enabled = aa.startsWith('smaa'); fxaaPass.enabled = aa === 'fxaa';
+      if (smaaPass.enabled) smaa.applyPreset(aa === 'smaa-ultra' ? SMAAPreset.ULTRA : aa === 'smaa-high' ? SMAAPreset.HIGH : SMAAPreset.MEDIUM);
       // the last enabled pass must render to screen
       for (const p of composer.passes) p.renderToScreen = false;
       const enabled = composer.passes.filter((p) => p.enabled);

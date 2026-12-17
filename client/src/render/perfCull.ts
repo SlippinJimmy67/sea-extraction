@@ -1,0 +1,152 @@
+/**
+ * OWNER: perf6. Scene-level culling / LOD that works on the built scene graph (no changes in the owners' builders):
+ *
+ *  - Skinned characters: the asset loader turns frustum culling off for every SkinnedMesh (bind-pose bounds are
+ *    unreliable), so every pirate on every island was skinned and drawn, twice with the shadow pass, from anywhere on
+ *    the map (~12 k triangles per body part). Here each one gets a padded bounding sphere taken from its posed
+ *    vertices, frustum culling back on, and a distance cut-off (`charRange`, per preset) through layer 0 (so game code
+ *    toggling `visible` is never overridden).
+ *  - Static POI clusters: the merged "big" location meshes (a whole island's houses / walls / rig in one mesh per
+ *    material) are seen from across the map at full detail. Far LODs are made by vertex clustering (snap to a grid,
+ *    drop collapsed triangles; shares the vertex buffers, only a new index buffer) in idle time and swapped in by
+ *    distance from the mesh's bounds.
+ */
+import * as THREE from 'three';
+
+const SKIP_TOP = new Set(['pois', 'vegetation', 'terrain', 'cave', 'ocean', 'sky']);
+
+export interface CullSettings { charRange: number; lodBias: number }
+
+// ───────────────────────── skinned characters ─────────────────────────
+export class SkinnedCuller {
+  private seen = new WeakSet<THREE.Object3D>();
+  private list: THREE.SkinnedMesh[] = [];
+  private scanT = 0;
+  private v = new THREE.Vector3();
+  culledCount = 0;
+  constructor(private scene: THREE.Scene, public settings: CullSettings) {}
+
+  update(dt: number, camera: THREE.Camera): void {
+    this.scanT -= dt;
+    if (this.scanT <= 0) { this.scanT = 1; this.scan(); }
+    const r2 = this.settings.charRange * this.settings.charRange; const cp = camera.position;
+    let culled = 0; let w = 0;
+    for (let i = 0; i < this.list.length; i++) {
+      const m = this.list[i];
+      if (!m.parent) continue; // disposed
+      this.list[w++] = m;
+      const e = m.matrixWorld.elements; this.v.set(e[12], e[13], e[14]);
+      const far = this.v.distanceToSquared(cp) > r2;
+      if (far) { if (m.layers.isEnabled(0)) m.layers.disable(0); culled++; } else if (!m.layers.isEnabled(0)) m.layers.enable(0);
+    }
+    this.list.length = w; this.culledCount = culled;
+  }
+
+  private scan(): void {
+    for (const top of this.scene.children) {
+      if (SKIP_TOP.has(top.name)) continue;
+      top.traverse((o) => {
+        const m = o as THREE.SkinnedMesh;
+        if (!m.isSkinnedMesh || this.seen.has(m)) return;
+        this.seen.add(m);
+        try {
+          m.updateMatrixWorld(true);
+          m.computeBoundingSphere(); // posed vertices, mesh space
+          const bs = m.boundingSphere!;
+          if (!Number.isFinite(bs.radius) || bs.radius <= 0) return;
+          bs.radius *= 1.6; // animation reach (arms up, crouch, lean) + attached props
+          m.frustumCulled = true;
+        } catch { return; }
+        this.list.push(m);
+      });
+    }
+  }
+}
+
+// ───────────────────────── static mesh far LODs ─────────────────────────
+/** Vertex clustering: new index buffer over the same vertex attributes. Returns null if it saves too little. */
+export function clusterIndex(geo: THREE.BufferGeometry, cell: number): THREE.BufferAttribute | null {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const n = pos.count; const idx = geo.index;
+  const rep = new Int32Array(n); const map = new Map<number, number>();
+  const inv = 1 / cell; const K = 65536;
+  for (let i = 0; i < n; i++) {
+    const ix = Math.floor(pos.getX(i) * inv) + K, iy = Math.floor(pos.getY(i) * inv) + K, iz = Math.floor(pos.getZ(i) * inv) + K;
+    const key = (ix * 131072 + iy) * 131072 + iz;
+    const r = map.get(key);
+    if (r === undefined) { map.set(key, i); rep[i] = i; } else rep[i] = r;
+  }
+  const triCount = (idx ? idx.count : n) / 3;
+  const out = n > 65535 ? new Uint32Array(triCount * 3) : new Uint16Array(triCount * 3);
+  let k = 0;
+  for (let t = 0; t < triCount; t++) {
+    const a = rep[idx ? idx.getX(t * 3) : t * 3], b = rep[idx ? idx.getX(t * 3 + 1) : t * 3 + 1], c = rep[idx ? idx.getX(t * 3 + 2) : t * 3 + 2];
+    if (a === b || b === c || a === c) continue;
+    out[k++] = a; out[k++] = b; out[k++] = c;
+  }
+  if (k > triCount * 3 * 0.8) return null;
+  return new THREE.BufferAttribute(out.slice(0, k), 1);
+}
+
+interface LodEntry { mesh: THREE.Mesh; levels: { geo: THREE.BufferGeometry; dist: number }[]; base: THREE.BufferGeometry; center: THREE.Vector3; radius: number; cur: number }
+
+export class StaticLod {
+  private entries: LodEntry[] = [];
+  private queue: { mesh: THREE.Mesh; cells: [number, number][] }[] = [];
+  private t = 0;
+  trisSaved = 0;
+  constructor(public settings: CullSettings) {}
+
+  /** Register large static meshes under `root` (call once it is built). Clustering runs in idle slices. */
+  add(root: THREE.Object3D, minTris = 12000): void {
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || (m as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(m.material)) return;
+      const g = m.geometry; if (!g.attributes.position || g.groups.length > 1 || g.morphAttributes.position) return;
+      const tris = (g.index ? g.index.count : g.attributes.position.count) / 3;
+      if (tris < minTris) return;
+      // [cell size m, distance from the bounds m]
+      this.queue.push({ mesh: m, cells: [[0.7, 110], [2.2, 380]] });
+    });
+    this.pump();
+  }
+
+  private pump(): void {
+    const job = this.queue.shift(); if (!job) return;
+    const run = () => {
+      const m = job.mesh; const base = m.geometry;
+      if (!base.boundingSphere) base.computeBoundingSphere();
+      const levels: LodEntry['levels'] = [];
+      for (const [cell, dist] of job.cells) {
+        const index = clusterIndex(base, cell); if (!index) continue;
+        const g = new THREE.BufferGeometry();
+        for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
+        g.setIndex(index); g.boundingSphere = base.boundingSphere; g.boundingBox = base.boundingBox;
+        levels.push({ geo: g, dist });
+      }
+      if (levels.length) {
+        const c = base.boundingSphere!.center.clone().applyMatrix4(m.matrixWorld);
+        const s = m.matrixWorld.getMaxScaleOnAxis();
+        this.entries.push({ mesh: m, levels, base, center: c, radius: base.boundingSphere!.radius * s, cur: -1 });
+      }
+      this.pump();
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+    if (ric) ric(run, { timeout: 500 }); else setTimeout(run, 16);
+  }
+
+  update(dt: number, camera: THREE.Camera): void {
+    this.t -= dt; if (this.t > 0) return; this.t = 0.2;
+    const bias = this.settings.lodBias; let saved = 0;
+    for (const e of this.entries) {
+      if (e.mesh.geometry !== e.base && !e.levels.some((l) => l.geo === e.mesh.geometry)) continue; // owner swapped it
+      const d = Math.max(0, camera.position.distanceTo(e.center) - e.radius);
+      let lv = -1;
+      for (let i = 0; i < e.levels.length; i++) if (d > e.levels[i].dist * bias) lv = i;
+      if (lv !== e.cur) { e.cur = lv; e.mesh.geometry = lv < 0 ? e.base : e.levels[lv].geo; }
+      if (lv >= 0) saved += (e.base.index ? e.base.index.count : e.base.attributes.position.count) / 3 - e.levels[lv].geo.index!.count / 3;
+    }
+    this.trisSaved = saved;
+  }
+}

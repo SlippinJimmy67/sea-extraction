@@ -8,9 +8,11 @@
  *  - Audio: master / music / effects / voices.
  *  - Game: sailor name, control hints, replay the first-run tutorial.
  */
-import { loadSettings, saveSettings, type Settings, type Quality } from './settings';
+import { loadSettings, saveSettings, type Settings, type Quality, type FpsCap, type AaMode } from './settings';
 import { ACTIONS, DEFAULT_BINDS, RESERVED, binds, capture, keyLabel, type Action } from './keybinds';
 import { audio } from '../audio/audio';
+import { autoInfo } from '../render/perfQuality'; // perf6
+import { telemetry } from '../telemetry'; // perf6
 
 type Tab = 'graphics' | 'controls' | 'audio' | 'game';
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
@@ -66,8 +68,15 @@ export class SettingsScreen {
     switch (this.tab) {
       case 'graphics': {
         sec('Display');
-        const q = row('Quality', 'Shadows, water detail, post effects'); const seg = el('div', 'seg', q);
-        for (const v of ['low', 'medium', 'high'] as Quality[]) { const b = el('button', v === s.quality ? 'on' : '', seg, v); b.onclick = () => { this.set({ quality: v }); audio.uiSfx('tab'); this.render(); }; }
+        // perf6: Auto (detected preset + dynamic resolution + drops a preset if fps stays low), Low .. Ultra
+        const kind = autoInfo.kind === 'discrete' ? 'dedicated GPU' : autoInfo.kind === 'integrated' ? 'integrated GPU' : autoInfo.kind === 'software' ? 'software rendering' : 'GPU';
+        const q = row('Quality', s.quality === 'auto' ? `Auto picked ${autoInfo.preset} for this ${kind}` : 'Shadows, water detail, vegetation, post effects'); const seg = el('div', 'seg', q);
+        for (const v of ['auto', 'low', 'medium', 'high', 'ultra'] as Quality[]) { const b = el('button', v === s.quality ? 'on' : '', seg, v); b.onclick = () => { this.set({ quality: v }); audio.uiSfx('tab'); this.render(); }; }
+        const fr = row('Frame rate limit', 'The display\'s refresh rate (vsync) always caps it too'); const fseg = el('div', 'seg', fr);
+        for (const [v, label] of [[60, '60'], [120, '120'], [0, 'Unlimited']] as [FpsCap, string][]) { const b = el('button', v === s.fpsCap ? 'on' : '', fseg, label); b.onclick = () => { this.set({ fpsCap: v }); audio.uiSfx('tab'); this.render(); }; }
+        toggle('Dynamic resolution', 'Lowers the render resolution (down to 60 %) in heavy scenes to hold the frame rate', s.dynamicRes, (v) => this.set({ dynamicRes: v }));
+        const aa = row('Anti-aliasing', 'Auto: FXAA on Low, SMAA above'); const aseg = el('div', 'seg', aa);
+        for (const [v, label] of [['auto', 'Auto'], ['fxaa', 'FXAA'], ['smaa', 'SMAA'], ['off', 'Off']] as [AaMode, string][]) { const b = el('button', v === s.aa ? 'on' : '', aseg, label); b.onclick = () => { this.set({ aa: v }); audio.uiSfx('tab'); this.render(); }; }
         slider('Resolution scale', 'Render below native resolution for speed', 0.5, 1, 0.05, s.resScale, pct, (v) => this.set({ resScale: v }));
         slider('Field of view', 'Vertical, on foot', 60, 95, 1, s.fov, (v) => `${v}°`, (v) => this.set({ fov: v }));
         toggle('Fullscreen', 'F11 also toggles it', !!document.fullscreenElement, (v) => { if (v) void document.documentElement.requestFullscreen?.().catch(() => {}); else if (document.fullscreenElement) void document.exitFullscreen(); });
@@ -111,6 +120,11 @@ export class SettingsScreen {
         toggle('Control hints', 'The key bar under the hotbar (F1 shows it any time)', s.playtime < 600, (v) => this.set({ playtime: v ? 0 : 600 }));
         const t = row('First-run tutorial', s.tutorialDone ? 'Finished or skipped' : `Step ${s.tutorialStep + 1}`);
         const rb = el('button', 'sheet-btn ghost', t, 'Replay'); rb.onclick = () => { this.set({ tutorialDone: false, tutorialStep: 0 }); this.onReplayTutorial(); this.render(); };
+        // perf6: local playtest log (never sent anywhere): the owner zips the folder and sends it to the team
+        sec('Playtest');
+        const pl = row('Playtest log', telemetry.canOpenFolder ? 'Session logs stay on this computer. Send us the folder after playing.' : 'Kept in this browser (desktop app writes files)');
+        const ob = el('button', 'sheet-btn ghost', pl, telemetry.canOpenFolder ? 'Open playtest log folder' : 'Download log');
+        ob.onclick = () => { void telemetry.openFolder(); };
         break;
       }
     }

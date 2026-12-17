@@ -34,9 +34,18 @@ app.setName('Saltwake');
 app.setPath('userData', path.join(app.getPath('appData'), 'Saltwake'));
 
 // ---------- GPU: prefer the discrete GPU, don't let the blocklist force software WebGL ----------
+// perf6 (verified): `force_high_performance_gpu` is Chromium's own switch name (underscores) for picking the discrete GPU
+// on dual-GPU laptops (the WebGL context also asks for powerPreference 'high-performance'). A per-app choice in
+// Windows Settings → Display → Graphics still overrides both.
 app.commandLine.appendSwitch('force_high_performance_gpu');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
+// perf6: never throttle the game: covered / minimised windows keep full-rate timers (the hosted server, the offline sim
+// and network keep-alives tick on them) and rendering resumes without a ramp-up. backgroundThrottling: false (below)
+// covers the page; these cover the occlusion tracker and the renderer process priority.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 if (!SERVER_ONLY) {
   protocol.registerSchemesAsPrivileged([{
@@ -185,6 +194,13 @@ function runClient() {
   ipcMain.handle('saltwake:stopServer', async () => { await stopServer(); });
   ipcMain.on('saltwake:quit', () => app.quit());
   ipcMain.on('saltwake:info', (e) => { e.returnValue = { version: app.getVersion(), platform: process.platform }; });
+  // perf6: local playtest logs + bench reports in userData/playtest (never sent anywhere)
+  const playtestDir = () => { const d = path.join(app.getPath('userData'), 'playtest'); fs.mkdirSync(d, { recursive: true }); return d; };
+  const safeName = (n) => { const b = path.basename(String(n || '')); if (!/^[\w.-]{1,80}$/.test(b) || !/\.(jsonl|json)$/.test(b)) throw new Error('bad file name'); return b; };
+  const capText = (t) => String(t || '').slice(0, 4 * 1024 * 1024);
+  ipcMain.handle('saltwake:playtestAppend', async (_e, name, text) => { await fs.promises.appendFile(path.join(playtestDir(), safeName(name)), capText(text)); });
+  ipcMain.handle('saltwake:playtestWrite', async (_e, name, text) => { const f = path.join(playtestDir(), safeName(name)); await fs.promises.writeFile(f, capText(text)); return f; });
+  ipcMain.handle('saltwake:playtestOpen', async () => { const d = playtestDir(); await shell.openPath(d); return d; });
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);

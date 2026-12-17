@@ -10,14 +10,15 @@ import * as THREE from 'three';
 import { waveHeight, gerstner } from '@shared/waves';
 import { setWeatherGround } from './weathering';
 import { createAtmosphereUniforms, setAtmosphereForSun, createSkyMesh } from './sky';
-import { createOcean, type OceanQuality } from './ocean';
+import { createOcean } from './ocean';
 import { bakeWaterDepth } from './waterDepth';
 import { createWakeSystem } from './waterWakes';
 import { makeFoamTexture, makeRippleNormalTexture } from './waterTextures';
-import { createPostFx, type Quality } from './postFx';
+import { createPostFx } from './postFx';
+import { PRESETS, QUALITIES, setCurrentQuality, type Quality } from './perfQuality'; // perf6
 import { perf } from './perf'; // perf6
 
-export type { Quality } from './postFx';
+export type { Quality } from './perfQuality'; // perf6: low / medium / high / ultra
 
 export interface Environment {
   /** Normalised direction TOWARD the sun (updated in place when time of day changes). */
@@ -38,6 +39,8 @@ export interface Environment {
   addWake(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number, length?: number): void;
   setQuality(q: Quality): void;
   readonly quality: Quality;
+  /** perf6: anti-aliasing override ('auto' = the preset's choice). */
+  setAntialias(mode: 'auto' | 'fxaa' | 'smaa' | 'off'): void;
   /** 0..1 fraction of the day (0.25 sunrise, 0.5 noon, 0.75 sunset). */
   setTimeOfDay(tod: number): void;
   readonly timeOfDay: number;
@@ -92,12 +95,7 @@ function installContextLossHandling(renderer: THREE.WebGLRenderer, onLost: () =>
   }, false);
 }
 
-interface QualityPreset { shadowMap: number; shadowExtent: number; ocean: OceanQuality; wakeRes: number; wakeSize: number }
-const PRESETS: Record<Quality, QualityPreset> = {
-  low: { shadowMap: 1024, shadowExtent: 60, ocean: { angular: 160, rings: 170 }, wakeRes: 256, wakeSize: 256 },
-  medium: { shadowMap: 2048, shadowExtent: 95, ocean: { angular: 256, rings: 270 }, wakeRes: 512, wakeSize: 320 },
-  high: { shadowMap: 4096, shadowExtent: 130, ocean: { angular: 384, rings: 400 }, wakeRes: 1024, wakeSize: 400 },
-};
+// perf6: presets live in perfQuality.ts (every knob: shadows, ocean, wakes, post, vegetation, characters)
 
 /**
  * The game's one art-directed lighting state (GDD §2: late-afternoon golden key). Sun ≈ 12.5° above the horizon (raised from 9.5°: the lower sun threw 100 m shadow slabs across the beaches),
@@ -115,13 +113,14 @@ function sunFromTod(tod: number, out: THREE.Vector3) {
 
 export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Environment {
   const params = new URLSearchParams(location.search);
-  let quality: Quality = (['low', 'medium', 'high'] as const).find((q) => q === params.get('quality')) ?? 'medium';
+  let quality: Quality = QUALITIES.find((q) => q === params.get('quality')) ?? 'medium';
+  setCurrentQuality(quality); // perf6
   let tod = params.has('tod') ? THREE.MathUtils.clamp(Number(params.get('tod')), 0, 1) : GOLDEN_TOD;
   const preset = () => PRESETS[quality];
 
   renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // perf6: PCFSoft was removed in r18x (three fell back to PCF with a warning)
 
   // --- atmosphere / sky ---
   const atmo = createAtmosphereUniforms();
@@ -140,6 +139,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   // --- lights ---
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true; scene.add(sun); scene.add(sun.target);
+  sun.shadow.camera.layers.enable(1); // perf6: layer 1 = shadow-only proxies (near vegetation casters)
   sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04; sun.shadow.radius = 2.5;
   // sky/ground fill: keeps shade (jungle floor, cliff faces away from the sun) readable instead of near-black
   const hemi = new THREE.HemisphereLight(0xbcd6ea, 0x4a3f2a, 0.9); scene.add(hemi);
@@ -157,7 +157,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   ocean.mesh.onBeforeRender = () => perf.begin('ocean'); ocean.mesh.onAfterRender = () => perf.end('ocean'); // perf6
 
   let currentCam: THREE.Camera | null = null;
-  const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, quality);
+  const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, PRESETS[quality]);
 
   // cave4: underground light (setCave)
   let caveK = 0; const caveBase = { sun: 0, hemi: 0, env: 0.9 };
@@ -209,7 +209,8 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     sc.near = 1; sc.far = 900; sc.updateProjectionMatrix();
     ocean.setQuality(p.ocean);
     wakes.setResolution(p.wakeRes, p.wakeSize);
-    post.setQuality(quality);
+    post.setQuality(p);
+    setCurrentQuality(quality); // perf6
   }
 
   applyTimeOfDay();
@@ -327,6 +328,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       if (pending.length < 16) pending.push({ x, z, dx: dirX, dz: dirZ, speed, width, length: length ?? width * 3.9 });
     },
     setQuality(q) { if (q !== quality) { quality = q; applyQuality(); } },
+    setAntialias(mode) { post.setAntialias(mode); }, // perf6
     setTimeOfDay(v) { tod = THREE.MathUtils.clamp(v, 0, 1); applyTimeOfDay(); },
     setCave(k) { // cave4
       k = THREE.MathUtils.clamp(k, 0, 1); if (Math.abs(k - caveK) < 0.002) return;

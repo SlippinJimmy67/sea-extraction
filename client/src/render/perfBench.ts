@@ -79,6 +79,8 @@ export class Bench {
         c.lookAt(look.set(8, 5, -6));
       } },
     ];
+    const only = (q.get('benchOnly') ?? '').split(',').filter(Boolean);
+    if (only.length) this.segs = this.segs.filter((sg) => only.includes(sg.name));
   }
 
   get running(): boolean { return this.phase === 'warm' || this.phase === 'measure'; }
