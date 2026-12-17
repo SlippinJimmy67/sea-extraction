@@ -161,7 +161,7 @@ function lampGlows(xyz: number[]): THREE.Points {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         float ph = dot(position.xz, vec2(1.7, 2.3));
         vF = 0.85 + 0.15*sin(uTime*7.0 + ph) * sin(uTime*3.1 + ph*0.7);
-        gl_PointSize = max(1.6 * 700.0 / max(-mv.z, 1.0), 2.5);
+        gl_PointSize = max(1.15 * 700.0 / max(-mv.z, 1.0), 2.5);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`

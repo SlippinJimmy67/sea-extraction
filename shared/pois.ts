@@ -650,7 +650,7 @@ function buildHollow(isl: IslandDef): void {
       const px = lx + Math.cos(a) * d, pz = lz + Math.sin(a) * d; const g2 = S.ground(px, pz) - 1.2; const t2 = Math.max(g2 + 3, top * (0.25 + sr() * 0.35));
       S.put('@stack', px, pz, a * 2.1, { s: s2, sy: (t2 - g2) / (2 * s2), y: g2, clear: s2 * 2 });
     }
-    S.put('@rubble', lx + sc * 1.1, lz - sc * 0.6, r * 3, { s: sc * 0.9, y: Math.max(g + 0.6, -1.4), noCol: true, clear: 0 });
+    S.put('@outcrop', lx + sc * 1.15, lz - sc * 0.7, r * 3, { s: sc * 0.45, sy: 0.6, y: Math.max(g + 0.3, -1.6), noCol: true, clear: 0 });
   }
   // summit crags: broken basalt teeth breaking the canopy, so the island has a ragged skyline, not a dome
   for (const [lx, lz, sc, h, r] of [[34, -40, 7, 26, 0.3], [-20, -8, 5.5, 18, 1.9], [44, 4, 5, 15, 2.6], [-38, -52, 4.5, 14, 4.0], [14, 22, 4, 12, 5.1]] as [number, number, number, number, number][]) {
@@ -697,11 +697,6 @@ function buildHollow(isl: IslandDef): void {
   S.put('@outcrop', -176.2, 30.8, 0.4, { s: 4.6, sy: 2.3, y: -1.2, clear: 4 }); S.put('@outcrop', -176.2, 41.2, 2.6, { s: 4.6, sy: 2.1, y: -1.2, clear: 4 });
   S.put('@outcrop', -174.4, 36, 1.3, { s: 4.4, sy: 1.1, y: 5.2, noCol: true, clear: 4 });
   S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0, sy: 8.6 / 10.5, clear: 6 });
-  // the upper fall: the stream drops off the plateau lip in a long white ribbon framed by two basalt buttresses,
-  // the Hollow's signature view from the west
-  S.put('@outcrop', -168, 27.5, 0.9, { s: 6, sy: 3.6, y: S.ground(-168, 27.5) - 2, clear: 5 });
-  S.put('@outcrop', -168, 45.5, 3.3, { s: 6, sy: 3.4, y: S.ground(-168, 45.5) - 2, clear: 5 });
-  S.put('@waterfall', -171.5, 36.5, -Math.PI / 2, { y: 4.5, sy: 15 / 10.5, s: 1.5, clear: 6 });
   S.put('lantern_post', -186, 44, face(1, 0)); S.put('lantern_post', -186, 28, face(1, 0));
   const [ax, az] = HOLLOW_STAIR.a; const [bx2] = HOLLOW_STAIR.b;
   const flights = Math.round((bx2 - ax) / 3.6);

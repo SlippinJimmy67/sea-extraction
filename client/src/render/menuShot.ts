@@ -12,7 +12,7 @@ let ready = false;
 function setup(): void {
   const home = islandById('home_0'); const gull = islandById('lighthouse'); const hollow = islandById('hollow');
   if (!home || !gull || !hollow) return;
-  const [x, z] = toWorld(home, 4, 7);
+  const [x, z] = toWorld(home, 2, 10.5);
   cam.set(x, Math.max(sampleHeight(x, z), 0.6) + 2.3, z);
   tgt.set(hollow.x * 0.72 + gull.x * 0.28, 9, hollow.z * 0.72 + gull.z * 0.28);
   ready = true;

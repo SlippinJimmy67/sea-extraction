@@ -165,8 +165,9 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     hemi.color.copy(atmo.uSkyZenith.value).lerp(atmo.uSkyHorizon.value, 0.45);
     hemi.color.multiplyScalar(0.95 / Math.max(1e-3, Math.max(hemi.color.r, hemi.color.g, hemi.color.b)));
     // warm ground bounce (sunlit sand / foliage), the main thing lifting jungle shade
-    hemi.groundColor.setRGB(0.42, 0.33, 0.2).multiplyScalar(0.35 + 0.65 * day);
-    hemi.intensity = 0.4 + 1.25 * day;
+    hemi.groundColor.setRGB(0.48, 0.38, 0.24).multiplyScalar(0.35 + 0.65 * day);
+    // stronger sky/bounce fill (STYLE.md §1): sun-shadowed courtyards and jungle floor stay readable, not near-black
+    hemi.intensity = 0.5 + 1.6 * day;
     // reflection cube + PMREM: only rebuilt when the sun moved noticeably (setTimeOfDay may be called every frame)
     if (envRT && lastEnvSun.angleTo(sunDir) < 0.008) return;
     lastEnvSun.copy(sunDir);

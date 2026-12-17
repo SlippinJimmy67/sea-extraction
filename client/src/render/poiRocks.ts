@@ -115,13 +115,24 @@ function outcropGeo(seed: number, basalt: boolean): THREE.BufferGeometry {
   }, 30000);
   return finishRock(g, (q) => [basalt ? 2.15 : 0.95, q.y > 0.7 ? 1 : 0.3, 1]);
 }
+/**
+ * Rubble pile (unit radius ~1, ≤ 0.6 high): fallen dressed stones (chamfered blocks, some broken in half) heaped
+ * on a low mound of rubble chips; reads as collapsed masonry, not as smooth boulders.
+ */
 function rubbleGeo(seed: number): THREE.BufferGeometry {
   const r = mulberry32(seed); const parts: THREE.BufferGeometry[] = [];
-  for (let k = 0; k < 7; k++) {
-    const o = blobGeo(seed * 13 + k, false); const s = 0.25 + r() * 0.35;
-    o.scale(s * (1 + r() * 0.5), s * 0.9, s); o.rotateY(r() * 6.28); o.translate((r() - 0.5) * 1.4, -0.1 * s, (r() - 0.5) * 1.4); parts.push(o);
+  const mound = blobGeo(seed * 7, false); mound.scale(1.05, 0.32, 0.95); mound.translate(0, -0.12, 0); for (const n of Object.keys(mound.attributes)) if (n !== 'position') mound.deleteAttribute(n); parts.push(mound);
+  for (let k = 0; k < 16; k++) {
+    const a = r() * Math.PI * 2, d = Math.sqrt(r()) * 0.95; const x = Math.cos(a) * d, z = Math.sin(a) * d;
+    const w = 0.22 + r() * 0.22, h = 0.12 + r() * 0.1, l = (r() < 0.3 ? 0.18 : 0.34) + r() * 0.2;
+    let b: THREE.BufferGeometry = new THREE.BoxGeometry(w, h, l, 2, 1, 2); b.deleteAttribute('uv'); b.deleteAttribute('normal'); b = mergeVertices(b);
+    const p = b.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * (0.9 + r() * 0.2), p.getY(i) * (0.9 + r() * 0.2), p.getZ(i) * (0.9 + r() * 0.2)); // worn, not machined
+    const top = 0.2 * (1 - d) + 0.06;
+    b.rotateX((r() - 0.5) * 0.9); b.rotateZ((r() - 0.5) * 0.9); b.rotateY(r() * 6.28);
+    b.translate(x, top + (r() - 0.3) * 0.12, z); parts.push(b);
   }
-  return finishRock(mergeGeometries(parts)!, () => [1.0, 0.2, 1]);
+  return finishRock(mergeGeometries(parts.map((g) => g.index ? g.toNonIndexed() : g))!, (q) => [1.05 + nz.noise(q.x * 3, q.z * 3) * 0.1, 0.35, q.y < 0.05 ? 0.7 : 1]);
 }
 /**
  * Sea arch: a massive headland rock (~70 m wide, ~32 m tall) pierced by a 24 m wide, ~17 m high opening that the
