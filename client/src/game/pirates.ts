@@ -13,21 +13,18 @@ import type { GameEvent } from '@shared/protocol';
 import { weaponOf } from '@shared/items';
 import type { AssetKey } from '../assets/manifest';
 import { audio } from '../audio/audio';
+import { restyle, pirateLook } from './characterOutfit'; // art6
 import type { BarkKind } from '../audio/sfxSynth';
 
 export type PirateRole = 'deckhand' | 'gunner' | 'marksman' | 'captain';
 const ROLE_LABEL: Record<string, string> = { deckhand: 'Pirate Deckhand', gunner: 'Pirate Gunner', marksman: 'Pirate Marksman', captain: 'Pirate Captain' };
 const SHORT: Record<string, string> = { deckhand: 'Deckhand', gunner: 'Gunner', marksman: 'Marksman', captain: 'Captain' };
-const BANDANA: Record<string, number> = { deckhand: 0xa3261c, gunner: 0x6e1a16, marksman: 0x1c1a18, captain: 0x1c1a18 };
 
 export function pirateAvatarKey(role: string): AssetKey { return role === 'captain' ? 'char_pirate_captain' : 'char_pirate'; }
 export function pirateLabel(role: string): string { return ROLE_LABEL[role] ?? 'Pirate'; }
 
 interface Styled { done: boolean; nextTry: number; }
 const styled = new WeakMap<THREE.Object3D, Styled>();
-const geoCache: Record<string, THREE.BufferGeometry> = {};
-
-function geo(name: string, make: () => THREE.BufferGeometry): THREE.BufferGeometry { return (geoCache[name] ??= make()); }
 
 /**
  * Dress a (possibly still loading) character: call every frame until it returns true. Attaches headgear to the
@@ -38,38 +35,12 @@ export function stylePirate(root: THREE.Object3D, role: string, t: number): void
   if (!st) { st = { done: false, nextTry: 0 }; styled.set(root, st); }
   if (st.done || t < st.nextTry) return;
   st.nextTry = t + 0.4;
-  let head: THREE.Object3D | null = null; let skinned = false;
-  root.traverse((o) => { if (!head && /^head$/i.test(o.name)) head = o; if ((o as THREE.SkinnedMesh).isSkinnedMesh) skinned = true; });
-  if (!head || !skinned) return;
+  // art6: the wardrobe (characterOutfit.ts) dresses the pirate by role once the rigged model is in: dark cloth,
+  // a red/oxblood sash or bandana, striped deckhand shirts, the marksman's hood, the captain's long coat + tricorne,
+  // forearm tattoos and scars. Readable against the castaways' light shirts at 50 m.
+  if (!restyle(root, pirateLook(role))) return;
   st.done = true;
-  const hs = (head as THREE.Object3D).getWorldScale(new THREE.Vector3()).x || 1;
-  const gear = new THREE.Group(); gear.name = 'pirate_gear';
-  gear.scale.setScalar(1 / hs);
-  (head as THREE.Object3D).add(gear);
-  const mat = (c: number, rough = 0.85) => new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: 0 });
-  if (role === 'captain') {
-    // Tricorne-ish: a wide flattened brim + a tall crown, dark felt with a brass band.
-    const brim = new THREE.Mesh(geo('brim', () => new THREE.CylinderGeometry(0.27, 0.27, 0.025, 3, 1)), mat(0x1a1612, 0.95));
-    brim.position.set(0, 0.2, 0.0); brim.rotation.y = Math.PI; gear.add(brim);
-    const crown = new THREE.Mesh(geo('crown', () => new THREE.CylinderGeometry(0.1, 0.125, 0.16, 12)), mat(0x1a1612, 0.95));
-    crown.position.set(0, 0.29, 0); gear.add(crown);
-    const band = new THREE.Mesh(geo('band', () => new THREE.CylinderGeometry(0.127, 0.127, 0.025, 12)), mat(0xa8822e, 0.45));
-    band.position.set(0, 0.225, 0); gear.add(band);
-    root.scale.setScalar(1.07);
-  } else {
-    // Knotted bandana: a cap over the skull + two short tails at the back.
-    const cap = new THREE.Mesh(geo('cap', () => new THREE.SphereGeometry(0.118, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.52)), mat(BANDANA[role] ?? 0xa3261c));
-    cap.position.set(0, 0.105, 0.0); cap.scale.set(1.05, 0.95, 1.12); gear.add(cap);
-    const tail = geo('tail', () => new THREE.BoxGeometry(0.035, 0.12, 0.012));
-    for (const s of [-1, 1]) { const m = new THREE.Mesh(tail, cap.material); m.position.set(s * 0.025, 0.06, -0.125); m.rotation.set(0.35, 0, s * 0.25); gear.add(m); }
-  }
-  // Outfit tint: darker, redder cloth than any player (captain: a deep coat red).
-  const tint = new THREE.Color(role === 'captain' ? 0x9a5a50 : role === 'marksman' ? 0x8a8478 : 0xb48a7c);
-  root.traverse((o) => {
-    const m = o as THREE.SkinnedMesh; if (!m.isSkinnedMesh) return;
-    const apply = (mm: THREE.Material) => { const s = mm as THREE.MeshStandardMaterial; if (s.color) s.color.multiply(tint); };
-    if (Array.isArray(m.material)) m.material.forEach(apply); else if (m.material) apply(m.material);
-  });
+  if (role === 'captain') root.scale.setScalar(1.07);
 }
 
 // ───────────────────────── scope glint ─────────────────────────

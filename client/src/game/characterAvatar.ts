@@ -23,6 +23,7 @@ import { weaponOf, type WeaponStats } from '@shared/items';
 import { decorateWeapon } from './weaponMods'; // prog3
 import type { PlayerMode } from '@shared/sim/types';
 import { groundHeight } from '@shared/sim/player';
+import { dressCharacter, defaultLook } from './characterOutfit';
 import { PlaceholderAvatar, AVATAR_STYLES, type AvatarState } from './avatar';
 
 export type SeatPose = 'drive' | 'sit' | 'helm' | 'stand';
@@ -189,7 +190,7 @@ class CharacterAvatar implements Avatar {
   private armL = 0;
   private t = 0;
 
-  constructor(id: number, key: AssetKey) {
+  constructor(private readonly id: number, key: AssetKey) {
     this.object3d.add(this.holder);
     this.placeholder = new PlaceholderAvatar(AVATAR_STYLES[id % AVATAR_STYLES.length]);
     this.holder.add(this.placeholder.object3d);
@@ -209,6 +210,7 @@ class CharacterAvatar implements Avatar {
       const b = m.root.getObjectByName(n); if (b) { this.bone[n] = b; this.rest.push([b, b.quaternion.clone()]); }
     }
     m.root.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.material = dressMaterial(mm.material as THREE.MeshStandardMaterial, m.key, mm.name); });
+    dressCharacter(m.root, defaultLook(this.id, m.key as AssetKey)); // art6: real clothing shells + per-player looks
     const wid = this.weaponId; this.weaponId = '\u0000'; this.showWeapon(wid);
     this.stowKey = ['\u0000', '\u0000', '\u0000'];
     if (this.opacity < 1) { const a = this.opacity; this.opacity = 1; this.setOpacity(a); }
@@ -690,7 +692,7 @@ class CharacterAvatar implements Avatar {
       const m = x as THREE.Mesh; if (!m.isMesh) return;
       const mat = m.material as THREE.MeshStandardMaterial;
       mat.transparent = a < 0.999; mat.opacity = a; mat.depthWrite = a > 0.6;
-      m.visible = a > 0.02 || !!m.userData.keep;
+      m.visible = !m.userData.keepHidden && (a > 0.02 || !!m.userData.keep); // art6: wardrobe-hidden meshes stay hidden
     });
   }
 

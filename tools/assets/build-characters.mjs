@@ -9,7 +9,7 @@ import { mergeDocuments, prune, dedup, resample, textureCompress, unpartition } 
 import sharp from 'sharp';
 import path from 'node:path';
 
-const [src, out] = process.argv.slice(2);
+const [src, out, only] = process.argv.slice(2); // art6: optional 3rd arg = substring filter on output file names
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
 const P = (...p) => path.join(src, ...p);
 
@@ -83,8 +83,9 @@ async function finish(doc, file) {
 
 const looks = [
   // player: castaway in peasant shirt/trousers, short hair. Shirt tinted toward sun-bleached canvas.
-  { file: 'char_player.glb', body: 'Superhero_Male', outfit: 'Male_Peasant', hair: ['Hair_SimpleParted'], tints: [['MI_Peasant', [1.0, 0.95, 0.86]]] },
-  { file: 'char_player_f.glb', body: 'Superhero_Female', outfit: 'Female_Peasant', hair: ['Hair_Buns'], tints: [['MI_Peasant', [1.0, 0.95, 0.86]]] },
+  // art6: players keep only the ranger's leather boots; shirt, trousers, belt and headwear are built in the client
+  { file: 'char_player.glb', body: 'Superhero_Male', outfit: 'Male_Ranger', only: /Feet/, hair: ['Hair_SimpleParted'], tints: [['MI_Ranger', [0.82, 0.76, 0.7]]] },
+  { file: 'char_player_f.glb', body: 'Superhero_Female', outfit: 'Female_Ranger', only: /Feet/, hair: ['Hair_Buns'], tints: [['MI_Ranger', [0.82, 0.76, 0.7]]] },
   // pirate deckhand/gunner: ranger hood + leathers, beard, darker skin texture variant from the base mesh
   { file: 'char_pirate.glb', body: 'Superhero_Male', outfit: 'Male_Ranger', hair: ['Hair_Beard'], tints: [['MI_Ranger', [0.78, 0.7, 0.62]]] },
   // captain: ranger without the hood, long hair + beard, oxblood-tinted leathers
@@ -93,16 +94,20 @@ const looks = [
 ];
 
 for (const L of looks) {
+  if (only && !L.file.includes(only)) continue;
   const doc = await io.read(P('characters', `${L.body}.glb`));
-  // the outfits replace the body, so keep only the head/neck of the base mesh
-  keepAboveY(doc, doc.getRoot().listMeshes().find((m) => /^SuperHero/i.test(m.getName()))?.getName() ?? '', L.body.includes('Female') ? 1.40 : 1.47);
-  await addPart(doc, P('outfits', `${L.outfit}.glb`), (n) => !(L.drop && L.drop.test(n)));
+  // art6: keep the full base body. The client wardrobe (client/src/game/characterOutfit.ts) builds the clothes as
+  // skinned shells from it and drops the skin under the cloth itself. (The male mesh name never matched the cut,
+  // so only the female body was being trimmed to a head.)
+  void keepAboveY;
+  await addPart(doc, P('outfits', `${L.outfit}.glb`), (n) => !(L.drop && L.drop.test(n)) && (!L.only || L.only.test(n)));
   for (const h of L.hair) await addPart(doc, P('hair', `${h}.glb`));
   for (const [m, c] of L.tints) tint(doc, m, c);
   tint(doc, 'MI_Hair_1', [0.16, 0.1, 0.06], 0.7); tint(doc, 'MI_Hair_2', [0.16, 0.1, 0.06], 0.7);
   await finish(doc, L.file);
 }
 
+if (only) process.exit(0);
 // Animation library: skeleton + selected clips, no mesh.
 const KEEP1 = ['Idle_Loop', 'Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop', 'Jump_Start', 'Jump_Loop', 'Jump_Land', 'Death01',
   'Pistol_Idle_Loop', 'Pistol_Aim_Neutral', 'Pistol_Aim_Up', 'Pistol_Aim_Down', 'Pistol_Shoot', 'Pistol_Reload',

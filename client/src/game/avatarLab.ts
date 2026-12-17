@@ -5,6 +5,8 @@
  */
 import * as THREE from 'three';
 import { createAvatar, type Avatar, type AvatarPose } from './characterAvatar';
+import { stylePirate } from './pirates'; // art6
+import type { AssetKey } from '../assets/manifest'; // art6
 
 interface LabEntry { label: string; pose: AvatarPose; anim?: (t: number, p: AvatarPose) => void; kick?: number; flinch?: boolean; }
 const EQ = ['smg', 'revolver', 'machete'];
@@ -31,6 +33,7 @@ export class AvatarLab {
   readonly root = new THREE.Group();
   private avs: { av: Avatar; e: LabEntry; pose: AvatarPose; base: THREE.Vector3 }[] = [];
   private t = 0;
+  private roles: [THREE.Object3D, string][] = []; // art6
   constructor(scene: THREE.Scene, private camera: THREE.PerspectiveCamera, params: URLSearchParams) {
     const O = new THREE.Vector3(-1800, 3, -1800);
     this.root.position.copy(O);
@@ -41,7 +44,12 @@ export class AvatarLab {
     const list = only ? only.split(',').map((i) => ENTRIES[+i]).filter(Boolean) : ENTRIES;
     const spacing = 1.6;
     list.forEach((e, i) => {
-      const av = createAvatar(2);
+      // art6: &ids=0,1,2,3 (castaway looks by player id), &key=char_pirate|char_pirate_captain|char_player_f, &role=gunner
+      const ids = params.get('ids')?.split(',').map(Number);
+      const key = (params.get('key') ?? undefined) as AssetKey | undefined;
+      const av = createAvatar(ids ? ids[i % ids.length] : 2, key ?? (ids ? undefined : 'char_player'));
+      const roles = params.get('role')?.split(',');
+      if (roles) this.roles.push([av.object3d, roles[i % roles.length]]);
       const base = new THREE.Vector3((i - (list.length - 1) / 2) * spacing, 0, 0);
       av.object3d.position.copy(base).add(O);
       this.root.parent!.add(av.object3d);
@@ -57,6 +65,7 @@ export class AvatarLab {
   }
   /** Fixed steps (software-GL frames are slow: keep cross-fades and loops progressing between screenshots). */
   update(_dt: number): void {
+    for (const [o, r] of this.roles) stylePirate(o, r, this.t + 10); // art6
     for (let i = 0; i < 6; i++) this.step(1 / 30);
   }
   private step(dt: number): void {
