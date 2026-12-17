@@ -177,23 +177,34 @@ function placeChild(o: THREE.Object3D, st: { x: number; y: number; z: number; ya
 }
 
 // ───────────────────────── fog dome (warded) ─────────────────────────
+/**
+ * Raid ward: a thin fresnel shell, nearly clear face-on, a faint shimmer at the silhouette and a soft band where it
+ * meets the ground. `uFade` hides it beyond ~80 m from its edge (110 m by boat), so the homesteads of others never
+ * hang milky domes on the horizon.
+ */
 const domeMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
-  uniforms: { uT: { value: 0 }, uCol: { value: new THREE.Color(0xc9d6d8) } },
+  uniforms: { uT: { value: 0 }, uFade: { value: 0 }, uCol: { value: new THREE.Color(0xb8ccd0) } },
   vertexShader: `varying vec3 vN; varying vec3 vW; varying vec3 vV;
     void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
-  fragmentShader: `uniform float uT; uniform vec3 uCol; varying vec3 vN; varying vec3 vW; varying vec3 vV;
+  fragmentShader: `uniform float uT; uniform float uFade; uniform vec3 uCol; varying vec3 vN; varying vec3 vW; varying vec3 vV;
     float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
     void main() {
-      float fres = pow(1.0 - abs(dot(normalize(vN), vV)), 2.2);
+      float fres = pow(1.0 - abs(dot(normalize(vN), vV)), 3.0);
       vec2 q = vec2(atan(vN.z, vN.x) * 6.0, vW.y * 0.12);
       float swirl = n(q * 1.6 + vec2(uT * 0.05, -uT * 0.11)) * 0.6 + n(q * 4.0 - uT * 0.07) * 0.4;
-      float base = smoothstep(0.0, 6.0, vW.y) * 0.25 + 0.2;
-      float a = clamp(0.16 + fres * 0.55 + swirl * 0.22 - (1.0 - smoothstep(-1.0, 3.0, vW.y)) * 0.1, 0.0, 0.85) * (0.75 + base);
-      gl_FragColor = vec4(uCol * (0.85 + swirl * 0.25), a);
+      float foot = (1.0 - smoothstep(0.0, 2.5, vW.y)) * smoothstep(-1.5, 0.0, vW.y);
+      float a = (0.025 + fres * (0.28 + swirl * 0.18) + foot * 0.12) * uFade;
+      gl_FragColor = vec4(uCol * (0.9 + swirl * 0.2), clamp(a, 0.0, 0.4));
     }`,
 });
+/** Ward opacity seen from `d` metres away from the dome's edge. */
+export function wardFade(edgeDist: number, onBoat: boolean): number {
+  const far = onBoat ? 110 : 80, near = 20;
+  const t = Math.min(1, Math.max(0, (far - edgeDist) / (far - near)));
+  return t * t * (3 - 2 * t);
+}
 
 interface HomeView { L: BaseLayout; parts: THREE.Group | null; key: string; dome: THREE.Mesh | null; beacon: THREE.PointLight | null; beaconMesh: THREE.Mesh | null; }
 
@@ -239,8 +250,8 @@ export class BaseWorldView {
       const warded = !b.online;
       if (warded && !hv.dome) {
         const geo = new THREE.SphereGeometry(RAID.WARD_R, 48, 20, 0, Math.PI * 2, 0, Math.PI / 2);
-        hv.dome = new THREE.Mesh(geo, domeMat); hv.dome.position.set(hv.L.cx, -2, hv.L.cz); hv.dome.renderOrder = 5; this.root.add(hv.dome);
-      } else if (!warded && hv.dome) { hv.dome.geometry.dispose(); hv.dome.removeFromParent(); hv.dome = null; }
+        hv.dome = new THREE.Mesh(geo, domeMat.clone()); hv.dome.position.set(hv.L.cx, -2, hv.L.cz); hv.dome.renderOrder = 5; hv.dome.visible = false; this.root.add(hv.dome);
+      } else if (!warded && hv.dome) { hv.dome.geometry.dispose(); (hv.dome.material as THREE.Material).dispose(); hv.dome.removeFromParent(); hv.dome = null; }
       const raided = !!b.raid;
       if (raided && !hv.beacon) {
         hv.beacon = new THREE.PointLight(0xff3a1a, 0, 40, 1.6); hv.beacon.position.set(hv.L.horn[0], hv.L.horn[1] + 0.6, hv.L.horn[2]); this.root.add(hv.beacon);
@@ -249,9 +260,15 @@ export class BaseWorldView {
     }
   }
 
-  /** Per frame: dome swirl, raid beacons, bench sparks (`craftingAt` = your bench while a job runs). */
-  update(dt: number, craftingAt: { x: number; y: number; z: number } | null): void {
-    this.t += dt; domeMat.uniforms.uT.value = this.t;
+  /** Per frame: dome swirl + distance fade (`viewer` = the local player), raid beacons, bench sparks (`craftingAt` = your bench while a job runs). */
+  update(dt: number, craftingAt: { x: number; y: number; z: number } | null, viewer?: { x: number; z: number }, onBoat = false): void {
+    this.t += dt;
+    for (const hv of this.homes.values()) {
+      if (!hv.dome) continue;
+      const edge = viewer ? Math.hypot(viewer.x - hv.L.cx, viewer.z - hv.L.cz) - RAID.WARD_R : 1e9;
+      const f = wardFade(edge, onBoat); const u = (hv.dome.material as THREE.ShaderMaterial).uniforms;
+      u.uT.value = this.t; u.uFade.value = f; hv.dome.visible = f > 0.01;
+    }
     for (const hv of this.homes.values()) if (hv.beacon) { const on = Math.sin(this.t * 7) > 0; hv.beacon.intensity = on ? 60 : 6; (hv.beaconMesh!.material as THREE.MeshBasicMaterial).color.setHex(on ? 0xff5a30 : 0x401008); }
     const pos = this.sparks.geometry.getAttribute('position') as THREE.BufferAttribute; const a = pos.array as Float32Array;
     const n = this.sparkLife.length;

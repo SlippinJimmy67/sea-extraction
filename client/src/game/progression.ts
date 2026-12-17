@@ -123,7 +123,7 @@ export class ProgressionClient {
     // Crafting job: sparks + hammer ticks at your bench.
     const job = net.prog?.job; const L = baseLayout(net.home);
     const craftingHere = !!job && !!L && p.distanceTo(new THREE.Vector3(L.bench.x, L.bench.y, L.bench.z)) < 7;
-    this.world.update(dt, craftingHere && L ? L.bench : null);
+    this.world.update(dt, craftingHere && L ? L.bench : null, p, onBoat);
     audio.craftLoop(craftingHere && L ? L.bench : null); // polish5: saw / hammer / sparks loop at the bench
     this.bench.tick();
     // HUD layer.
