@@ -381,50 +381,88 @@ export function palisade() {
   return m;
 }
 /**
- * One filled sandbag (~0.6 x 0.22 x 0.38): a pillow whose top sags into the course below, flattened where it bears,
- * pinched corners where the sack is folded / tied, and a lumpy fill. Every bag is its own shape (seeded).
+ * One filled sandbag (vis7): a pillow whose top slumps into the course below and whose bottom takes the shape of the
+ * bags it bears on (a ridge where two lower bags meet), a sewn side seam (a groove round the girth), a folded end and
+ * a gathered, tied end with a short ear of loose cloth. Every bag has its own size, fill and slump (seeded).
+ * `len` scales the length (half bags at the ends of a course), `slump` 0..1 flattens and spreads a top-course bag.
  */
-function sandbag(r) {
-  const L = 0.3 * (0.92 + r() * 0.16), H = 0.095 * (0.85 + r() * 0.3), W = 0.2 * (0.9 + r() * 0.18);
-  const g = new THREE.SphereGeometry(1, 14, 9); const p = g.getAttribute('position');
-  const lump = [r() * 6, r() * 6, r() * 6]; const tie = r() < 0.5 ? 1 : -1; const slump = (r() - 0.5) * 0.5;
+function sandbag(r, len = 1, slump = 0) {
+  const L = 0.29 * len * (0.9 + r() * 0.2), H = 0.095 * (0.82 + r() * 0.3) * (1 - slump * 0.3), W = 0.19 * (0.88 + r() * 0.2) * (1 + slump * 0.12);
+  const g = new THREE.SphereGeometry(1, 16, 10); const p = g.getAttribute('position');
+  const lump = [r() * 6, r() * 6, r() * 6]; const tie = r() < 0.5 ? 1 : -1; const tilt = (r() - 0.5) * 0.5;
+  const ridge = (r() - 0.5) * 0.6; // where the two bags below meet (bag-local x)
   for (let k = 0; k < p.count; k++) {
     let x = p.getX(k), y = p.getY(k), z = p.getZ(k);
-    // squarish pillow: push the sides out toward a rounded box
     const sq = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e);
-    x = sq(x, 0.35); z = sq(z, 0.4); // packed bags are boxy: flat ends and sides pressed against their neighbours
-    y = sq(Math.max(-0.7, Math.min(0.85, y)), 0.7); // flat bottom (bears on the course below), fuller top
-    const ex = Math.abs(x); // the folded end is squarer, the tied end pinches a little
-    const pinch = 1 - (x * tie > 0 ? 0.22 : 0.08) * Math.pow(ex, 5);
+    x = sq(x, 0.38); z = sq(z, 0.42);
+    y = sq(Math.max(-0.72, Math.min(0.86, y)), 0.7);
+    const ex = Math.abs(x);
+    // folded end square, tied end gathered hard into a neck
+    const tied = x * tie > 0; const pinch = 1 - (tied ? 0.45 : 0.1) * Math.pow(ex, tied ? 4 : 6);
     y *= pinch; z *= pinch;
-    y -= 0.22 * (1 - x * x) * Math.max(0, y); // sag along the middle of the top
-    const n = Math.sin(x * 3.1 + lump[0]) * Math.sin(z * 2.7 + lump[1]) * Math.sin(y * 2.3 + lump[2]);
-    const f = 1 + n * 0.06;
-    p.setXYZ(k, x * L * f, y * H * f + slump * x * H * 0.4, z * W * f);
+    // slumped top: the fill settles toward the middle and the far side, the top goes flat and wide
+    y -= (0.26 + slump * 0.35) * (1 - x * x) * Math.max(0, y);
+    z *= 1 + slump * 0.18 * Math.max(0, -y + 0.3);
+    // bearing: the underside presses down into the gap between the two bags below (ridge)
+    if (y < 0) y += 0.16 * Math.exp(-Math.pow((x - ridge) / 0.22, 2)) * -y;
+    // sewn side seam: a shallow groove round the girth at mid height
+    const seam = Math.exp(-Math.pow(y / 0.07, 2)) * Math.max(0, Math.abs(z) - 0.6);
+    z *= 1 - seam * 0.1; x *= 1 - seam * 0.015;
+    const n = Math.sin(x * 3.1 + lump[0]) * Math.sin(z * 2.7 + lump[1]) * Math.sin(y * 2.3 + lump[2]) + 0.4 * Math.sin(x * 9 + z * 7 + lump[2]) * Math.sin(z * 8 - y * 5);
+    const f = 1 + n * 0.05;
+    p.setXYZ(k, x * L * f, y * H * f + tilt * x * H * 0.45, z * W * f);
   }
   g.computeVertexNormals();
-  return g;
+  // the tied ear: a flattened, splayed tuft of loose cloth beyond the neck
+  const ear = new THREE.ConeGeometry(0.055, 0.09, 7, 1, true); ear.rotateZ(tie > 0 ? Math.PI / 2 : -Math.PI / 2);
+  ear.scale(1, 0.55, 1.25); ear.translate(tie * (L + 0.03), 0.004 + tilt * tie * H * 0.4, 0);
+  return [g, ear];
 }
 
-/** Sandbag wall: 3 m (x), four courses (~0.9 tall), 0.7 deep: running bond, every bag turned, sized and seated differently. */
+/**
+ * Sandbag wall (vis7): 3 m (x), four courses (~0.9 tall), 0.7 deep. Running bond with half bags at the course ends,
+ * a header course (bags turned across the wall) tying the two skins together, every bag a different size, yaw and
+ * seat; the top course slumps (flatter, spread, a couple rolled toward the face), one bag is missing and one has
+ * fallen at the foot. Three cloth tones (fresh, sun-bleached, wet/old) so the wall isn't one loaf colour.
+ */
 export function sandbagWall() {
   const m = new Model('sandbag_wall'); const r = rng(31);
+  const tone = () => { const t = r(); return t < 0.45 ? 'sandbag' : t < 0.75 ? 'sandbag_bleached' : 'sandbag_old'; };
+  const put = (x, y, z, yaw, len, slump, roll = 0, pitch = 0) => {
+    const [g, ear] = sandbag(r, len, slump); const mt = tone();
+    const M = T([x, y, z], [pitch + (r() - 0.5) * 0.08, yaw, roll + (r() - 0.5) * 0.1], 1);
+    m.add(g, mt, M); m.add(ear, mt, M);
+  };
   let y = 0;
   for (let row = 0; row < 4; row++) {
-    const top = row === 3; const n = top ? 4 : 5; const off = row % 2 ? 0.3 : 0;
-    const rowH = 0.2 + r() * 0.03;
-    for (let i = 0; i < n; i++) {
-      if (top && r() < 0.2) continue; // a gap in the top course
-      const x = -1.2 + off + i * 0.6 + (r() - 0.5) * 0.12; if (x > 1.35) continue;
-      for (const zz of top ? [0] : [-0.17, 0.17]) { // two bags deep below the top course
-        const sc = 0.92 + r() * 0.16;
-        const g = sandbag(r);
-        m.add(g, 'sandbag', T([x + (r() - 0.5) * 0.05, y + 0.1 * sc + (r() - 0.5) * 0.02, zz + (r() - 0.5) * 0.06 - row * 0.025],
-          [(r() - 0.5) * 0.12, (r() - 0.5) * 0.35 + (r() < 0.15 ? Math.PI / 2 * 0.25 : 0), (r() - 0.5) * 0.12], sc));
+    const top = row === 3, header = row === 1;
+    const rowH = (top ? 0.17 : 0.2) + r() * 0.03;
+    const yc = y + 0.1 + (r() - 0.5) * 0.015;
+    if (header) {
+      // bags across the wall: 0.6 long spans both skins
+      for (let x = -1.3 + r() * 0.06; x < 1.35; x += 0.4 + r() * 0.05) put(x, yc, -row * 0.025 + (r() - 0.5) * 0.05, Math.PI / 2 + (r() - 0.5) * 0.18, 1.05, 0.05);
+    } else {
+      const zs = top ? [0.02] : [-0.17, 0.17];
+      for (const zz of zs) {
+        const off = (row % 2 ? 0.3 : 0) + (zz > 0 ? 0.12 : 0);
+        let x = -1.5 + off * 0.5;
+        let first = true;
+        while (x < 1.45) {
+          const half = first && off > 0.05;
+          let len = half ? 0.55 : 0.95 + r() * 0.15; if (x + 0.6 * len > 1.52) len = Math.max(0.45, (1.52 - x) / 0.6); // half bag closes the course
+          const bl = 0.6 * len;
+          const cx = x + bl / 2; x += bl + 0.01 + r() * 0.03; first = false;
+          if (cx > 1.42) break;
+          if (top && r() < 0.14) continue; // a gap in the top course
+          const roll = top && r() < 0.3 ? (r() < 0.5 ? 0.22 : -0.18) : 0; // slumped toward the face / back
+          put(cx + (r() - 0.5) * 0.04, yc + (top ? -0.01 : 0), zz + (r() - 0.5) * 0.07 - row * 0.025, (r() - 0.5) * 0.24 + (r() < 0.1 ? 0.35 : 0), len, top ? 0.6 + r() * 0.3 : 0.1 * r(), roll);
+        }
       }
     }
     y += rowH;
   }
+  // a bag that came off the top and lies at the foot, half on its side
+  put(0.65, 0.09, 0.44, 0.35, 0.95, 0.3, 0.3, 0.05);
   return m;
 }
 /**
