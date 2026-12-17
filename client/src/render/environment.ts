@@ -190,6 +190,10 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     const U = post.atmosphere.uniforms;
     U.get('uExposure')!.value = 0.92 * (1 + 0.8 * caveK);
     U.get('uFogDensity')!.value = 0.0003 * (1 - caveK);
+    // deep underground the sun only reaches the rock through baked visibility: stop re-rendering the sun's shadow map
+    // (it is most of the frame's triangles there); it resumes, and refreshes, on the way out
+    const freeze = caveK > 0.85;
+    if (freeze !== !renderer.shadowMap.autoUpdate) { renderer.shadowMap.autoUpdate = !freeze; renderer.shadowMap.needsUpdate = true; }
   }
 
   function applyQuality() {

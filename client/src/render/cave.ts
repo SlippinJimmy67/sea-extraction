@@ -61,14 +61,28 @@ function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('#include <map_fragment>', `
         vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
         float s = 1.0 / 3.2;
-        vec2 warp = vec2(0.0, sin(vRW.x * 0.19 + vRW.z * 0.15) * 0.4 + sin(vRW.y * 0.11 + vRW.x * 0.13 - vRW.z * 0.07) * 0.3);
+        vec2 warp = vec2(0.0, sin(vRW.x * 0.07 + vRW.z * 0.05) * 0.5 + sin(vRW.y * 0.05 + vRW.x * 0.04 - vRW.z * 0.03) * 0.4);
         vec2 ux = vRW.zy * s + warp, uy = vRW.xz * s, uz = vRW.xy * s + warp;
         vec3 c = texture2D(tRD, ux).rgb * tw.x + texture2D(tRD, uy).rgb * tw.y + texture2D(tRD, uz).rgb * tw.z;
+        // a second, coarser octave (rotated) so the strata don't tile into regular waves on the big walls
+        vec2 rx = mat2(0.8, -0.6, 0.6, 0.8) * (ux * 0.29), rz = mat2(0.8, -0.6, 0.6, 0.8) * (uz * 0.29);
+        vec3 c2 = texture2D(tRD, rx).rgb * tw.x + texture2D(tRD, uy * 0.29).rgb * tw.y + texture2D(tRD, rz).rgb * tw.z;
+        c = mix(c, c2, 0.5);
         float big = texture2D(tRD, vRW.xz * 0.013 + vRW.y * 0.006).g;
         c *= 0.75 + 0.5 * big;
         float rl = dot(c, vec3(0.3, 0.59, 0.11));
         // cave limestone / basalt: desaturated, cool, a little ochre in the low-frequency field
         c = mix(vec3(rl), c, 0.35) * mix(vec3(0.78, 0.8, 0.84), vec3(0.95, 0.86, 0.72), smoothstep(0.35, 0.75, big)) * 1.45;
+        // near the mouths (open to the sky) match the terrain's cliff rock (terrain.ts): coarser, warmer, not lifted
+        float openK = smoothstep(0.3, 0.85, vAux.y);
+        if (openK > 0.0) {
+          vec2 tx = vRW.zy / 7.0, ty = vRW.xz / 7.0, tz = vRW.xy / 7.0;
+          vec3 cT = texture2D(tRD, tx).rgb * tw.x + texture2D(tRD, ty).rgb * tw.y + texture2D(tRD, tz).rgb * tw.z;
+          vec3 cT2 = texture2D(tRD, tx * 0.31).rgb * tw.x + texture2D(tRD, ty * 0.31).rgb * tw.y + texture2D(tRD, tz * 0.31).rgb * tw.z;
+          cT = mix(cT, cT2, 0.45); float lt = dot(cT, vec3(0.3, 0.59, 0.11));
+          cT = mix(vec3(lt), cT, 0.44) * vec3(0.92, 0.87, 0.8) * 0.72;
+          c = mix(c, cT, openK);
+        }
         vec3 nx = texture2D(tRN, ux).xyz * 2.0 - 1.0, ny = texture2D(tRN, uy).xyz * 2.0 - 1.0, nz = texture2D(tRN, uz).xyz * 2.0 - 1.0;
         nx = vec3(nx.xy + N.zy, abs(nx.z) * N.x); ny = vec3(ny.xy + N.xz, abs(ny.z) * N.y); nz = vec3(nz.xy + N.xy, abs(nz.z) * N.z);
         gRockN = normalize(nx.zyx * tw.x + ny.xzy * tw.y + nz.xyz * tw.z);
@@ -317,13 +331,13 @@ function mergeGeos(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
 function buildGlow(group: THREE.Group): void {
   // fungus: clusters of small caps on the damp wall feet (emissive, one instanced draw)
   const cap = new THREE.SphereGeometry(1, 7, 4, 0, Math.PI * 2, 0, Math.PI / 2);
-  const mat = new THREE.MeshStandardMaterial({ color: 0x1a2a28, emissive: 0x3fe0c0, emissiveIntensity: 1.6, roughness: 0.6 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0x1a2a28, emissive: 0x22b89a, emissiveIntensity: 0.75, roughness: 0.6 });
   const R = rnd(7); const mats: THREE.Matrix4[] = [];
   for (const [x, y, z, s] of CAVE_FUNGI) {
-    const n = 4 + Math.floor(R() * 6);
+    const n = 10 + Math.floor(R() * 12); // a tight colony, small caps crowding the wall foot
     for (let k = 0; k < n; k++) {
-      const a = R() * Math.PI * 2, r = R() * s; const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
-      const sc = 0.04 + R() * 0.08; const py = Math.max(caveFloor(px, pz), y) + R() * 0.3;
+      const a = R() * Math.PI * 2, r = Math.pow(R(), 1.6) * s * 0.6; const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
+      const sc = 0.025 + R() * R() * 0.07; const py = Math.max(caveFloor(px, pz), y) + R() * 0.08;
       mats.push(new THREE.Matrix4().compose(new THREE.Vector3(px, py, pz), new THREE.Quaternion().setFromEuler(new THREE.Euler((R() - 0.5) * 0.6, R() * 6, (R() - 0.5) * 0.6)), new THREE.Vector3(sc, sc * 0.6, sc)));
     }
   }

@@ -41,6 +41,9 @@ declare global { interface Window { __ready?: boolean; __game?: Game | null; } }
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui') as HTMLDivElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+// cave4: ?worldStats also logs whole-frame draw calls / triangles (renderer.info summed over the post passes)
+const frameStats = new URLSearchParams(location.search).has('worldStats'); let frameStatT = 0;
+if (frameStats) renderer.info.autoReset = false;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 
@@ -219,7 +222,12 @@ renderer.setAnimationLoop((now) => {
   avatarLab?.update(dt);
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
+  if (frameStats) renderer.info.reset(); // cave4: whole-frame counts (all post passes)
   env.render(camera);
+  if (frameStats && performance.now() - frameStatT > 1500) { // cave4
+    frameStatT = performance.now(); const r = renderer.info.render;
+    console.info('[frame stats]', JSON.stringify({ calls: r.calls, tris: r.triangles, cave: world.caveStats(), caveK: +world.caveFactor.toFixed(2), cam: camera.position.toArray().map((v) => +v.toFixed(1)) }));
+  }
   audio.update(dt, camera, game);
   if (firstFrame && booted) {
     firstFrame = false;

@@ -126,13 +126,15 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
       const [sl] = slopeAt(x, z); if (sl > 0.95) return;
       const forest = n.fbm(x * 0.012 + seed, z * 0.012 - seed, 3);
       let p = 0;
-      if (kind === 'hollow') p = (0.5 + 0.8 * s.jungle) * smoothstep(-0.55, 0.0, forest) * smoothstep(8, 22, s.shore) * (1 - smoothstep(0.6, 0.9, sl));
+      if (kind === 'hollow') p = (0.5 + 0.8 * s.jungle) * smoothstep(-0.3, 0.15, forest) * smoothstep(8, 22, s.shore) * (1 - smoothstep(0.6, 0.9, sl)); // cave4: glades break the canopy
       else if (kind === 'fort') p = 0.5 * smoothstep(0.05, 0.35, forest) * smoothstep(12, 30, s.shore);
       else if (kind === 'village') p = 0.4 * smoothstep(0.1, 0.4, forest) * smoothstep(8, 20, s.shore);
       else if (kind === 'homestead') p = 0.6 * smoothstep(0.15, 0.45, forest) * smoothstep(10, 18, s.shore);
       if (r[2] > p) return;
       if (blocked(x, z, 4)) return;
-      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, 0.62 + r[4] * 0.62 + (kind === 'hollow' ? 0.08 : 0) + (r[2] < p * 0.1 ? 0.4 : 0), r[3], h - 0.15); // a few emergent giants break the canopy line
+      // cave4: the Hollow's canopy mixes in tall palms and a wider spread of crown sizes (no single hedge line)
+      if (kind === 'hollow' && (r[3] * 7.31) % 1 < 0.22) { add(c, 'palm', x, z, r[4] * Math.PI * 2, 0.95 + r[4] * 0.5, r[3]); return; }
+      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, (kind === 'hollow' ? 0.5 + r[4] * 0.85 : 0.62 + r[4] * 0.62) + (r[2] < p * (kind === 'hollow' ? 0.16 : 0.1) ? 0.4 : 0), r[3], h - 0.15); // a few emergent giants break the canopy line
     });
   }
 
