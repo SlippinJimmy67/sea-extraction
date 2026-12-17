@@ -65,6 +65,101 @@ export function stiltHouse() {
   return m;
 }
 
+/**
+ * Stilt-house variants (same footprint, floor height and door as stilt_house, so they share its collider template):
+ *  b: shed roof sloping to the back + a lean-to store on the east side, brown/teal boards, missing boards, laundry line
+ *  c: steep gable with patched sheets, red-oxide + white boards, a hanging net, shutters, sagging porch rail
+ */
+export function stiltHouseVariant(v) {
+  const m = new Model(`stilt_house_${v}`); const W = 4.2, D = 3.6, H = 2.4, F = 2.6; const r = rng(v === 'b' ? 11 : 23);
+  for (const x of [-1, 0, 1]) for (const z of [-1, 1]) m.add(cyl(0.12 + r() * 0.03, F + 0.3, 8), 'driftwood', T([x * (W / 2 - 0.15) + (r() - 0.5) * 0.08, (F + 0.3) / 2 - 0.3, z * (D / 2 - 0.15)], [(r() - 0.5) * 0.06, 0, (r() - 0.5) * 0.06]));
+  for (const z of [-1, 1]) m.add(beam([-W / 2, 0.6, z * (D / 2 - 0.15)], [W / 2, F - 0.3, z * (D / 2 - 0.15)], 0.08), 'wood');
+  m.add(box(W, 0.08, D + 1.6), v === 'b' ? 'planks_brown' : 'planks_grey', T([0, F, 0.8]), { uvRot: true });
+  for (const x of [-1, 1]) m.add(cyl(0.1, F, 8), 'driftwood', T([x * (W / 2 - 0.15), F / 2, D / 2 + 1.45]));
+  const y0 = F + 0.04;
+  const front = v === 'b' ? 'planks_brown' : 'planks_white', side = v === 'b' ? 'planks_teal' : 'red_oxide';
+  boardWall(m, W, H, front, T([0, y0, D / 2]), [[-0.4, 0.4, 0, 1.95], [-1.7, -0.9, 0.9, 1.6], ...(v === 'b' ? [[1.3, 1.55, 0.2, 1.1]] : [])], 0.2, r);
+  boardWall(m, W, v === 'b' ? H - 0.5 : H, front, T([0, y0, -D / 2]), [[0.6, 1.4, 0.9, 1.6], ...(v === 'c' ? [[-1.9, -1.65, 1.3, 2.2]] : [])], 0.2, r);
+  boardWall(m, D, H - (v === 'b' ? 0.25 : 0), side, T([W / 2, y0, 0], [0, Math.PI / 2, 0]), [[-0.4, 0.4, 0.9, 1.6]], 0.2, r);
+  boardWall(m, D, H - (v === 'b' ? 0.25 : 0), side, T([-W / 2, y0, 0], [0, Math.PI / 2, 0]), [], 0.2, r);
+  if (v === 'b') {
+    // single-pitch roof falling to the back, a sheet slipped askew
+    const rise = 0.8, len = Math.hypot(D + 0.8, rise), ang = Math.atan2(rise, D + 0.8);
+    m.add(box(W + 0.5, 0.03, len), 'corrugated_rust', T([0, y0 + H - 0.1, 0], [-ang, 0, 0]));
+    m.add(box(1.1, 0.03, 1.6), 'corrugated', T([1.2, y0 + H + 0.32, 0.6], [-ang - 0.05, 0.12, 0.04]));
+    for (const x of [-1, 1]) m.add(extrude([[-D / 2, 0], [D / 2, 0], [D / 2, 0.05], [-D / 2, rise]], 0.03), side, T([x * W / 2, y0 + H - 0.25, 0], [0, Math.PI / 2, 0]));
+    // lean-to store on the east side: posts, plank walls, low shed roof
+    const lx = W / 2 + 0.75;
+    for (const z of [-1, 1]) m.add(cyl(0.08, F + 1.9, 6), 'driftwood', T([lx + 0.6, (F + 1.9) / 2 - 0.3, z * 1.2]));
+    m.add(box(1.5, 0.06, 2.6), 'planks_grey', T([lx, F - 0.05, 0]));
+    boardWall(m, 2.6, 1.6, 'planks_grey', T([lx + 0.72, F, 0], [0, Math.PI / 2, 0]), [[-0.3, 0.5, 0.2, 1.0]], 0.22, r);
+    m.add(box(1.8, 0.025, 2.9), 'corrugated_rust', T([lx + 0.1, F + 1.75, 0], [0, 0, -0.28]));
+    // laundry line across the porch
+    m.add(pipe([-W / 2 + 0.1, F + 1.9, D / 2 + 1.45], [W / 2 - 0.1, F + 1.85, D / 2 + 1.45], 0.006), 'rope');
+    for (const [x, w, mat] of [[-1.2, 0.5, 'canvas'], [-0.5, 0.4, 'sackcloth'], [0.6, 0.6, 'canvas']]) m.add(box(w, 0.6, 0.01), mat, T([x, F + 1.55, D / 2 + 1.45], [0, 0, (r() - 0.5) * 0.08]));
+  } else {
+    // steep gable, one roof side patched with a mismatched sheet, ridge cap
+    const rise = 1.8, half = W / 2 + 0.3, len = Math.hypot(half, rise), ang = Math.atan2(rise, half);
+    for (const sd of [-1, 1]) m.add(box(len, 0.03, D + 0.7), 'corrugated_rust', T([sd * half / 2, y0 + H + rise / 2, 0], [0, 0, -sd * ang]));
+    m.add(box(1.3, 0.035, 1.4), 'sheet_rust', T([-half / 2 - 0.1, y0 + H + rise / 2 + 0.03, -0.4], [0, 0.08, ang]));
+    m.add(box(0.25, 0.05, D + 0.8), 'metal_dark', T([0, y0 + H + rise + 0.02, 0]));
+    for (const z of [-1, 1]) m.add(extrude([[-W / 2, 0], [W / 2, 0], [0, rise]], 0.03), 'planks_white', T([0, y0 + H, z * D / 2]));
+    // shutters (one hanging off a hinge), net drying on the side wall
+    m.add(box(0.42, 0.72, 0.03), 'planks_teal', T([-2.15, y0 + 1.25, D / 2 + 0.05], [0, 0.4, 0]));
+    m.add(box(0.42, 0.72, 0.03), 'planks_teal', T([-0.7, y0 + 1.1, D / 2 + 0.12], [0.1, -0.9, 0.35]));
+    for (let i = 0; i < 6; i++) m.add(box(0.02, 1.4 - i * 0.12, 0.01), 'net', T([-W / 2 - 0.03, y0 + 1.3 - i * 0.04, -1.2 + i * 0.35], [0, Math.PI / 2, (r() - 0.5) * 0.1]));
+    m.add(box(0.02, 0.02, 2.0), 'net', T([-W / 2 - 0.04, y0 + 2.0, -0.35]));
+    m.add(box(0.015, 1.0, 1.9), 'net', T([-W / 2 - 0.04, y0 + 1.45, -0.35], [0, 0, 0.04]));
+  }
+  // porch rail (c: sagging, a rail broken off), ladder down to the water
+  for (const x of [-1, 1]) m.add(box(0.06, 0.9, 1.5), 'wood', T([x * (W / 2 - 0.05), F + 0.5, D / 2 + 0.8], v === 'c' && x > 0 ? [0.12, 0, 0.18] : [0, 0, 0]));
+  m.add(box(W - 1.2, 0.06, 0.06), 'wood', T([-0.6, F + 0.9, D / 2 + 1.55], [0, 0, v === 'c' ? -0.06 : 0.02]));
+  for (const x of [1.25, 1.75]) m.add(box(0.06, F + 0.4, 0.06), 'wood', T([x, (F + 0.4) / 2 - 0.3, D / 2 + 1.75], [deg(-8), 0, 0]));
+  for (let i = 0; i < 8; i++) { if (v === 'b' && i === 3) continue; m.add(box(0.5, 0.04, 0.05), 'wood', T([1.5, 0.0 + i * 0.33, D / 2 + 1.75 + Math.sin(deg(8)) * (1.3 - i * 0.33)], [0, 0, (r() - 0.5) * 0.1])); }
+  m.add(torus(0.22, 0.04, 6, 14), 'rope', T([-1.6, F + 0.6, D / 2 + 1.58]));
+  m.marker('door', [0, F, D / 2 + 0.5]).marker('ladder', [1.5, 0, D / 2 + 1.9]);
+  return m;
+}
+
+/** Saltmarsh landmark: timber water tower (~17 m) with a radio mast, readable from the sea. Origin = base centre. */
+export function waterTower() {
+  const m = new Model('water_tower'); const r = rng(41); const Hl = 11; const spread = 2.6, top = 1.6;
+  const legs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (const [x, z] of legs) {
+    m.add(beam([x * spread, 0, z * spread], [x * top, Hl, z * top], 0.22), 'wood');
+    m.add(box(0.7, 0.5, 0.7), 'stone', T([x * spread, 0.15, z * spread]));
+  }
+  // cross bracing on each face, three bays (one brace missing)
+  for (let f = 0; f < 4; f++) {
+    const [ax, az] = legs[f], [bx, bz] = legs[(f + 1) % 4];
+    for (let k = 0; k < 3; k++) {
+      if (f === 2 && k === 1) continue;
+      const y0 = 0.6 + k * 3.4, y1 = y0 + 3.4; const s0 = spread + (top - spread) * (y0 / Hl), s1 = spread + (top - spread) * (y1 / Hl);
+      m.add(beam([ax * s0, y0, az * s0], [bx * s1, y1, bz * s1], 0.09), 'wood');
+      m.add(beam([bx * s0, y0, bz * s0], [ax * s1, y1, az * s1], 0.09), 'driftwood');
+      m.add(beam([ax * s1, y1, az * s1], [bx * s1, y1, bz * s1], 0.1), 'wood');
+    }
+  }
+  // deck + tank (staves with iron hoops) + conical roof
+  m.add(box(4.4, 0.18, 4.4), 'planks_grey', T([0, Hl + 0.1, 0]), { uvRot: true });
+  m.add(cyl(2.0, 3.4, 20), 'planks_brown', T([0, Hl + 1.9, 0]));
+  for (const y of [0.4, 1.4, 2.4, 3.2]) m.add(torus(2.03, 0.035, 5, 28), 'metal_dark', T([0, Hl + 0.2 + y, 0], [Math.PI / 2, 0, 0]));
+  m.add(lathe([[0, 1.3], [2.25, 0], [2.25, -0.06], [0, 1.24]], 20), 'corrugated_rust', T([0, Hl + 3.6, 0]));
+  // rail on the deck edge, ladder up one leg
+  for (const [x, z, w, d] of [[0, 2.15, 4.3, 0.05], [0, -2.15, 4.3, 0.05], [2.15, 0, 0.05, 4.3]]) m.add(box(w, 0.05, d), 'wood', T([x, Hl + 1.15, z]));
+  for (let i = 0; i < 4; i++) m.add(box(0.06, 1.0, 0.06), 'wood', T([-2.1 + i * 1.4, Hl + 0.7, 2.15]));
+  for (const x of [-0.25, 0.25]) m.add(box(0.06, Hl + 0.2, 0.06), 'wood', T([x, Hl / 2, -spread * 0.5 - 1.4], [deg(6), 0, 0]));
+  for (let i = 0; i < 30; i++) m.add(box(0.5, 0.04, 0.04), 'wood', T([0, 0.3 + i * 0.37, -spread * 0.5 - 1.4 + Math.sin(deg(6)) * (Hl / 2 - 0.3 - i * 0.37)]));
+  // radio mast: a lashed pole with cross-arm, wire stays and a dipole, red lamp on top
+  m.add(cyl(0.07, 6.5, 6), 'metal_rust', T([0.6, Hl + 3.6 + 3.25, 0.4], [0.03, 0, -0.04]));
+  m.add(box(1.6, 0.05, 0.05), 'metal_dark', T([0.6 + 0.2, Hl + 8.6, 0.4]));
+  for (const [x, z] of [[2.0, 1.8], [-1.6, 1.4], [0.8, -2.0]]) m.add(pipe([0.6, Hl + 9.4, 0.4], [x, Hl + 3.7, z], 0.008), 'rope');
+  m.add(sphere(0.09, 8, 6), 'lamp_glow', T([0.68, Hl + 10.0, 0.4]));
+  m.marker('light', [0.68, Hl + 10.0, 0.4]);
+  void r;
+  return m;
+}
+
 export function lighthouse() {
   const m = new Model('lighthouse'); const H = 16;
   m.add(cyl(3.2, 1.0, 20), 'stone_old', T([0, 0.5, 0])); // plinth

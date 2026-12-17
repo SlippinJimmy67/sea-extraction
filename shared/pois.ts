@@ -25,7 +25,7 @@ export interface PoiDef {
 }
 
 export interface PlacedPiece {
-  /** Manifest asset key, or '@arch' | '@stack' | '@outcrop' | '@rubble' | '@waterfall' | '@tunnel' (client-procedural). */
+  /** Manifest asset key, or '@arch' | '@stack' | '@outcrop' | '@rubble' | '@waterfall' | '@tunnel' | '@lamp' (client-procedural). */
   key: string;
   x: number; y: number; z: number;
   rotY: number;
@@ -79,6 +79,7 @@ const TEMPLATES: Record<string, Tpl> = {
     bx(-0.7, 1.38, 0.9, 0.07, 0.36, 2.5), bx(1.35, 1.38, 0.25, 0.07, 0.36, 2.5), bx(0, 0.2, 1.85, 1.85, 2.55, 2.95, true, 'metal')],
   stilt_house: [bx(0, 0.8, 2.1, 2.6, 2.5, 2.64, true), bx(0, -1.8, 2.1, 0.07, 2.64, 5.0), bx(-2.1, 0, 0.07, 1.8, 2.64, 5.0), bx(2.1, 0, 0.07, 1.8, 2.64, 5.0),
     bx(-1.25, 1.8, 0.85, 0.07, 2.64, 5.0), bx(1.25, 1.8, 0.85, 0.07, 2.64, 5.0), bx(0, 0, 2.45, 2.1, 5.0, 6.1, false, 'metal')],
+  water_tower: [cy(-2.6, -2.6, 0.35, 0, 11), cy(2.6, -2.6, 0.35, 0, 11), cy(2.6, 2.6, 0.35, 0, 11), cy(-2.6, 2.6, 0.35, 0, 11), bx(0, 0, 2.2, 2.2, 11, 11.2, true), cy(0, 0, 2.05, 11.2, 14.9)],
   lighthouse: [cy(0, 0, 3.2, 0, 1.0, true, 'stone'), cy(0, 0, 2.1, 1.0, 17.0, false, 'stone'), cy(0, 0, 2.3, 16.9, 17.25, true, 'metal'), cy(0, 0, 1.25, 17.25, 21.5, false, 'metal')],
   tower_wood: [bx(0, 0, 1.39, 1.39, 5.4, 5.55, true), bx(0, 1.39, 1.39, 0.06, 5.55, 6.6), bx(0, -1.39, 1.39, 0.06, 5.55, 6.6), bx(1.39, 0, 0.06, 1.39, 5.55, 6.6),
     bx(-1.39, -0.95, 0.06, 0.45, 5.55, 6.6), bx(-1.39, 0.95, 0.06, 0.45, 5.55, 6.6), cy(-1.35, -1.35, 0.13, 0, 5.4), cy(1.35, -1.35, 0.13, 0, 5.4), cy(-1.35, 1.35, 0.13, 0, 5.4), cy(1.35, 1.35, 0.13, 0, 5.4)],
@@ -140,10 +141,14 @@ const TEMPLATES: Record<string, Tpl> = {
   fence_wood: [bx(0, 0, 1.5, 0.07, 0, 1.15)], lantern_post: [cy(0, 0, 0.09, 0, 2.4)],
   mine_cart: [bx(0, 0, 0.5, 0.75, 0, 1.1, true, 'metal')],
   // client-procedural rocks: unit radius 1; stack unit height 2, outcrop 1, rubble 0.6
+  '@lamp': [], '@drift': [],
   '@stack': [cy(0, 0, 0.85, 0, 2.0, true, 'rock')], '@outcrop': [cy(0, 0, 0.8, 0, 1.0, true, 'rock')], '@rubble': [cy(0, 0, 0.9, 0, 0.6, true, 'rock')],
-  '@arch': [cy(-20, 0, 6.5, -6, 18, false, 'rock'), cy(20, 0, 6.5, -6, 18, false, 'rock')],
+  // sea arch legs: solid rock from the opening (|x| > 12.5) out to the cliffs, full height (see client archGeo)
+  '@arch': [bx(-24, 0, 11.5, 9, -7, 28, false, 'rock'), bx(24, 0, 11.5, 9, -7, 28, false, 'rock')],
   '@tunnel': [bx(-12, 0, 2.2, 21, -6, 20, false, 'rock'), bx(12, 0, 2.2, 21, -6, 20, false, 'rock')],
 };
+
+TEMPLATES.stilt_house_b = TEMPLATES.stilt_house; TEMPLATES.stilt_house_c = TEMPLATES.stilt_house;
 
 // ───────────────────────── outputs ─────────────────────────
 export const POIS: PoiDef[] = [];
@@ -315,7 +320,12 @@ function buildVillage(isl: IslandDef): void {
   addPoi('village', isl.name, isl.id, 2, 'village', ...S.w(0, 0));
   const D = 1.3; // boardwalk deck height
   let hk = 0;
-  const house = (lx: number, lz: number, r: number) => { const sc = [1, 1.12, 0.94, 1.06, 0.9][hk++ % 5]; const off = 3.4 * (sc - 1); S.put('stilt_house', lx - Math.sin(r) * off, lz - Math.cos(r) * off, r, { y: D - 2.64 * sc, s: sc }); };
+  // three hull/roof variants, five sizes, and nothing quite plumb: each house settles a little on its stilts
+  const HV = ['stilt_house', 'stilt_house_b', 'stilt_house_c', 'stilt_house_b', 'stilt_house', 'stilt_house_c', 'stilt_house_b'];
+  const house = (lx: number, lz: number, r: number) => {
+    const k = hk++; const sc = [1, 1.12, 0.94, 1.06, 0.9][k % 5]; const off = 3.4 * (sc - 1);
+    S.put(HV[k % HV.length], lx - Math.sin(r) * off, lz - Math.cos(r) * off, r + ((k * 37) % 7 - 3) * 0.012, { y: D - 2.64 * sc, s: sc, rx: ((k * 53) % 5 - 2) * 0.008, rz: ((k * 29) % 5 - 2) * 0.01 });
+  };
   // spine: village square (north shore) -> out over the lagoon
   S.run('boardwalk', [2, -2], [2, 22], 4, { y: D });
   // east & west arms along z = 22
@@ -330,6 +340,8 @@ function buildVillage(isl: IslandDef): void {
   // two older houses up on the north shore (floor reached by their ladders)
   const shore = (lx: number, lz: number, r: number) => { const p = S.put('stilt_house', lx, lz, r, { ground: 'min', dy: -0.25 }); S.ladder(...pointFrom(lx, lz, r, 1.5, 3.9), p.y, p.y + 2.64, r + Math.PI); return p.y + 2.64; };
   const fl1 = shore(-40, -14, 0.3); shore(46, -12, -0.4);
+  // landmark: the old water tower with its radio mast on the north shore, the village's silhouette from the sea
+  S.put('water_tower', -30, -33, 0.35);
   // lagoon end platform + moored boats
   S.put('boardwalk', -58.2, 22, 0, { y: D }); S.put('boardwalk', -58.2, 26, 0, { y: D });
   S.put('dinghy', -61.5, 25, 0.1, { y: -0.12, noCol: true }); S.put('dinghy', 6, 12, 0.05, { y: -0.12, noCol: true });
@@ -395,6 +407,24 @@ function buildFort(isl: IslandDef): void {
   // ramps up to the wall walks (inside faces)
   S.put('wall_stone_stairs', ...P(-5, H - 3.1), Math.PI / 2, { y: y0 - 0.2 });
   S.put('wall_stone_stairs', ...P(-H + 3.1, -11.6), Math.PI, { y: y0 - 0.2 });
+  // real treads on the wall-walk ramps: two flights of worn stone steps laid over each ramp (visual; the ramp collider
+  // under them is the walking surface)
+  for (const [sx, sz, r] of [[...P(-5, H - 3.1), Math.PI / 2], [...P(-H + 3.1, -11.6), Math.PI]] as [number, number, number][]) {
+    for (let k = 0; k < 2; k++) {
+      const lz = -7.41 + 5.31 * k;
+      S.put('stone_steps', sx + lz * Math.sin(r), sz + lz * Math.cos(r), r + Math.PI, { y: y0 - 0.2 + 3.75 * k - 0.04, s: 1.475, sy: 1.06, noCol: true, clear: 0 });
+    }
+  }
+  // the yard is a ruin people still use: fallen masonry along the wall feet, a cart and stacked stores for cover,
+  // a broken awning frame, scattered planks
+  for (const [dx, dz, sc, r] of [[-15.5, 8, 1.7, 0.4], [4.5, -16.2, 1.4, 1.9], [15.8, 14.5, 1.9, 2.7], [-6, -16.4, 1.2, 0.8], [-16, -4, 1.1, 3.6], [11, 16.5, 1.3, 5.0]] as [number, number, number, number][]) {
+    S.put('@rubble', ...P(dx, dz), r, { s: sc, y: y0 - 0.15 });
+  }
+  S.put('mine_cart', ...P(-3, 2.5), 0.65, { y: y0, rz: 0.08 });
+  S.put('crate_wood', ...P(4.5, -4), 0.3, { y: y0 }); S.put('crate_wood_small', ...P(4.4, -4.1), 1.1, { y: y0 + 0.46 }); S.put('crate_wood', ...P(5.6, -2.9), 1.6, { y: y0 });
+  S.put('barrel', ...P(-3.6, -14.2), 0, { y: y0 }); S.put('barrel', ...P(-2.8, -14.8), 0, { y: y0 }); S.put('oil_drum', ...P(-4.4, -15), 0, { y: y0, rz: 1.45, noCol: true });
+  S.put('timber_frame', ...P(-1.5, -7), 0.2, { y: y0, rz: 0.12 });
+  for (const [dx, dz, r] of [[6, 12.5, 0.4], [-10, 8.5, 2.2], [-1, -9, 1.2]] as [number, number, number][]) S.put('wreck_debris', ...P(dx, dz), r, { y: y0 + 0.02, noCol: true, clear: 0 });
   // courtyard: captain's quarters, powder store, barracks tarps, well-worn yard
   S.put('stone_house', ...P(9, -10), face(0, 1), { y: y0 });
   S.put('stone_house', ...P(-8, -12), face(1, 0.2), { y: y0 });
@@ -461,7 +491,15 @@ function buildWrecks(isl: IslandDef): void {
   // the freighter: bow section ran up the bank (walkable), stern broke off and lies listing in the shallows
   const by = 0.75 - 0.9;
   S.put('freighter_bow', 0, 10, Math.PI / 2, { y: by });
-  S.put('freighter_stern', -7, 13.5, Math.PI / 2 + 0.22, { y: -2.6, rz: 0.2, rx: -0.04 });
+  S.put('freighter_stern', -7, 13.5, Math.PI / 2 + 0.22, { y: -3.0, rz: 0.28, rx: -0.07 });
+  // the bow is half-buried: sand drifted against both sides and piled at the stem (visual; walkable ground is the pad)
+  for (const [x, z, sc, r] of [[13, 3.2, 12, Math.PI / 2 + 0.05], [14, 16.9, 12, Math.PI / 2 - 0.06], [31.5, 10, 5.5, 0.1], [2, 3.8, 6, Math.PI / 2 + 0.3]] as [number, number, number, number][]) {
+    S.put('@drift', x, z, r, { y: S.ground(x, z) - 0.25, s: sc, sy: 0.32, noCol: true, clear: 0 });
+  }
+  // containers spilled from the deck, tumbling down the bank into the shallows
+  S.put('container', 27, -5, 0.9, { dy: -0.5, rz: 0.14, rx: -0.05 }); S.put('container', 34, 1.5, 2.3, { dy: -1.1, rx: 0.12 });
+  S.put('container', 46, 8, 1.4, { y: -1.6, rz: -0.22, noCol: true }); S.box(46, 8, 1.4, 1.22, 3.05, -1.6, 0.9, false, 'metal');
+  S.put('container', -20, 30, 0.2, { dy: -0.7, rz: -0.1 });
   // walk-in breach is on the bow's starboard side (local -z here); a sand ramp leads to it (pad at 0.75)
   // debris field: smaller wrecks, containers spilled across the bars, a trawler sunk to the wheelhouse
   S.put('wreck_hull', -60, -30, 0.6); S.put('wreck_hull', 70, 36, 2.2); S.put('wreck_hull', 96, -48, -0.8); S.put('wreck_hull', -12, 56, 3.4);
@@ -590,12 +628,32 @@ function buildHollow(isl: IslandDef): void {
   const S = Site.island('hollow', isl);
   addPoi('hollow', isl.name, isl.id, 4, 'hollow', isl.x, isl.z);
   // 1. Sea Arch: arch rock over the inlet + roofed tunnel running north under the cliff
-  S.put('@arch', 30, 128, 0, { y: 0, clear: 18 }); S.put('@tunnel', 30, 108, 0, { y: 0, clear: 0 });
+  S.put('@arch', 30, 128, 0, { y: 0, clear: 36 }); S.put('@tunnel', 30, 108, 0, { y: 0, clear: 0 });
+  // smugglers' dressing that reads from a boat: lanterns hung under the arch, a plank landing just inside the mouth
+  for (const [lx, lz, y, rope] of [[21.5, 131, 8.5, 7], [38.5, 131, 9.5, 6], [22.5, 116, 6.5, 4], [37.5, 108, 6.5, 4], [23, 96, 6, 4]] as [number, number, number, number][]) S.put('@lamp', lx, lz, 0, { y, sy: rope, noCol: true, clear: 0 });
+  S.run('boardwalk', [38.6, 110], [38.6, 126], 4, { y: 0.9, clear: 0 });
+  S.put('dock_posts', 37.2, 126.5, Math.PI / 2, { y: 0.6, noCol: true, clear: 0 });
+  S.put('lantern_post', 39.4, 124.5, face(-1, 0), { y: 0.9, clear: 0 }); S.put('crate_wood', 39.2, 114, 0.3, { y: 0.9, clear: 0 }); S.put('barrel', 39.1, 117.5, 0, { y: 0.9, clear: 0 });
+  S.put('rope_coil', 38.3, 120, 0, { y: 0.9, clear: 0 });
   S.box(30, 110, 0, 12, 22, 13, 22, true, 'rock'); // walkable roof over the tunnel
   // sea stacks off the cliffs: [lx, lz, base radius, top height above sea, yaw]
   for (const [lx, lz, sc, top, r] of [[58, 170, 5, 24, 0.4], [72, 160, 3.4, 15, 1.3], [-8, 176, 4, 18, 2.2], [114, 150, 5.5, 12, 0.9], [184, 98, 4.2, 21, 2.8], [-142, 156, 4.6, 9, 1.7], [196, -58, 4.6, 16, 0.2], [-112, -196, 5.2, 13, 2.4], [150, -150, 3.8, 19, 1.1]] as [number, number, number, number, number][]) {
     const g = S.ground(lx, lz) - 1.5;
     S.put('@stack', lx, lz, r, { s: sc, sy: (top - g) / (2 * sc), y: g, clear: sc * 2 });
+    // real stacks come in families: a broken-off stump or two beside the main column, rubble at the foot
+    const sr = mulberry32(Math.round(lx * 31 + lz * 7));
+    for (let k = 0; k < 2; k++) {
+      if (k === 1 && sr() < 0.45) continue;
+      const a = r + 1.3 + k * 2.4 + sr() * 0.8; const d = sc * (1.9 + sr() * 0.9); const s2 = sc * (0.35 + sr() * 0.25);
+      const px = lx + Math.cos(a) * d, pz = lz + Math.sin(a) * d; const g2 = S.ground(px, pz) - 1.2; const t2 = Math.max(g2 + 3, top * (0.25 + sr() * 0.35));
+      S.put('@stack', px, pz, a * 2.1, { s: s2, sy: (t2 - g2) / (2 * s2), y: g2, clear: s2 * 2 });
+    }
+    S.put('@rubble', lx + sc * 1.1, lz - sc * 0.6, r * 3, { s: sc * 0.9, y: Math.max(g + 0.6, -1.4), noCol: true, clear: 0 });
+  }
+  // summit crags: broken basalt teeth breaking the canopy, so the island has a ragged skyline, not a dome
+  for (const [lx, lz, sc, h, r] of [[34, -40, 7, 26, 0.3], [-20, -8, 5.5, 18, 1.9], [44, 4, 5, 15, 2.6], [-38, -52, 4.5, 14, 4.0], [14, 22, 4, 12, 5.1]] as [number, number, number, number, number][]) {
+    const g = S.ground(lx, lz) - 2.5;
+    S.put('@stack', lx, lz, r, { s: sc, sy: (h + 2.5) / (2 * sc), y: g, clear: sc * 1.6 });
   }
   // rock outcrops breaking the canopy line (grey basalt)
   const R = mulberry32(77);
@@ -637,6 +695,12 @@ function buildHollow(isl: IslandDef): void {
   S.put('@outcrop', -176.2, 30.8, 0.4, { s: 4.6, sy: 2.3, y: -1.2, clear: 4 }); S.put('@outcrop', -176.2, 41.2, 2.6, { s: 4.6, sy: 2.1, y: -1.2, clear: 4 });
   S.put('@outcrop', -174.4, 36, 1.3, { s: 4.4, sy: 1.1, y: 5.2, noCol: true, clear: 4 });
   S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0, sy: 8.6 / 10.5, clear: 6 });
+  // the upper fall: the stream drops off the plateau lip in a long white ribbon framed by two basalt buttresses,
+  // the Hollow's signature view from the west
+  S.put('@outcrop', -168, 27.5, 0.9, { s: 6, sy: 3.6, y: S.ground(-168, 27.5) - 2, clear: 5 });
+  S.put('@outcrop', -168, 45.5, 3.3, { s: 6, sy: 3.4, y: S.ground(-168, 45.5) - 2, clear: 5 });
+  S.put('@waterfall', -171.5, 36.5, -Math.PI / 2, { y: 4.5, sy: 15 / 10.5, s: 1.5, clear: 6 });
+  S.put('lantern_post', -186, 44, face(1, 0)); S.put('lantern_post', -186, 28, face(1, 0));
   const [ax, az] = HOLLOW_STAIR.a; const [bx2] = HOLLOW_STAIR.b;
   const flights = Math.round((bx2 - ax) / 3.6);
   for (let k = 0; k < flights; k++) S.put('stone_steps', ax + k * 3.6, az, -Math.PI / 2, { y: HOLLOW_STAIR.ha + k * 2.4 - 0.05, noCol: true, clear: 3 });

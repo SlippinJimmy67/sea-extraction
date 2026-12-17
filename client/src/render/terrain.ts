@@ -5,7 +5,7 @@
  * dirt paths, triplanar rock) with macro variation and anti-tiling.
  */
 import * as THREE from 'three';
-import { terrainHeight, WORLD_SIZE } from '@shared/world';
+import { terrainHeight, WORLD_SIZE, HOLLOW_ENTRANCES } from '@shared/world';
 import { TILE, type TileData } from './terrainData';
 
 /** Seabed sheet heights: exact function (cheap far from islands; only 33k samples). */
@@ -57,7 +57,7 @@ function macroTexture(): THREE.DataTexture {
 
 // ───────────────────────── shader ─────────────────────────
 const SPLAT_PARS = /* glsl */`
-uniform sampler2D tSandD, tSandN, tWetD, tGrassD, tGrassN, tJungD, tJungN, tRockD, tRockN, tDirtD, tMacro; uniform float uDebug;
+uniform sampler2D tSandD, tSandN, tWetD, tGrassD, tGrassN, tJungD, tJungN, tRockD, tRockN, tDirtD, tMacro; uniform float uDebug; uniform vec4 uSink;
 varying vec3 vWPos; varying vec3 vWNrm; varying vec4 vSplat;
 const mat2 ROT = mat2(0.8, -0.6, 0.6, 0.8);
 vec3 nrm(vec4 t) { return t.xyz * 2.0 - 1.0; }
@@ -89,8 +89,10 @@ const SPLAT_FRAG = /* glsl */`
   vec3 cDirt = mix(atD(tDirtD, uvD, atm).rgb * vec3(1.05, 0.95, 0.85), cJung, 0.25 * vSplat.x);
   vec2 nSand = atN(tSandN, uvS, atm), nGrass = atN(tGrassN, uvG, atm), nJung = atN(tJungN, uvJ, atm);
 
-  // ---- triplanar rock (two scales)
-  vec3 tw = pow(abs(N), vec3(6.0)); tw /= (tw.x + tw.y + tw.z);
+  // ---- triplanar rock (two scales). Blend weights come mostly from the true face normal: on tall cliff triangles the
+  // interpolated vertex normal disagrees with the face and the wrong projection smeared the texture down the wall.
+  vec3 Ng = normalize(cross(dFdx(P), dFdy(P))); Ng *= sign(dot(Ng, N) + 1e-4);
+  vec3 tw = pow(abs(normalize(mix(N, Ng, 0.75))), vec3(8.0)); tw /= (tw.x + tw.y + tw.z);
   float rs = 1.0 / 7.0;
   vec2 uvX = P.zy * rs, uvY = P.xz * rs, uvZ = P.xy * rs;
   vec3 cRock = texture2D(tRockD, uvX).rgb * tw.x + texture2D(tRockD, uvY).rgb * tw.y + texture2D(tRockD, uvZ).rgb * tw.z;
@@ -151,6 +153,11 @@ const SPLAT_FRAG = /* glsl */`
   col *= mix(0.86, 1.1, mac.r) * mix(0.94, 1.05, mac2.b);
   col = mix(col, col * vec3(1.08, 1.02, 0.86), (1.0 - mac.b) * 0.35 * (w1.z + w1.w));
 
+  // the Hollow's summit sinkhole: walls fall away into darkness, so the hole reads from the air and from the rim
+  float sinkD = length(P.xz - uSink.xy);
+  float pit = (1.0 - smoothstep(uSink.z * 0.45, uSink.z * 1.05, sinkD)) * smoothstep(1.0, 14.0, uSink.w - h);
+  col *= mix(1.0, 0.16, pit);
+
   // wetness band just above the waterline + everything underwater
   float wet = 1.0 - smoothstep(0.05, 0.7 + mac2.r * 0.4, h);
   col *= mix(1.0, 0.62, wet);
@@ -170,6 +177,14 @@ const SPLAT_FRAG = /* glsl */`
   if (uDebug > 0.5) diffuseColor.rgb = uDebug > 1.5 ? vec3(w1.z, w1.w, wD) : vSplat.rgb;
 `;
 
+/** Sinkhole centre (world xz), radius and rim height, for the pit darkening. */
+function sinkUniform(): THREE.Vector4 {
+  const e = HOLLOW_ENTRANCES.find((q) => q.id === 'sinkhole');
+  if (!e) return new THREE.Vector4(0, 0, 0, -999);
+  let rim = 0; for (let k = 0; k < 12; k++) { const a = (k / 12) * Math.PI * 2; rim += terrainHeight(e.x + Math.cos(a) * 24, e.z + Math.sin(a) * 24); }
+  return new THREE.Vector4(e.x, e.z, 22, rim / 12);
+}
+
 export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
   const aniso = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
   const uniforms = {
@@ -181,6 +196,7 @@ export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.Mes
     tDirtD: { value: tex('dirt_diff.jpg', true, aniso) },
     tMacro: { value: macroTexture() },
     uDebug: { value: Number(new URLSearchParams(location.search).get('terrainDebug') ?? 0) },
+    uSink: { value: sinkUniform() },
   };
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0 });
   mat.onBeforeCompile = (sh) => {

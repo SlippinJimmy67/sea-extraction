@@ -3,11 +3,12 @@
  * Sets up renderer settings, sky, sun, fog, ocean, wakes, post-processing.
  * main.ts calls createEnvironment once, then env.update(dt, t, camera) and env.render(camera) every frame.
  *
- * URL params: ?tod=0..1 (0.25 sunrise, 0.5 noon, 0.75 sunset; default GOLDEN_TOD = locked golden afternoon, sun ~9.5°),
+ * URL params: ?tod=0..1 (0.25 sunrise, 0.5 noon, 0.75 sunset; default GOLDEN_TOD = locked golden afternoon, sun ~12.5°),
  *             ?quality=low|medium|high (default medium), ?wakedemo=1 (fake boat circling to show wakes).
  */
 import * as THREE from 'three';
 import { waveHeight, gerstner } from '@shared/waves';
+import { setWeatherGround } from './weathering';
 import { createAtmosphereUniforms, setAtmosphereForSun, createSkyMesh } from './sky';
 import { createOcean, type OceanQuality } from './ocean';
 import { bakeWaterDepth } from './waterDepth';
@@ -91,11 +92,11 @@ const PRESETS: Record<Quality, QualityPreset> = {
 };
 
 /**
- * The game's one art-directed lighting state (GDD §2: late-afternoon golden key). Sun ≈ 9.5° above the horizon,
+ * The game's one art-directed lighting state (GDD §2: late-afternoon golden key). Sun ≈ 12.5° above the horizon (raised from 9.5°: the lower sun threw 100 m shadow slabs across the beaches),
  * azimuth ≈ 230° (toward -x/-z), so long warm shadows and a sun-glitter path on the sea. Everything (sky, fog, water,
  * fill lights, grade) is tuned for this; ?tod= still overrides it for debugging.
  */
-export const GOLDEN_TOD = 0.7255;
+export const GOLDEN_TOD = 0.718;
 
 function sunFromTod(tod: number, out: THREE.Vector3) {
   const dayT = (tod - 0.25) / 0.5; // 0 sunrise .. 1 sunset
@@ -137,12 +138,13 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
 
   // --- water ---
   const depth = bakeWaterDepth(1024, 2600);
+  setWeatherGround(depth.texture, depth.origin, depth.size);
   const wakes = createWakeSystem(preset().wakeRes, preset().wakeSize);
   const ocean = createOcean({
     atmosphere: atmo, depth, wakes,
     rippleNormal: makeRippleNormalTexture(renderer), foam: makeFoamTexture(renderer), envMap: cubeRT.texture,
   }, preset().ocean);
-  scene.add(ocean.mesh);
+  scene.add(ocean.mesh); scene.add(wakes.spray);
   ocean.setShadowLight(sun);
 
   let currentCam: THREE.Camera | null = null;
@@ -246,7 +248,8 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       const swx = w.x + gd[0] - dx * w.length, swz = w.z + gd[2] - dz * w.length;
       let sx = swx, sz = swz;
       for (let i = 0; i < 3; i++) { gerstner(sx, sz, t, gd); sx = swx - gd[0]; sz = swz - gd[2]; }
-      wakes.add(w.x, w.z, dx, dz, w.speed, w.width, w.length, sx, sz);
+      gerstner(w.x, w.z, t, gd);
+      wakes.add(w.x, w.z, dx, dz, w.speed, w.width, w.length, sx, sz, gd[1]);
     }
     pending.length = 0;
   }

@@ -9,6 +9,8 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { buildRockGeos } from './poiRocks';
+import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
 import { Noise2D } from '@shared/noise';
 import { mulberry32 } from '@shared/rng';
@@ -33,11 +35,14 @@ interface PartSrc { geometry: THREE.BufferGeometry; material: THREE.Material; }
 const sharedMats = new Map<string, THREE.Material>();
 function shareMaterial(m: THREE.Material, key: string): THREE.Material {
   const src = isAssetKey(key) ? MANIFEST[key].source : '';
+  // scanned (photogrammetry) props get only the ground-contact grime: their albedo already carries real wear
+  if (src === 'polyhaven') { applyWeathering(m, { streaks: 0.3, moss: 0.4, chips: 0 }); return m; }
   if (src !== 'saltwake-procedural' || !m.name) return m;
   const hit = sharedMats.get(m.name); if (hit) return hit;
   const sm = m as THREE.MeshStandardMaterial;
   // weathering: nothing in the world is factory-fresh — slightly rougher, less env gloss
   if (sm.isMeshStandardMaterial && !sm.transparent && !sm.emissiveMap) { sm.roughness = Math.max(sm.roughness, 0.55); sm.envMapIntensity = 0.75; }
+  if (!/glass|glow|lamp/i.test(m.name)) applyWeathering(m, /stone|plaster|concrete/i.test(m.name) ? { moss: 1.3 } : /rust|metal|plate|paint|corrugated|grate/i.test(m.name) ? { moss: 0.3, streaks: 1.4 } : {});
   sharedMats.set(m.name, m); return m;
 }
 
@@ -64,113 +69,7 @@ async function modelParts(key: string): Promise<PartSrc[]> {
   return out;
 }
 
-// ───────────────────────── procedural rocks / arch / tunnel / waterfall ─────────────────────────
-const nz = new Noise2D(9137);
-function finishRock(g: THREE.BufferGeometry, tone: (p: THREE.Vector3, i: number) => [number, number, number]): THREE.BufferGeometry {
-  g.computeVertexNormals();
-  const p = g.attributes.position as THREE.BufferAttribute; const col = new Float32Array(p.count * 3); const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); const [r, gg, b] = tone(v, i); col[i * 3] = r; col[i * 3 + 1] = gg; col[i * 3 + 2] = b; }
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  for (const name of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].includes(name)) g.deleteAttribute(name);
-  return g;
-}
-/** Planar fracture cuts on a convex-ish blob (vertices pushed onto cut planes). */
-function fracture(p: THREE.BufferAttribute, planes: [THREE.Vector3, number][], centre = new THREE.Vector3()): void {
-  const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i).sub(centre);
-    for (const [n, off] of planes) { const t = v.dot(n); if (t > off) v.addScaledVector(n, (off - t) * 0.9); }
-    v.add(centre); p.setXYZ(i, v.x, v.y, v.z);
-  }
-}
-/** Sea stack: strata-ledged column, unit radius ~1, height 2 (y 0..2). */
-function stackGeo(seed: number): THREE.BufferGeometry {
-  const r = mulberry32(seed);
-  let g: THREE.BufferGeometry = new THREE.CylinderGeometry(1, 1, 2, 16, 18, false); g.translate(0, 1, 0);
-  g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g);
-  const p = g.attributes.position as THREE.BufferAttribute; const v = new THREE.Vector3();
-  const lean = (r() - 0.5) * 0.25, ph = r() * 10;
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i); const y = v.y; const a = Math.atan2(v.z, v.x);
-    const taper = 1 - 0.38 * Math.pow(y / 2, 1.6);
-    const strata = Math.floor(y * 6 + nz.noise(a * 2, ph) * 0.6) / 6; const ledge = (y * 6 - Math.floor(y * 6)) < 0.25 ? -0.06 : 0;
-    const n = nz.fbm(Math.cos(a) * 1.3 + ph, strata * 3 + Math.sin(a) * 1.3, 3) * 0.28 + nz.noise(a * 5 + ph, y * 4) * 0.06;
-    let rad = taper * (1 + n + ledge);
-    if (y > 1.98) rad *= 0.55 + r() * 0.2;
-    const top = y > 1.98 ? 1.95 + nz.noise(v.x * 2 + ph, v.z * 2) * 0.12 : y;
-    p.setXYZ(i, Math.cos(a) * rad * (Math.hypot(v.x, v.z) > 1e-3 ? 1 : 0) + lean * y, top, Math.sin(a) * rad * (Math.hypot(v.x, v.z) > 1e-3 ? 1 : 0));
-  }
-  fracture(p, Array.from({ length: 5 }, () => [new THREE.Vector3(r() - 0.5, 0, r() - 0.5).normalize(), 0.75 + r() * 0.2] as [THREE.Vector3, number]), new THREE.Vector3(0, 1, 0));
-  return finishRock(g, (q) => [2.1 + (q.y / 2) * 0.2, q.y > 1.9 ? 0.6 : 0.15, 1]);
-}
-/** Outcrop: fractured blob, unit radius 1, y 0..1 (sunk at the base), grey basalt. */
-function outcropGeo(seed: number, basalt: boolean): THREE.BufferGeometry {
-  const r = mulberry32(seed);
-  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 3); g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g);
-  const p = g.attributes.position as THREE.BufferAttribute; const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i); const d = 1 + nz.fbm(v.x * 1.4 + seed, v.y * 1.4 + v.z, 3) * 0.22;
-    v.multiplyScalar(d); p.setXYZ(i, v.x, v.y * 0.6 + 0.45 + v.x * 0.15, v.z);
-  }
-  fracture(p, Array.from({ length: 8 }, () => [new THREE.Vector3(r() - 0.5, (r() - 0.2) * 0.9, r() - 0.5).normalize(), 0.55 + r() * 0.3] as [THREE.Vector3, number]), new THREE.Vector3(0, 0.45, 0));
-  return finishRock(g, (q) => [basalt ? 2.15 : 0.95, q.y > 0.7 ? 1 : 0.3, 1]);
-}
-function rubbleGeo(seed: number): THREE.BufferGeometry {
-  const r = mulberry32(seed); const parts: THREE.BufferGeometry[] = [];
-  for (let k = 0; k < 7; k++) {
-    const o = outcropGeo(seed * 13 + k, false); const s = 0.25 + r() * 0.35;
-    o.scale(s * (1 + r() * 0.5), s * 0.9, s); o.rotateY(r() * 6.28); o.translate((r() - 0.5) * 1.4, -0.1 * s, (r() - 0.5) * 1.4); parts.push(o);
-  }
-  return finishRock(mergeGeometries(parts)!, () => [1.0, 0.2, 1]);
-}
-/** Sea arch: thick rock bridge spanning ~30 m along x, apex ~19 m, 10 m deep (z). */
-function archGeo(): THREE.BufferGeometry {
-  const pts: THREE.Vector3[] = [];
-  for (let i = 0; i <= 24; i++) { const t = i / 24; const a = Math.PI * (1 - t); pts.push(new THREE.Vector3(Math.cos(a) * 19, -4 + Math.sin(a) * 23, 0)); }
-  const curve = new THREE.CatmullRomCurve3(pts);
-  let g: THREE.BufferGeometry = new THREE.TubeGeometry(curve, 48, 4.6, 14, false);
-  g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g, 1e-3);
-  const p = g.attributes.position as THREE.BufferAttribute; const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const n = nz.fbm(v.x * 0.12 + 3, v.y * 0.12 + v.z * 0.1, 4) * 2.2 + nz.noise(v.x * 0.5, v.y * 0.5 + v.z * 0.3) * 0.5;
-    const thick = 1.0 + 0.5 * Math.max(0, 1 - v.y / 8); // fatter legs
-    const zs = 1.5 + 0.3 * Math.sin(v.x * 0.2);
-    p.setXYZ(i, v.x * (1 + 0.04 * Math.sign(v.x)) + n * 0.6, v.y + n * 0.5 + (v.y > 17 ? (v.y - 17) * 0.25 : 0), v.z * zs * thick + n * 0.8);
-  }
-  const legs = [-21, 21].map((x, k) => { const o = outcropGeo(500 + k, false); o.scale(7, 9, 9); o.translate(x, -6, 0); return o; });
-  return finishRock(mergeGeometries([finishRock(g, () => [0, 0, 0]), ...legs])!, (q) => [q.y > 15 ? 1.05 : 0.9, q.y > 17 ? 1 : 0.25, q.y < 13 && Math.abs(q.x) < 13 && Math.abs(q.z) < 6 ? 0.55 : 1]);
-}
-/** Roofed channel: vault over x -12..12, along z (-21..21), dark inside. Water level 0. */
-function tunnelGeo(): THREE.BufferGeometry {
-  const prof: [number, number, boolean][] = []; // [x, y, inner]
-  for (let i = 0; i <= 12; i++) { const a = Math.PI * (i / 12); prof.push([-Math.cos(a) * 9.6, 2 + Math.sin(a) * 10.5, true]); }
-  const outer: [number, number][] = [[14, 0], [14.5, 12], [11, 19], [5, 22.5], [-5, 22.5], [-11, 19], [-14.5, 12], [-14, 0]];
-  const ring: [number, number, boolean][] = [...prof, ...outer.map(([x, y]) => [x, y, false] as [number, number, boolean])];
-  const N = 22; const pos: number[] = []; const idx: number[] = []; const dark: number[] = [];
-  for (let k = 0; k <= N; k++) {
-    const z = -21 + (42 * k) / N;
-    for (const [x, y, inner] of ring) {
-      const n = nz.fbm(x * 0.15 + z * 0.07, y * 0.15 - z * 0.05, 3) * (inner ? 0.9 : 1.8);
-      pos.push(x * (1 + n * 0.04) + n * 0.4, y + n * 0.5, z + n * 0.6); dark.push(inner ? 0.12 + 0.5 * Math.max(0, (z - 8) / 13) * (1 - Math.abs(x) / 12) : 1);
-    }
-  }
-  const R = ring.length;
-  for (let k = 0; k < N; k++) for (let i = 0; i < R; i++) {
-    const a = k * R + i, b = k * R + ((i + 1) % R), c = a + R, d = b + R;
-    idx.push(a, b, c, b, d, c);
-  }
-  // back wall (north end) closes the vault in darkness
-  const base = pos.length / 3; pos.push(0, 6, -21.5); dark.push(0.05);
-  for (let i = 0; i < prof.length - 1; i++) idx.push(base, i, i + 1);
-  let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  g = g.toNonIndexed() as THREE.BufferGeometry; // faceted look + double the dark interior
-  const dk = new Float32Array(g.attributes.position.count);
-  { const src = new THREE.BufferGeometry(); src.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); src.setIndex(idx); const ni = src.index!.array; for (let i = 0; i < ni.length; i++) dk[i] = dark[ni[i]]; }
-  const seq = new Uint32Array(g.attributes.position.count); for (let i = 0; i < seq.length; i++) seq[i] = i; g.setIndex(new THREE.BufferAttribute(seq, 1));
-  return finishRock(g, (q, i) => [0.95, q.y > 20 ? 1 : 0.1, dk[i]]);
-}
-
+// ───────────────────────── waterfall ─────────────────────────
 function waterfallMesh(): THREE.Mesh {
   // a curved sheet: unit width (x), unit height (y 0..1), bulging toward +z at the bottom
   const g = new THREE.PlaneGeometry(1, 1, 6, 16); g.translate(0, 0.5, 0);
@@ -215,6 +114,45 @@ function waterfallMesh(): THREE.Mesh {
 
 export const poiUniforms = { uTime: { value: 0 } };
 
+let sandM: THREE.MeshStandardMaterial | null = null;
+/** Sand for drifts piled against wrecks/buildings: same scan as the beach, tinted to match the terrain's sand grade. */
+function sandMat(): THREE.MeshStandardMaterial {
+  if (sandM) return sandM;
+  const t = new THREE.TextureLoader().load('./assets/textures/terrain/sand_dry_diff.jpg'); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  return (sandM = new THREE.MeshStandardMaterial({ name: 'sand_drift_proc', map: t, color: new THREE.Color(1.5, 1.2, 0.68).multiplyScalar(0.92), vertexColors: true, roughness: 0.95 }));
+}
+let lampM: { glow: THREE.MeshStandardMaterial; iron: THREE.MeshStandardMaterial; rope: THREE.MeshStandardMaterial } | null = null;
+function lampMats() {
+  return lampM ??= {
+    glow: new THREE.MeshStandardMaterial({ name: 'lamp_glow_proc', color: 0xffd9a0, emissive: 0xffa24a, emissiveIntensity: 2.2, roughness: 0.4 }),
+    iron: new THREE.MeshStandardMaterial({ name: 'lamp_iron_proc', color: 0x2a2622, roughness: 0.7, metalness: 0.6 }),
+    rope: new THREE.MeshStandardMaterial({ name: 'lamp_rope_proc', color: 0x5a4a34, roughness: 0.95 }),
+  };
+}
+/**
+ * Warm halo sprites on every lantern (one draw call). Kept ≥ ~2.5 px at any distance so lit entrances read from a
+ * boat several hundred metres out ("lanterns = cave"), soft flicker per lamp.
+ */
+function lampGlows(xyz: number[]): THREE.Points {
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+  const m = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: poiUniforms.uTime },
+    vertexShader: /* glsl */`
+      uniform float uTime; varying float vF;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        float ph = dot(position.xz, vec2(1.7, 2.3));
+        vF = 0.85 + 0.15*sin(uTime*7.0 + ph) * sin(uTime*3.1 + ph*0.7);
+        gl_PointSize = max(1.6 * 700.0 / max(-mv.z, 1.0), 2.5);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vF;
+      void main(){ float r = length(gl_PointCoord - 0.5)*2.0; float a = exp(-r*r*5.0) * vF; if(a < 0.01) discard; gl_FragColor = vec4(vec3(1.0, 0.62, 0.28)*a*1.4, 1.0); }`,
+  });
+  const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.name = 'lampGlows'; pts.renderOrder = 4; return pts;
+}
+
 // ───────────────────────── system ─────────────────────────
 interface InstGroup { key: string; meshes: THREE.InstancedMesh[]; mats: THREE.Matrix4[]; pos: THREE.Vector3[]; range: number; }
 
@@ -229,6 +167,7 @@ const yieldFrame = async () => { if (performance.now() - sliceStart > 12) { awai
 
 export function createPois(): PoiSystem {
   const group = new THREE.Group(); group.name = 'pois';
+  const glows: number[] = [];
   const small: THREE.Object3D[] = []; const big: THREE.Object3D[] = []; const inst: InstGroup[] = []; const waterfalls: THREE.Object3D[] = [];
   const t0 = performance.now();
   const cam = new THREE.Vector3(); const lastFill = new THREE.Vector3(1e9, 0, 0); let timer = 0;
@@ -240,10 +179,7 @@ export function createPois(): PoiSystem {
     const tLoad = performance.now(); sliceStart = tLoad;
     // 2) procedural rock variants
     const rockMat = vegMaterials().rock;
-    const rockGeos: Record<string, THREE.BufferGeometry[]> = {
-      '@stack': [0, 1, 2].map((i) => stackGeo(31 + i)), '@outcrop': [0, 1, 2, 3].map((i) => outcropGeo(71 + i, i !== 3)),
-      '@rubble': [0, 1].map((i) => rubbleGeo(91 + i)), '@arch': [archGeo()], '@tunnel': [tunnelGeo()],
-    };
+    const rockGeos = buildRockGeos();
     // 3) instanced heavy pieces (scanned props + kit buildings), all locations at once
     const byKey = new Map<string, PlacedPiece[]>();
     for (const p of POI_PIECES) { const a = byKey.get(p.key) ?? []; a.push(p); byKey.set(p.key, a); }
@@ -268,10 +204,23 @@ export function createPois(): PoiSystem {
       const buckets = { big: new Map<THREE.Material, THREE.BufferGeometry[]>(), small: new Map<THREE.Material, THREE.BufferGeometry[]>() };
       for (const p of list) {
         if (p.key === '@waterfall') {
-          const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6, 10.5 * (p.sy ?? 1), 3.6); group.add(w); waterfalls.push(w); continue;
+          const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6 * p.scale, 10.5 * (p.sy ?? 1), 3.6 * p.scale); group.add(w); waterfalls.push(w); continue;
         }
+        if (p.key === '@lamp') {
+          // hanging lantern: glass body + cap on a rope running `sy` metres up to whatever it hangs from
+          const rope = new THREE.CylinderGeometry(0.012, 0.012, p.sy ?? 3, 4); rope.translate(0, 0.25 + (p.sy ?? 3) / 2, 0);
+          const body = new THREE.CylinderGeometry(0.11, 0.13, 0.3, 8); body.translate(0, 0, 0);
+          const cap = new THREE.ConeGeometry(0.17, 0.14, 8); cap.translate(0, 0.22, 0);
+          for (const [g, mat] of [[rope, lampMats().rope], [cap, lampMats().iron], [body, lampMats().glow]] as [THREE.BufferGeometry, THREE.Material][]) {
+            g.deleteAttribute('uv'); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+            g.translate(p.x, p.y, p.z); const a = buckets.small.get(mat) ?? []; a.push(g); buckets.small.set(mat, a);
+          }
+          glows.push(p.x, p.y, p.z); continue;
+        }
+        if (p.key === 'water_tower') { const v = new THREE.Vector3(0.68, 21.0, 0.4).applyMatrix4(pieceMatrix(p)); glows.push(v.x, v.y, v.z); }
+        if (p.key === 'lantern_post') { const v = new THREE.Vector3(0, 2.0, 0.42).applyMatrix4(pieceMatrix(p)); glows.push(v.x, v.y, v.z); }
         let src: PartSrc[];
-        if (p.key.startsWith('@')) { const vs = rockGeos[p.key]; if (!vs) continue; src = [{ geometry: vs[p.seed % vs.length], material: rockMat }]; }
+        if (p.key.startsWith('@')) { const vs = rockGeos[p.key]; if (!vs) continue; src = [{ geometry: vs[p.seed % vs.length], material: p.key === '@drift' ? sandMat() : rockMat }]; }
         else { if (isAssetKey(p.key) && MANIFEST[p.key].source === 'polyhaven') continue; src = parts.get(p.key) ?? []; }
         const size = isAssetKey(p.key) ? Math.max(...(MANIFEST[p.key].size ?? [1, 1, 1])) * p.scale : 99;
         const bucket = size >= 3.4 ? buckets.big : buckets.small;
@@ -293,6 +242,7 @@ export function createPois(): PoiSystem {
       }
       await yieldFrame();
     }
+    if (glows.length) group.add(lampGlows(glows));
     console.info(`[pois] ${POI_PIECES.length} pieces: load ${(tLoad - t0).toFixed(0)} ms, build ${(performance.now() - tLoad).toFixed(0)} ms, ${group.children.length} meshes`);
     lastFill.set(1e9, 0, 0);
   })();

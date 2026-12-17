@@ -13,7 +13,7 @@ const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf
 const jobs = {
   boats: { boat_raft: B.raft, boat_skiff: B.skiff, boat_trawler: B.trawler, boat_runner: B.runner, boat_tug: B.tug },
   props: { loot_sack: S.lootSack, workbench: S.workbench, rope_coil: S.ropeCoil, net_pile: S.netPile, fence_wood: S.fence, fence_rope: S.fenceRope, lantern_post: S.lanternPost, wreck_debris: S.wreckDebris },
-  buildings: { shack: S.shack, stilt_house: S.stiltHouse, lighthouse: S.lighthouse, tower_wood: S.towerWood, wreck_hull: S.wreckHull,
+  buildings: { shack: S.shack, stilt_house: S.stiltHouse, stilt_house_b: () => S.stiltHouseVariant('b'), stilt_house_c: () => S.stiltHouseVariant('c'), water_tower: S.waterTower, lighthouse: S.lighthouse, tower_wood: S.towerWood, wreck_hull: S.wreckHull,
     rig_deck: S.rigDeck, rig_leg: S.rigLeg, rig_scaffold: S.rigScaffold, rig_stairs: S.rigStairs, rig_railing: S.rigRailing, rig_tank: S.rigTank, rig_crane: S.crane },
   // level-design pieces for the named locations (placed by shared/pois.ts)
   buildings_poi: { freighter_bow: P.freighterBow, freighter_stern: P.freighterStern, rig_column: P.rigColumn, rig_brace: P.rigBrace, rig_girder: P.rigGirder,

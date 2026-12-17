@@ -29,7 +29,7 @@ const n = new Noise2D(4242);
 
 /** Number of mesh variants per kind (client builds this many). */
 export const SCATTER_VARIANTS: Record<ScatterKind, number> = {
-  palm: 5, jungle_tree: 4, mangrove: 4, bush: 3, fern: 2, beach_rock: 4, boulder: 5, driftwood: 3, seaweed: 2,
+  palm: 5, jungle_tree: 6, mangrove: 4, bush: 3, fern: 2, beach_rock: 4, boulder: 5, driftwood: 3, seaweed: 2,
 };
 
 interface Ctx { isl: IslandDef; out: ScatterItem[]; }
@@ -129,19 +129,20 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
       else if (kind === 'homestead') p = 0.6 * smoothstep(0.15, 0.45, forest) * smoothstep(10, 18, s.shore);
       if (r[2] > p) return;
       if (blocked(x, z, 4)) return;
-      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, 0.72 + r[4] * 0.5 + (kind === 'hollow' ? 0.1 : 0) + (r[2] < p * 0.12 ? 0.55 : 0), r[3], h - 0.15); // a few emergent giants break the canopy line
+      add(c, 'jungle_tree', x, z, r[3] * Math.PI * 2, 0.62 + r[4] * 0.62 + (kind === 'hollow' ? 0.08 : 0) + (r[2] < p * 0.1 ? 0.4 : 0), r[3], h - 0.15); // a few emergent giants break the canopy line
     });
   }
 
   // ── mangroves: Saltmarsh shallows and lagoon rim, roots in the water
   if (kind === 'village') {
     walk(isl, 7, seed + 3, (x, z, r) => {
-      const h = sampleHeight(x, z); if (h < -1.3 || h > 0.9) return;
-      const s = surfaceAt(x, z); if (s.island?.id !== isl.id) return;
-      const clump = smoothstep(-0.25, 0.25, n.fbm(x * 0.03 + 7, z * 0.03, 2));
-      if (r[2] > 0.75 * clump) return;
+      // only the tidal fringe (roots visibly standing in < ~0.6 m of water or on wet sand), in tight clumps
+      const h = sampleHeight(x, z); if (h < -0.6 || h > 0.9) return;
+      const s = surfaceAt(x, z); if (s.island?.id !== isl.id || s.shore < -9) return;
+      const clump = smoothstep(0.05, 0.35, n.fbm(x * 0.045 + 7, z * 0.045, 2));
+      if (r[2] > 0.9 * clump) return;
       if (blocked(x, z, 3)) return;
-      add(c, 'mangrove', x, z, r[3] * Math.PI * 2, 0.8 + r[4] * 0.5, r[3]);
+      add(c, 'mangrove', x, z, r[3] * Math.PI * 2, 0.6 + r[4] * 0.45, r[3]);
     });
   }
 
@@ -208,9 +209,9 @@ function scatterIsland(isl: IslandDef, out: ScatterItem[]) {
     add(c, 'driftwood', x, z, Math.atan2(gz, gx) + Math.PI / 2 + (r[3] - 0.5) * 1.2, 0.7 + r[4] * 0.8, r[3], h - 0.08);
   });
 
-  // ── seaweed beds in the shallows
+  // ── seaweed beds in the shallows (fully submerged: the client clamps blade height to the water depth)
   walk(isl, 3.5, seed + 9, (x, z, r) => {
-    const h = sampleHeight(x, z); if (h < -7 || h > -0.9) return;
+    const h = sampleHeight(x, z); if (h < -7 || h > -1.6) return;
     const bed = smoothstep(0.05, 0.4, n.fbm(x * 0.035 + seed, z * 0.035 - 5, 2));
     if (r[2] > bed * 0.3) return;
     add(c, 'seaweed', x, z, r[3] * Math.PI * 2, 0.6 + r[4] * 0.8, r[3]);

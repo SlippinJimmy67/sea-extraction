@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { getScatter, inClearing, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
 import { sampleHeight, surfaceAt } from '@shared/world';
 import { hash2 } from '@shared/rng';
+import { Noise2D } from '@shared/noise';
 import { buildModel, grassTuft, vegMaterials, vegUniforms, type Part } from './vegetationMeshes';
 
 /** [hi-LOD distance, max draw distance, far-model distance] per kind (m). */
@@ -37,7 +38,7 @@ export function createVegetation(): VegetationSystem {
   vegMaterials();
   const items = getScatter();
   const groups: Group[] = [];
-  const tint = new THREE.Color(); const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  const tint = new THREE.Color(), gtmp = new THREE.Color(); const grove = new Noise2D(771); const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
   for (const kind of Object.keys(SCATTER_VARIANTS) as ScatterKind[]) {
     for (let v = 0; v < SCATTER_VARIANTS[kind]; v++) {
       const its = items.filter((i) => i.kind === kind && i.variant === v);
@@ -49,15 +50,24 @@ export function createVegetation(): VegetationSystem {
         // per-instance tint: foliage hue/value variation, rocks & wood brightness variation
         const h1 = hash2(k, 11, v + kind.length), h2 = hash2(k, 12, v);
         const foliage = kind === 'jungle_tree' || kind === 'palm' || kind === 'bush' || kind === 'fern' || kind === 'mangrove';
-        if (foliage) { tint.setRGB(0.86 + h1 * 0.3, 0.9 + h1 * 0.18 - h2 * 0.08, 0.78 + h2 * 0.22).multiplyScalar(0.85 + h2 * 0.3); if (h1 > 0.9) tint.setRGB(1.25, 1.12, 0.7); }
+        if (foliage) {
+          tint.setRGB(0.86 + h1 * 0.3, 0.9 + h1 * 0.18 - h2 * 0.08, 0.78 + h2 * 0.22).multiplyScalar(0.85 + h2 * 0.3); if (h1 > 0.9) tint.setRGB(1.25, 1.12, 0.7);
+          // grove-scale tone (neighbouring trees share a hue: olive stands vs. dark blue-green stands), ±8 % per tree
+          const gv = grove.fbm(it.x * 0.012, it.z * 0.012, 2);
+          tint.multiply(gtmp.setRGB(1 + gv * 0.16, 1 + gv * 0.06, 1 - gv * 0.2));
+          if (kind === 'jungle_tree' || kind === 'bush') tint.multiplyScalar(0.86);
+        }
         else if (kind === 'boulder' && h2 < 0.45 && (it.island === 'hollow' || it.island === 'lighthouse' || it.island === 'fort')) tint.setRGB(2.15, 0.85 + h1 * 0.3, 0.8 + h1 * 0.35); // grey basalt
         else tint.setScalar(0.85 + h1 * 0.3);
         tint.toArray(cols, k * 3);
         // palms lean along yaw (model leans to +x); others random yaw, slight tilt for rocks/driftwood
         e.set(0, -it.rot, 0);
         if (kind === 'beach_rock' || kind === 'boulder') e.set((hash2(k, 1, v) - 0.5) * 0.3, -it.rot, (hash2(k, 2, v) - 0.5) * 0.3);
+        if (kind === 'jungle_tree' || kind === 'mangrove' || kind === 'bush') e.set((hash2(k, 1, v) - 0.5) * 0.14, -it.rot, (hash2(k, 2, v) - 0.5) * 0.14);
         q.setFromEuler(e);
         const sc = it.scale; s.set(sc, sc * (kind === 'jungle_tree' || kind === 'palm' ? 0.9 + hash2(k, 3, v) * 0.25 : 1), sc);
+        // seaweed never breaks the surface: blades (≤ 2.6 m tall at scale 1) end ≥ 0.6 m under the still waterline
+        if (kind === 'seaweed') s.y = Math.max(0.05, Math.min(sc, (-it.y - 0.6) / 2.6));
         p.set(it.x, it.y, it.z);
         m4.compose(p, q, s).toArray(mats, k * 16);
       });
@@ -74,8 +84,9 @@ export function createVegetation(): VegetationSystem {
     const m = new THREE.InstancedMesh(g, vegMaterials().grass, GCAP); m.count = 0; m.frustumCulled = false; m.receiveShadow = true; m.name = 'grass' + i;
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(GCAP * 3), 3); root.add(m); return m;
   });
+  const grassNoise = new Noise2D(9311);
   const grassCells = new Map<string, Float32Array>(); // per cell: [x,y,z,yaw,scale,r,g,b,variant] * n
-  const meadow = new THREE.Color(1, 1, 1), dry = new THREE.Color(1.3, 1.1, 0.8), lush = new THREE.Color(0.8, 0.95, 0.7);
+  const meadow = new THREE.Color(0.82, 0.8, 0.74), dry = new THREE.Color(1.15, 0.98, 0.72), lush = new THREE.Color(0.66, 0.76, 0.6);
   const tc = new THREE.Color();
   function grassCell(ci: number, cj: number): Float32Array {
     const key = ci + ',' + cj; const c = grassCells.get(key); if (c) return c;
@@ -96,8 +107,9 @@ export function createVegetation(): VegetationSystem {
         const beach = h < 2.3; // sparse dune grass on the upper beach
         let dens = beach ? 0.18 * Math.max(0, (h - 1.25) / 1.05) : 0.75 - sf.jungle * 0.45 - sf.rocky * 0.35;
         dens *= 1 - sf.path * 0.95;
-        const patch = hash2(Math.floor(x / 5), Math.floor(z / 5), 3);
-        dens *= 0.55 + patch * 0.7;
+        // clumped: dense patches and bare ground from smooth noise (not a hashed 5 m grid)
+        const patch = Math.min(1, Math.max(0, 0.5 + grassNoise.fbm(x * 0.09, z * 0.09, 3) * 1.3));
+        dens *= Math.pow(patch, 1.6) * 1.5;
         if (r2 > dens) continue;
         tc.copy(beach ? dry : meadow).lerp(lush, sf.jungle * 0.6 + sf.marsh * 0.3).lerp(dry, (1 - patch) * 0.3);
         out.push(x, h - 0.05, z, r0 * Math.PI * 2, (beach ? 0.8 : 0.75) + r1 * 0.7 + sf.marsh * 0.4, tc.r, tc.g, tc.b, r2 < dens * 0.5 ? 0 : 1);

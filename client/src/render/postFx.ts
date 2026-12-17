@@ -103,6 +103,13 @@ class GradeEffect extends Effect {
         c = mix(vec3(l), c, uSat);
         c *= mix(uShadowTint, vec3(1.0), smoothstep(0.0, 0.45, l));
         c *= mix(vec3(1.0), uHighTint, smoothstep(0.45, 1.0, l));
+        // one locked late-afternoon look in every view: a warm cast over everything and tamed saturated blues (so a
+        // frame looking away from the sun doesn't read as a different, midday time of day)
+        c *= vec3(1.03, 1.0, 0.95);
+        float blue = clamp((c.b - max(c.r, c.g)) * 4.0, 0.0, 1.0);
+        c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.92, 0.98, 1.08), blue * 0.22);
+        // shadow fill: daylight shade never goes pitch black (enclosed courtyards, under decks)
+        c = c + vec3(0.010, 0.011, 0.013) * (1.0 - smoothstep(0.0, 0.12, l));
         // soft S-curve in perceptual-ish space
         vec3 g = pow(c, vec3(1.0/2.2));
         g = mix(g, g*g*(3.0 - 2.0*g), uContrast);

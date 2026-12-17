@@ -230,8 +230,12 @@ export function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('#include <map_fragment>', `
         vec3 N = normalize(vRN); vec3 tw = pow(abs(N), vec3(4.0)); tw /= tw.x + tw.y + tw.z;
         float s = 1.0 / 3.5;
-        vec2 ux = vRW.zy * s, uy = vRW.xz * s, uz = vRW.xy * s;
+        // side projections are warped (bedding undulates, never a ruler-straight stripe) and broken by a low-frequency
+        // brightness field, so tall rocks don't read as stacked tyres
+        vec2 warp = vec2(0.0, sin(vRW.x * 0.21 + vRW.z * 0.17) * 0.35 + sin(vRW.y * 0.09 + vRW.x * 0.13 - vRW.z * 0.07) * 0.25);
+        vec2 ux = vRW.zy * s + warp, uy = vRW.xz * s, uz = vRW.xy * s + warp;
         vec3 c = texture2D(tRD, ux).rgb * tw.x + texture2D(tRD, uy).rgb * tw.y + texture2D(tRD, uz).rgb * tw.z;
+        c *= 0.8 + 0.4 * texture2D(tRD, vRW.xz * 0.011 + vRW.y * 0.004).g;
         // vColor: r = tone (> 1.5 flags the cool grey basalt variant), g = moss allowance, b = ambient darkening
         float basalt = step(1.5, vColor.r); float tone = vColor.r - basalt * 1.25;
         float rl = dot(c, vec3(0.3, 0.59, 0.11));
@@ -317,39 +321,60 @@ function palm(seed: number, lo: boolean, far = false): Part[] {
   ];
 }
 
-function jungleTree(seed: number, lo: boolean, far = false): Part[] {
+/**
+ * Broadleaf trees: distinct archetypes per variant (not one mesh re-seeded), so a forest canopy has varied
+ * silhouettes: 0 umbrella emergent (tall bare trunk, flat wide crown), 1 round dense, 2 twin trunk leaning,
+ * 3 tall columnar, 4 young sapling, 5 broken/stag-headed old tree with a sparse crown.
+ */
+function jungleTree(seed: number, lo: boolean, far = false, arch = 1): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
-  const H = 9.5 + r() * 4; const crown = H * (0.5 + r() * 0.1);
+  const A = [
+    { H: 13 + r() * 3, crown: 0.78, nB: 6, reach: [4.2, 3.0], rise: [0.3, 0.9], R: [3.2, 1.2], flat: 0.45, trunks: 1, lean: 0.8, tone: 1.0 },
+    { H: 9.5 + r() * 2.5, crown: 0.52, nB: 5, reach: [2.6, 2.0], rise: [1.2, 2.0], R: [3.0, 1.4], flat: 0.85, trunks: 1, lean: 1.2, tone: 0.92 },
+    { H: 9 + r() * 2.5, crown: 0.58, nB: 3, reach: [2.4, 1.6], rise: [1.0, 1.6], R: [2.6, 1.0], flat: 0.75, trunks: 2, lean: 2.6, tone: 1.06 },
+    { H: 12 + r() * 3, crown: 0.42, nB: 6, reach: [1.4, 0.9], rise: [1.8, 2.8], R: [2.1, 0.8], flat: 1.15, trunks: 1, lean: 0.6, tone: 0.86 },
+    { H: 5.5 + r() * 2, crown: 0.45, nB: 3, reach: [1.4, 1.0], rise: [0.8, 1.2], R: [1.9, 0.6], flat: 0.9, trunks: 1, lean: 1.0, tone: 1.12 },
+    { H: 10 + r() * 2, crown: 0.62, nB: 4, reach: [3.2, 1.8], rise: [0.6, 1.8], R: [2.0, 0.9], flat: 0.7, trunks: 1, lean: 1.6, tone: 0.98 },
+  ][arch % 6];
+  const H = A.H; const crown = H * A.crown;
   const bark = newBuild(); const leaves = newBuild();
   const wind = (p: THREE.Vector3) => [Math.pow(Math.max(0, p.y) / H, 2), 0] as [number, number];
-  // trunk with buttress flare
-  const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = far ? 2 : lo ? 4 : 9; const lx = (r() - 0.5) * 1.2, lz = (r() - 0.5) * 1.2;
-  for (let i = 0; i <= ts; i++) { const t = i / ts; tp.push(new THREE.Vector3(lx * t * t + Math.sin(t * 4 + seed) * 0.2 * t, crown * t - 0.3, lz * t * t)); tr.push(0.32 + 0.45 * Math.pow(1 - t, 6) - 0.1 * t); }
-  tube(bark, tp, tr, far ? 4 : lo ? 5 : 9, 1 / 3, WHITE, wind);
-  if (!lo) for (let k = 0; k < 4; k++) { // buttress roots
-    const a = k * Math.PI / 2 + r() * 0.6; const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-    tube(bark, bez(new THREE.Vector3(0, 1.6, 0).addScaledVector(d, 0.2), new THREE.Vector3(0, 0.4, 0).addScaledVector(d, 0.7), new THREE.Vector3(0, -0.3, 0).addScaledVector(d, 1.6), 4), [0.2, 0.18, 0.13, 0.1, 0.06], 5, 1 / 3, WHITE, () => [0, 0]);
+  const clumps: [THREE.Vector3, number][] = [];
+  for (let tk = 0; tk < A.trunks; tk++) {
+    const ta = r() * Math.PI * 2; const L = A.lean * (A.trunks > 1 ? 1 : r());
+    const lx = Math.cos(ta) * L, lz = Math.sin(ta) * L; const th = crown * (tk ? 0.85 : 1); const tw = tk ? 0.7 : 1;
+    const tp: THREE.Vector3[] = [], tr: number[] = []; const ts = far ? 2 : lo ? 4 : 9;
+    for (let i = 0; i <= ts; i++) { const t = i / ts; tp.push(new THREE.Vector3(lx * t * t + Math.sin(t * 4 + seed + tk) * 0.25 * t, th * t - 0.3, lz * t * t + Math.cos(t * 3 + seed) * 0.15 * t)); tr.push((0.3 + 0.45 * Math.pow(1 - t, 6) - 0.1 * t) * tw * (A.H < 8 ? 0.55 : 1)); }
+    tube(bark, tp, tr, far ? 4 : lo ? 5 : 9, 1 / 3, WHITE, wind);
+    if (!lo && tk === 0 && A.H >= 8) for (let k = 0; k < 4; k++) { // buttress roots
+      const a = k * Math.PI / 2 + r() * 0.6; const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+      tube(bark, bez(new THREE.Vector3(0, 1.6, 0).addScaledVector(d, 0.2), new THREE.Vector3(0, 0.4, 0).addScaledVector(d, 0.7), new THREE.Vector3(0, -0.3, 0).addScaledVector(d, 1.6), 4), [0.2, 0.18, 0.13, 0.1, 0.06], 5, 1 / 3, WHITE, () => [0, 0]);
+    }
+    const top = tp[tp.length - 1];
+    if (arch % 6 !== 5) clumps.push([top.clone().add(new THREE.Vector3(0, A.R[0] * 0.4, 0)), 1]);
+    else if (!lo) { // dead snag at the top of the old tree
+      tube(bark, [top, top.clone().add(new THREE.Vector3(0.4, 2.2, -0.3)), top.clone().add(new THREE.Vector3(0.9, 3.6, -0.2))], [0.16, 0.09, 0.03], 5, 1 / 3, WHITE, wind);
+    }
+    const nB = A.nB + Math.floor(r() * 2);
+    for (let k = 0; k < nB; k++) {
+      const a = (k / nB) * Math.PI * 2 + r() * 0.9; const f = arch % 6 === 3 ? 0.35 + (k / nB) * 0.6 : 0.65 + r() * 0.35; const y0 = th * f;
+      const st = new THREE.Vector3(lx * f * f, y0, lz * f * f);
+      const reach = A.reach[0] + r() * A.reach[1]; const rise = A.rise[0] + r() * A.rise[1];
+      const end = st.clone().add(new THREE.Vector3(Math.cos(a) * reach, rise, Math.sin(a) * reach));
+      const mid = st.clone().lerp(end, 0.5).add(new THREE.Vector3(0, arch % 6 === 0 ? 0.2 : 0.8, 0));
+      if (!lo) tube(bark, bez(st, mid, end, 4), [0.2, 0.15, 0.11, 0.08, 0.05].map((v) => v * (A.H < 8 ? 0.6 : 1)), 5, 1 / 3, WHITE, wind);
+      clumps.push([end, arch % 6 === 5 && r() < 0.35 ? 0 : 1]);
+    }
   }
-  // branches and canopy clumps
-  const clumps: THREE.Vector3[] = [tp[tp.length - 1].clone().add(new THREE.Vector3(0, 1.5, 0))];
-  const nB = 4 + Math.floor(r() * 3);
-  for (let k = 0; k < nB; k++) {
-    const a = (k / nB) * Math.PI * 2 + r() * 0.8; const y0 = crown * (0.7 + r() * 0.3);
-    const st = new THREE.Vector3(lx * (y0 / crown) ** 2, y0, lz * (y0 / crown) ** 2);
-    const reach = 2.6 + r() * 2.4; const rise = 1.2 + r() * 2.2;
-    const end = st.clone().add(new THREE.Vector3(Math.cos(a) * reach, rise, Math.sin(a) * reach));
-    const mid = st.clone().lerp(end, 0.5).add(new THREE.Vector3(0, 0.8, 0));
-    if (!lo) tube(bark, bez(st, mid, end, 4), [0.2, 0.15, 0.11, 0.08, 0.05], 5, 1 / 3, WHITE, wind);
-    clumps.push(end);
-  }
-  const leafCol = new THREE.Color(1, 1, 1);
-  for (const c of clumps) {
-    const R = 3.0 + r() * 1.4; const nC = far ? 3 : lo ? 6 : 18;
+  const leafCol = new THREE.Color(1, 1, 1).multiplyScalar(A.tone);
+  for (const [c, keep] of clumps) {
+    if (!keep) continue;
+    const R = A.R[0] + r() * A.R[1]; const nC = far ? 3 : lo ? 6 : 16;
     for (let k = 0; k < nC; k++) {
       const a = r() * Math.PI * 2, rr = Math.sqrt(r()) * R;
-      const off = new THREE.Vector3(Math.cos(a) * rr, (r() - 0.4) * R * 0.55 - (rr / R) * R * 0.25, Math.sin(a) * rr);
+      const off = new THREE.Vector3(Math.cos(a) * rr, ((r() - 0.4) * R * 0.55 - (rr / R) * R * 0.25) * A.flat, Math.sin(a) * rr);
       const shade = leafCol.clone().multiplyScalar(0.55 + 0.45 * Math.min(1, Math.max(0, off.y / R + 0.55)));
-      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (far ? 6.8 : lo ? 5.2 : 3.6) + r() * 1.2, r, shade, Math.pow(c.y / H, 2), 1.4);
+      card(leaves, c.clone().add(off), c.clone().add(new THREE.Vector3(0, -R * 0.6, 0)), (far ? 6.2 : lo ? 4.8 : 3.3) * (0.7 + 0.3 * R / 3) + r() * 1.0, r, shade, Math.pow(c.y / H, 2), 1.4);
     }
   }
   return [
@@ -361,20 +386,21 @@ function jungleTree(seed: number, lo: boolean, far = false): Part[] {
 function mangrove(seed: number, lo: boolean): Part[] {
   const r = mulberry32(seed); const m = vegMaterials();
   const bark = newBuild(); const leaves = newBuild(); const dark = new THREE.Color(0.5, 0.45, 0.38);
-  const nR = lo ? 4 : 8;
+  const nR = lo ? 5 : 11;
   for (let k = 0; k < nR; k++) {
     const a = (k / nR) * Math.PI * 2 + r() * 0.5; const R = 1.4 + r() * 0.9; const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
     tube(bark, bez(new THREE.Vector3(0, 1.8 + r() * 0.5, 0).addScaledVector(d, 0.15), new THREE.Vector3(0, 1.9, 0).addScaledVector(d, R * 0.8), new THREE.Vector3(0, -0.6, 0).addScaledVector(d, R), lo ? 3 : 6), [0.09, 0.08, 0.075, 0.07, 0.07, 0.06, 0.06], 4, 1 / 2, dark, () => [0, 0]);
   }
   for (let k = 0; k < 2; k++) {
-    const st = new THREE.Vector3((r() - 0.5) * 0.3, 1.7, (r() - 0.5) * 0.3); const end = new THREE.Vector3((r() - 0.5) * 2.5, 4.2 + r() * 1.2, (r() - 0.5) * 2.5);
+    const st = new THREE.Vector3((r() - 0.5) * 0.3, 1.7, (r() - 0.5) * 0.3); const end = new THREE.Vector3((r() - 0.5) * 2.8, 3.0 + r() * 0.7, (r() - 0.5) * 2.8);
     tube(bark, bez(st, st.clone().lerp(end, 0.5).add(new THREE.Vector3(0, 0.5, 0)), end, 4), [0.16, 0.13, 0.1, 0.07, 0.05], 5, 1 / 2, dark, (p) => [p.y / 6, 0]);
   }
   for (let c = 0; c < 5; c++) {
-    const cc = new THREE.Vector3((r() - 0.5) * 3.6, 3.9 + r() * 1.4, (r() - 0.5) * 3.6);
+    // low, dark, spreading canopy (mangroves are shrubby, not lollipop trees)
+    const cc = new THREE.Vector3((r() - 0.5) * 4.2, 2.9 + r() * 0.9, (r() - 0.5) * 4.2);
     for (let k = 0; k < (lo ? 4 : 12); k++) {
-      const off = new THREE.Vector3(r() - 0.5, (r() - 0.5) * 0.6, r() - 0.5).multiplyScalar(2.6);
-      card(leaves, cc.clone().add(off), cc.clone().add(new THREE.Vector3(0, -1.2, 0)), lo ? 3.2 : 2.3, r, new THREE.Color(0.62, 0.7, 0.58).multiplyScalar(0.8 + off.y * 0.25), 0.6, 1.2);
+      const off = new THREE.Vector3(r() - 0.5, (r() - 0.5) * 0.45, r() - 0.5).multiplyScalar(2.4);
+      card(leaves, cc.clone().add(off), cc.clone().add(new THREE.Vector3(0, -1.2, 0)), lo ? 2.8 : 2.0, r, new THREE.Color(0.42, 0.5, 0.36).multiplyScalar(0.8 + off.y * 0.25), 0.6, 1.2);
     }
   }
   return [
@@ -475,7 +501,7 @@ export function grassTuft(seed: number): THREE.BufferGeometry {
     for (let i = 0; i <= segs; i++) {
       const t = i / segs; const p = base.clone().addScaledVector(dir, lean * H * t * t).add(new THREE.Vector3(0, H * t * (1 - 0.15 * t), 0));
       const ww = w * (1 - t * 0.85);
-      const cb = new THREE.Color(0.1, 0.12, 0.04).lerp(dry ? new THREE.Color(0.55, 0.48, 0.24) : new THREE.Color(0.36, 0.42, 0.14), Math.pow(t, 0.8));
+      const cb = new THREE.Color(0.07, 0.08, 0.035).lerp(dry ? new THREE.Color(0.47, 0.41, 0.22) : new THREE.Color(0.27, 0.31, 0.13), Math.pow(t, 0.8));
       const nn = new THREE.Vector3(0, 1, 0).addScaledVector(dir, 0.25).normalize();
       vtx(b, p.clone().addScaledVector(side, -ww), nn, 0, t, cb, t * t, 0);
       vtx(b, p.clone().addScaledVector(side, ww), nn, 1, t, cb, t * t, 0);
@@ -498,7 +524,7 @@ export function buildModel(kind: ScatterKind, variant: number): ModelLods {
   const mk = (lo: boolean): Part[] => {
     switch (kind) {
       case 'palm': return palm(seed, lo);
-      case 'jungle_tree': return jungleTree(seed, lo);
+      case 'jungle_tree': return jungleTree(seed, lo, false, variant);
       case 'mangrove': return mangrove(seed, lo);
       case 'bush': return bush(seed, lo);
       case 'fern': return fern(seed, lo);
@@ -508,6 +534,6 @@ export function buildModel(kind: ScatterKind, variant: number): ModelLods {
       case 'seaweed': return seaweed(seed);
     }
   };
-  const far = kind === 'palm' ? palm(seed, true, true) : kind === 'jungle_tree' ? jungleTree(seed, true, true) : undefined;
+  const far = kind === 'palm' ? palm(seed, true, true) : kind === 'jungle_tree' ? jungleTree(seed, true, true, variant) : undefined;
   return { hi: compact(mk(false)), lo: compact(mk(true)), far: far && compact(far) };
 }

@@ -185,7 +185,10 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         for(int i=0;i<${NW};i++){
           vec4 w = uWaves[i]; vec2 d = w.xy; float k = 6.28318530718/w.w; float c = sqrt(G/k);
           float fade = 1.0 - smoothstep(w.w*0.25, w.w*0.6, foot);
-          float st = w.z*uSeaState*fade*shoal;
+          // macro variation (shading only, far field): each swell train waxes and wanes over a few hundred metres
+          float mk = texture2D(uFoamTex, base*0.0009 + vec2(0.37*float(i), 0.19*float(i))).g;
+          float macro = mix(1.0, 0.35 + 1.3*smoothstep(0.25, 0.75, mk), smoothstep(0.12, 1.2, foot));
+          float st = w.z*uSeaState*fade*shoal*macro;
           float f = k*(dot(d, base) - c*uTime); float s = sin(f), co = cos(f);
           T += vec3(-d.x*d.x*st*s, d.x*st*co, -d.x*d.y*st*s);
           B += vec3(-d.x*d.y*st*s, d.y*st*co, -d.y*d.y*st*s);
@@ -205,6 +208,20 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
           float fade = 1.0 - smoothstep(wl*0.25, wl*0.6, foot);
           float amp = 0.085 * fade * shoal * uSeaState;
           sl += d * amp * cos(k*(dot(d, base) - c*uTime) + fi*1.7);
+        }
+        // Second, longer normal-only set (25-90 m): resolved from altitude / far away, where the 4 shared waves alone
+        // read as long parallel stripes. Cross-directions + per-wave macro amplitude mask = no single dominant direction.
+        float farK = smoothstep(0.08, 0.9, foot);
+        for(int i=0;i<5;i++){
+          float fi = float(i);
+          float ang = fi*1.9 + 2.2;
+          vec2 d = vec2(cos(ang), sin(ang));
+          float wl = 26.0 + fi*15.0;
+          float k = 6.28318530718/wl; float c = sqrt(G/k);
+          float fade = 1.0 - smoothstep(wl*0.3, wl*0.7, foot);
+          float m = texture2D(uFoamTex, base*0.0011 + vec2(0.23*fi, 0.41*fi)).g;
+          float amp = (0.03 + 0.06*farK) * fade * shoal * uSeaState * smoothstep(0.2, 0.8, m)*1.6;
+          sl += d * amp * cos(k*(dot(d, base) - c*uTime) + fi*2.3);
         }
         n = normalize(n - vec3(sl.x, 0.0, sl.y));
       }
@@ -294,7 +311,9 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
             sAcc += s*wgt; wAcc += wgt;
           }
           float streak = clamp((sAcc/wAcc - 0.3)/0.38, 0.0, 1.0);
-          float bubbles = fbmT(vBase*0.4 + vec2(0.37, 0.11));
+          // second, finer streak octave along the trail (instead of isotropic bubbles, which read as a cell texture)
+          vec2 qa = vec2(dot(q, tdir), dot(q, vec2(-tdir.y, tdir.x)));
+          float bubbles = fbmT(vec2(qa.x*0.045, qa.y*0.9) + vec2(0.37, 0.11));
           // young foam is a solid churned mass; with age it tears into streaks and lace, then dissolves
           float cover = clamp(wakeFoam*1.2, 0.0, 1.0) * (1.0 - smoothstep(5.0, 9.0, wakeAge));
           // solid for the first ~1 s behind the transom, then torn by the streak noise
@@ -305,10 +324,11 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
           // churned texture inside the white: brighter boils, darker bubbly gaps
           float churn = fbmT(vBase*0.31 + vec2(uTime*0.02, 0.0));
           wakeVis *= mix(0.35, 1.0, smoothstep(0.3, 0.7, churn*0.5 + streak*0.5));
-          // fine bubbly lace (≈10 cm cells) so close-up foam has grain; mip-filtered away in the distance
-          wakeVis *= mix(0.6, 1.0, texture2D(uFoamTex, vBase*0.9).r);
-          // aerated water between the streaks
-          wakeRough *= 1.0 - smoothstep(6.0, 10.0, wakeAge)*0.6;
+          // fine grain stretched along the trail (no isotropic cells -> no visible tiling)
+          wakeVis *= mix(0.55, 1.0, fbmT(vec2(qa.x*0.11, qa.y*2.1) + vec2(0.61, 0.27)));
+          // aerated water between the streaks: torn by the same streak field, so the trail has ragged, feathered
+          // edges instead of reading as a pale slab with straight sides
+          wakeRough *= (1.0 - smoothstep(6.0, 10.0, wakeAge)*0.6) * mix(0.25, 1.0, smoothstep(0.15, 0.7, streak*0.7 + bubbles*0.3));
         }
 
         // --- wakes: hull-attached parts (bow wave along the hull, stem spray, thin Kelvin arms) ---
@@ -337,9 +357,9 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
             // thin lacy whitecap line on the young part of each arm, broken up by fine noise (no solid blades)
             float an = fbmT(vec2(behind*0.07, alat*0.35) + b.xy*0.003 + float(i)*0.13);
             float af = fbmT(vBase*0.55 + vec2(0.21, 0.63));
-            float young = 1.0 - smoothstep(Lh*0.5, Lh*0.8 + b2.x*1.3, behind);
+            float young = 1.0 - smoothstep(Lh*0.6, Lh*1.2 + b2.x*2.2, behind);
             float armAmt = arm * min(spd, 1.0) * young * smoothstep(Lh*0.2, Lh*0.7, behind);
-            float armFoam = smoothstep(0.45, 0.8, armAmt * an * af * 2.6) * 0.6;
+            float armFoam = smoothstep(0.35, 0.75, armAmt * an * mix(0.6, 1.0, af) * 2.4) * 0.8;
             kelvin = max(kelvin, armFoam);
             // the arms' wave (normal only) and the transverse waves trailing inside them
             // the arm's wave as a broad soft ridge (a thin steep one mirrors the sky as a ski-track line)
@@ -451,8 +471,12 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         // shoreline surf: foam lines that roll in toward the beach (sharp breaking front, a dissolving tail behind
         // it), a thin swash lip right at the waterline and lacy residue between, all broken up along the shore.
         float sd = shoreDist;
-        float surfZone = smoothstep(-0.5, 1.0, sd) * (1.0 - smoothstep(5.0, 11.0 + nBig*10.0, sd)) * (1.0 - smoothstep(1.6, 3.5, depth));
-        float sPhase = sd/7.0 + uTime*0.12 + nBig*2.5 + nMid*0.8;
+        // ONE band of surf right at the waterline (run-up), never a set of rings following the depth contours: the zone is
+        // limited to the first few metres / the last ~0.6 m of depth, its width wanders with world-space noise, and the
+        // breaking phase is offset along the shore so neighbouring stretches never line up into isolines.
+        float zoneW = 2.5 + nBig*4.0 + nMid*1.5;
+        float surfZone = smoothstep(-0.5, 0.6, sd) * (1.0 - smoothstep(zoneW*0.5, zoneW, sd)) * (1.0 - smoothstep(0.35, 0.75 + nMid*0.3, depth));
+        float sPhase = sd/9.0 + uTime*0.12 + nBig*4.0 + nMid*1.6;
         float sx = fract(sPhase);
         float sFront = smoothstep(0.0, 0.02, sx) * exp(-sx*16.0);
         float sTail = smoothstep(0.0, 0.04, sx) * exp(-sx*5.0);
@@ -468,7 +492,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         float lipW = 0.04 + nMid*0.1;
         // (tied to the shoreline distance too: on near-flat sand flats a shallow film would otherwise foam everywhere)
         float lip = (1.0 - smoothstep(0.0, lipW, depth)) * smoothstep(0.35, 0.55, laceN + 0.1) * (1.0 - smoothstep(1.5, 4.0, sd));
-        float residue = smoothstep(0.68, 0.84, laceN) * (1.0 - smoothstep(0.0, 0.6, depth)) * (1.0 - smoothstep(3.0, 9.0, sd)) * 0.35;
+        float residue = smoothstep(0.68, 0.84, laceN) * (1.0 - smoothstep(0.0, 0.3, depth)) * (1.0 - smoothstep(1.5, 4.0 + nBig*3.0, sd)) * 0.3;
         float shoreVis = clamp(max(max(surf, lip), residue), 0.0, 1.0);
 
         float foam = max(max(crestVis, shoreVis), max(wakeVis, max(kelvin, bowFoam)));
@@ -476,7 +500,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         foam *= 1.0 - smoothstep(600.0, 2000.0, dist)*0.7;
         vec3 foamLit = uFoamColor * (uSunColor*max(dot(N, L), 0.0)*0.28*shadow + uSkyZenith*0.5 + uSkyHorizon*0.4);
         // aerated water: lighter, greener body around foam (trail, crests, surf)
-        col += uScatter * (wakeRough*0.4 + crestFoam*0.2 + surfZone*0.12) * (uSunColor.g*0.2 + 0.05);
+        col += uScatter * (wakeRough*0.25 + crestFoam*0.2 + surfZone*0.12) * (uSunColor.g*0.2 + 0.05);
         col = mix(col + specCol, foamLit, foam);
 
         if(uDebug == 1.0) col = vec3(foam);
