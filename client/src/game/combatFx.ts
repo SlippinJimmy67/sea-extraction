@@ -205,7 +205,7 @@ export class CombatFx {
     for (const t of this.tracers) {
       if (!t.active) continue;
       t.t += dt * t.speed;
-      const head = Math.min(t.len, t.t), tail = Math.max(0, head - Math.min(7, t.speed * 0.022));
+      const head = Math.min(t.len, t.t), tail = Math.max(0, t.t - Math.min(7, t.speed * 0.022));
       if (tail >= t.len - 0.01) { t.active = false; t.mesh.visible = false; continue; }
       const m = t.mesh;
       m.position.set(t.ox + t.dx * tail, t.oy + t.dy * tail, t.oz + t.dz * tail);
