@@ -18,7 +18,7 @@ import type { Environment } from './environment';
 import type { WorldVisuals } from './worldVisuals';
 import type { Game } from '../game/game';
 import type { Settings } from '../ui/settings';
-import { getOfflineServer } from '../net/offline';
+import { offlineGatherPatrols } from '../net/offline'; // play7: the offline server lives in a worker
 import { ISLANDS } from '@shared/world';
 import { telemetry, setAreaResolver } from '../telemetry';
 
@@ -111,18 +111,7 @@ export class PerfHost {
     if (BENCH) {
       this.bench = new Bench({
         myPos: () => { const g = o.game(); return g && g.myPos.lengthSq() > 0 ? g.myPos : null; },
-        gatherPatrols: (x, z, n) => {
-          const srv = getOfflineServer(); const pats = srv.pirates?.patrols ?? [];
-          let k = 0;
-          for (const pb of pats) {
-            if (k >= n) break;
-            const b = srv.world.boats.get(pb.boatId); if (!b) continue;
-            const a = (k / n) * Math.PI * 2 + 0.4; b.x = x + Math.cos(a) * (70 + k * 20); b.z = z + Math.sin(a) * (70 + k * 20); b.vx = b.vz = 0;
-            k++;
-          }
-          console.info(`[bench] pulled ${k} patrol boats alongside`);
-          return k;
-        },
+        gatherPatrols: (x, z, n) => { offlineGatherPatrols(x, z, n); return n; },
         info: () => ({ preset: o.env.quality, scale: this.adaptive.scale, gpu: this.gpu.renderer, size: [innerWidth, innerHeight], dpr: o.renderer.getPixelRatio() }),
       });
     }

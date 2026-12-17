@@ -107,7 +107,12 @@ export class PirateDirector implements Host {
   rng(): number { return this.rand(); }
   humans(): readonly Human[] { return this.humanList; }
   human(pid: number): Human | undefined { return this.humanMap.get(pid); }
-  *allPirates(): Iterable<PirateBase> { for (const b of this.bots.values()) if (b.alive) yield b; }
+  /** play7: the live bots as an array rebuilt once per tick (was a generator per call: garbage on every trigger check). */
+  allPirates(): Iterable<PirateBase> {
+    if (this.aliveTick !== this.tick) { this.aliveTick = this.tick; this.aliveList.length = 0; for (const b of this.bots.values()) if (b.alive) this.aliveList.push(b); }
+    return this.aliveList;
+  }
+  private aliveList: PirateBase[] = []; private aliveTick = -1;
   landBots(): LandPirate[] { return [...this.bots.values()].filter((b): b is LandPirate => b instanceof LandPirate); }
 
   delayedChest(pid: number, ticksAgo: number, out: Vec3): boolean {

@@ -95,6 +95,13 @@ export abstract class PirateBase {
   lastShout = -1e9;
   /** Set by land / boat behaviour each tick. */
   fireAllowed = false;
+  /**
+   * play7: can the target see this bot's torso (from the target's eye)? A pirate whose head alone clears a crest
+   * sees you, but you can't see him in a dark cave: he doesn't fire until his body is in view (land bots step out).
+   */
+  exposed = true;
+  /** Tick the bot last had the target in sight but was not exposed (0 = exposed / not in sight). */
+  hiddenSince = 0;
   thinkPhase: number;
 
   constructor(readonly pid: number, readonly role: BotRole, readonly host: Host) {
@@ -158,6 +165,16 @@ export abstract class PirateBase {
     // Switch to a newly spotted human if we have none, or the current one has been gone a while.
     if (bestNew && (!this.target || (!this.targetVisible && this.tick - this.lastSeenTick > SIM_HZ * 2))) this.acquire(bestNew, true);
     if (this.targetVisible) { if (!this.onTargetSince) this.onTargetSince = this.tick; } else this.onTargetSince = 0;
+    // play7: exposure to the target (torso seen from their eye).
+    const th = this.targetVisible && this.target ? this.host.human(this.target) : undefined;
+    this.exposed = th ? this.exposedTo(th.box.hx, th.box.hy, th.box.hz) : true;
+    if (th && !this.exposed) { if (!this.hiddenSince) this.hiddenSince = this.tick; } else this.hiddenSince = 0;
+  }
+
+  /** play7: is this bot's chest visible from (ex, ey, ez)? (Head and shoulders over a crest don't count.) */
+  exposedTo(ex: number, ey: number, ez: number): boolean {
+    const crouch = this.p.crouch; const seat = this.p.mode === 'seat';
+    return losClear(ex, ey, ez, this.pos[0], this.pos[1] + (crouch ? 0.8 : seat ? 0.75 : 1.15), this.pos[2]);
   }
 
   /** Lock onto a human. `seen` = by sight (reaction delay from now). */
@@ -293,6 +310,7 @@ export abstract class PirateBase {
     if (dist > Math.min(this.cfg.engage, w.range * 0.9)) return btn;
     if (w.cls === 'shotgun' && dist > 22) return btn;
     if (w.cls === 'melee' && dist > 2.3) return btn;
+    if (!this.exposed && w.cls !== 'melee') return btn; // play7: never fire from where the target can't see you
     if (this.friendlyInLine(dist)) return btn;
     // Marksmen settle the scope first (the glint players see).
     if (w.cls === 'rifle' && this.tick - this.aimInSince < SIM_HZ * 1.25) return btn;

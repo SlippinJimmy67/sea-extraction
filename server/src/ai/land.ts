@@ -298,6 +298,7 @@ export class LandPirate extends PirateBase {
     }
     // In range: sidestep around while shooting.
     this.moveSpeed = 0.75;
+    if (this.needsToShow()) { this.stepIntoView(tx, ty, tz); return; } // play7
     if (this.tick >= this.strafeUntil || this.arrived()) {
       const ax = tx - this.pos[0], az = tz - this.pos[2]; const al = Math.hypot(ax, az) || 1;
       const s = this.host.rng() < 0.5 ? -1 : 1; const r = 2.5 + this.host.rng() * 2.5;
@@ -355,7 +356,7 @@ export class LandPirate extends PirateBase {
         if (this.arrived(0.5)) { this.coverPhase = 'hide'; this.phaseUntil = this.tick + Math.round((0.6 + this.host.rng() * 0.8) * SIM_HZ); this.stop(); }
         return;
       case 'hide': {
-        this.crouch = true; this.fireAllowed = false;
+        this.crouch = true; this.fireAllowed = false; this.showAt = null;
         this.moveTo([c.x, c.y, c.z], 0.35);
         const w2 = this.weapon(); const mag = p.mags[p.slot] ?? 0;
         if (w2?.ammo && mag < w2.mag * 0.5 && p.rel <= 0 && (p.res[w2.ammo] ?? 0) > 0) { this.reloadPulse(); this.say('reload', 10); }
@@ -374,11 +375,37 @@ export class LandPirate extends PirateBase {
       }
       case 'peek':
         this.crouch = false;
-        if (this.peekAt) this.moveTo(this.peekAt, 0.3); else this.stop();
+        if (this.needsToShow()) { this.stepIntoView(tx, ty, tz); this.phaseUntil = Math.max(this.phaseUntil, this.tick + SIM_HZ); } // play7
+        else if (this.showAt) this.moveTo(this.showAt, 0.3);
+        else if (this.peekAt) this.moveTo(this.peekAt, 0.3); else this.stop();
         this.moveSpeed = 0.6;
         if (this.tick >= this.phaseUntil || (p.mags[p.slot] ?? 1) <= 0) { this.coverPhase = 'hide'; this.phaseUntil = this.tick + Math.round((0.9 + this.host.rng() * 1.3) * SIM_HZ); }
         return;
     }
+  }
+
+  /** play7: in sight of the target but hidden from them (head over a crest) for a moment: time to step out. */
+  private needsToShow(): boolean { return this.targetVisible && !this.exposed && this.hiddenSince > 0 && this.tick - this.hiddenSince > SIM_HZ * 0.5; }
+  private showAt: Vec3 | null = null;
+  private showUntil = 0;
+  /**
+   * play7: move to a nearby spot where the target can see this bot's torso (toward the target first, then to the
+   * sides), so fire always comes from a visible body. Falls back to closing in.
+   */
+  private stepIntoView(tx: number, ty: number, tz: number): void {
+    if (this.showAt && this.tick < this.showUntil) { this.moveTo(this.showAt, 0.3); this.moveSpeed = 0.75; return; }
+    const h = this.target ? this.host.human(this.target) : undefined; if (!h) return;
+    const ax = tx - this.pos[0], az = tz - this.pos[2]; const al = Math.hypot(ax, az) || 1; const ux = ax / al, uz = az / al;
+    const nav = this.squad.nav; let pick: Vec3 | null = null;
+    for (const [f, sd] of [[2.5, 0], [2, 2.5], [2, -2.5], [4.5, 0], [0.5, 4], [0.5, -4], [4, 4], [4, -4], [7, 0]] as const) {
+      const n = nav.nearest(this.pos[0] + ux * f - uz * sd, this.pos[1], this.pos[2] + uz * f + ux * sd, 1.6, 2.5); if (n < 0) continue;
+      const nx = nav.nodeX(n), ny = nav.nodeY(n), nz = nav.nodeZ(n);
+      if (Math.hypot(nx - this.home[0], nz - this.home[2]) > this.cfg.leash) continue;
+      if (losClear(h.box.hx, h.box.hy, h.box.hz, nx, ny + 1.15, nz)) { pick = [nx, ny, nz]; break; }
+    }
+    if (!pick) { const n = nav.nearest(this.pos[0] + ux * 4, this.pos[1], this.pos[2] + uz * 4, 2, 3); if (n >= 0) pick = [nav.nodeX(n), nav.nodeY(n), nav.nodeZ(n)]; }
+    this.showAt = pick; this.showUntil = this.tick + SIM_HZ * 2;
+    if (pick) { this.moveTo(pick, 0.3); this.moveSpeed = 0.75; } else this.stop();
   }
 
   private reloadPulse(): void { /* RELOAD is pressed by triggerButtons when empty; behind cover we top up early. */ this.forceReload = true; }
@@ -566,7 +593,7 @@ export class LandPirate extends PirateBase {
   override triggerButtons(prevBtn: number): number {
     let btn = super.triggerButtons(prevBtn);
     if (this.forceReload) { this.forceReload = false; if (!(prevBtn & BTN.RELOAD)) btn |= BTN.RELOAD; btn &= ~BTN.FIRE; }
-    if (this.suppressing && this.lastSeen && this.tick >= this.reactAt) {
+    if (this.suppressing && this.lastSeen && this.tick >= this.reactAt && this.exposedTo(this.lastSeen[0], this.lastSeen[1] + 1.6, this.lastSeen[2])) { // play7: only from a spot they can see
       // Suppressive burst at the last known spot (big error: this is pressure, not precision).
       const w = this.weapon();
       if (w?.auto && (this.tick % 50) < 14 && !this.friendlyInLine(60)) {

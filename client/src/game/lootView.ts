@@ -30,6 +30,8 @@ function placedAt(x: number, z: number): boolean {
   return placed.has(`${x.toFixed(2)},${z.toFixed(2)}`);
 }
 
+const LOOT_CULL = 150; // play7
+
 interface Prop { view: LootableView; obj: THREE.Group; model: THREE.Object3D | null; empty: boolean; }
 
 export class LootView {
@@ -104,7 +106,14 @@ export class LootView {
     });
   }
 
-  update(t: number): void {
+  /** play7: hide props beyond LOOT_CULL m of the camera (each crate/barrel is 2–6 draws; ~4 px tall at 150 m). */
+  private cullT = 0;
+  update(t: number, cam?: THREE.Vector3): void {
+    if (cam && (this.cullT += 1) % 10 === 1) {
+      const R2 = LOOT_CULL * LOOT_CULL;
+      for (const p of this.props.values()) { const dx = p.obj.position.x - cam.x, dz = p.obj.position.z - cam.z; p.obj.visible = dx * dx + dz * dz < R2; }
+      if (this.stash) { const dx = this.stash.position.x - cam.x, dz = this.stash.position.z - cam.z; this.stash.visible = dx * dx + dz * dz < R2 * 2; }
+    }
     for (const p of this.props.values()) {
       if (p.view.kind !== 'sack' || p.view.y > 0.3) continue;
       // Floating sack: ride the swell, roll a little.

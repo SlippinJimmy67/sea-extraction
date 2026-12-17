@@ -253,10 +253,11 @@ export class RaidSystem {
     const owners = this.owners();
     // ---- Warded plots: nobody gets in (owner offline, reconnect-held or unclaimed). An ongoing raid keeps it open. ----
     if (t % 2 === 0) {
+      const all = this.h.everyone(); // play7: once per step, not once per homestead
       for (const isl of HOME_ISLANDS) {
         const ow = owners.get(isl.id);
         if ((ow && this.h.online(ow.pid)) || this.raids.has(isl.id)) continue;
-        for (const e of this.h.everyone()) {
+        for (const e of all) {
           if (ow && e.pid === ow.pid) continue; // a held (disconnected) owner's body stays home
           const dx = e.wp[0] - isl.x, dz = e.wp[2] - isl.z; const d = Math.hypot(dx, dz);
           if (d >= RAID.WARD_R) continue;

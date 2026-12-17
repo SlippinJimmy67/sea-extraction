@@ -275,7 +275,7 @@ export function collidersNear(x: number, z: number, radius: number, out: Collide
   const i0 = Math.floor((x - radius) / CELL), i1 = Math.floor((x + radius) / CELL), j0 = Math.floor((z - radius) / CELL), j1 = Math.floor((z + radius) / CELL);
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     const a = grid.get(key(i, j)); if (!a) continue;
-    for (const c of a) { if (Math.hypot(c.x - x, c.z - z) < c.r + radius && !out.includes(c)) out.push(c); }
+    for (const c of a) { const ex = c.x - x, ez = c.z - z, rr = c.r + radius; if (ex * ex + ez * ez < rr * rr && !out.includes(c)) out.push(c); } // play7: no Math.hypot
   }
   return out;
 }

@@ -50,13 +50,18 @@ interface Frame { tick: number; boxes: Map<number, Hitbox>; boats: BoatState[]; 
 export class LagHistory {
   private frames: Frame[] = [];
 
+  /** play7: recycled frames (hitbox objects, boat copies and maps reused: no per-tick garbage). */
+  private spare: (Frame & { pool: Hitbox[] })[] = [];
   record(w: SimWorld): void {
-    const boxes = new Map<number, Hitbox>();
-    for (const p of w.players.values()) if (p.hp > 0) boxes.set(p.id, playerHitbox(p, w.boats));
-    const boats: BoatState[] = [];
-    for (const b of w.boats.values()) boats.push({ ...b, seats: b.seats });
-    this.frames.push({ tick: w.tick, boxes, boats });
-    if (this.frames.length > HISTORY_TICKS) this.frames.shift();
+    const f = (this.spare.pop() ?? { tick: 0, boxes: new Map<number, Hitbox>(), boats: [], pool: [] }) as Frame & { pool: Hitbox[] };
+    f.tick = w.tick; f.boxes.clear();
+    let k = 0;
+    for (const p of w.players.values()) if (p.hp > 0) { const hb = f.pool[k] ?? (f.pool[k] = playerHitbox(p, w.boats)); k++; f.boxes.set(p.id, playerHitbox(p, w.boats, hb)); }
+    let n = 0;
+    for (const b of w.boats.values()) { const c = f.boats[n]; if (c) Object.assign(c, b); else f.boats[n] = { ...b, seats: b.seats }; n++; }
+    f.boats.length = n;
+    this.frames.push(f);
+    if (this.frames.length > HISTORY_TICKS) this.spare.push(this.frames.shift() as Frame & { pool: Hitbox[] });
   }
 
   clear(): void { this.frames = []; }

@@ -130,11 +130,26 @@ function makeDecalTex(kind: 'hole' | 'metal' | 'wood' | 'sand'): THREE.Texture {
 export type ShellKind = 'brass' | 'rifle' | 'shell';
 /** Floor under a falling case: height + surface, or null over open water. */
 export type ShellFloor = (x: number, y: number, z: number) => { y: number; surface: string } | null;
-interface Shell { mesh: THREE.Mesh; kind: ShellKind; vx: number; vy: number; vz: number; wx: number; wy: number; wz: number; life: number; bounces: number; rest: boolean; }
+interface Shell { mesh: THREE.Object3D; kind: ShellKind; vx: number; vy: number; vz: number; wx: number; wy: number; wz: number; life: number; bounces: number; rest: boolean; }
 
 interface Tracer { mesh: THREE.Mesh; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; len: number; t: number; speed: number; active: boolean; }
 interface Bolt { mesh: THREE.Mesh; x: number; y: number; z: number; vx: number; vy: number; vz: number; g: number; active: boolean; life: number; }
-interface Decal { mesh: THREE.Mesh; life: number; }
+interface Decal { mesh: THREE.Object3D; life: number; tex: number; alpha: number; }
+/**
+ * play7: bullet holes and spent cases were one draw each (120 + 64 pooled meshes, each hole with its own material
+ * clone for the fade): a firefight left ~100 extra draws for 40 s. Now the pool entries are plain transforms and
+ * each frame packs the live ones into one InstancedMesh per hole texture / case kind; the hole fade is a per-instance
+ * alpha attribute.
+ */
+function instancedAlpha(mat: THREE.MeshBasicMaterial): THREE.MeshBasicMaterial {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = 'attribute float aAlpha;\nvarying float vAlpha;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vAlpha = aAlpha;');
+    sh.fragmentShader = 'varying float vAlpha;\n' + sh.fragmentShader.replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\n  diffuseColor.a *= vAlpha;');
+  };
+  mat.customProgramCacheKey = () => 'play7-decal-alpha';
+  return mat;
+}
+const DECAL_N = 120;
 
 const C = (hex: number) => new THREE.Color(hex);
 const SAND = C(0xc9b48a), SAND_D = C(0x9c8762), WOOD = C(0x7a5a3a), WOOD_L = C(0xb08a5e), WATER = C(0xe8f2f2), BLOOD = C(0x6e0f0c), BLOOD_L = C(0x9a1c14), SPARK = C(0xffc070), ROCK = C(0x8d8478), SMOKE = C(0xb9b4aa), SMOKE_DIM = C(0x8f8b84), FLASH = C(0xffd9a0); // polish5: SMOKE_DIM / FLASH
@@ -151,6 +166,8 @@ export class CombatFx {
   private flashes: { s: THREE.Sprite; t: number }[] = [];
   private decals: Decal[] = [];
   private decalNext = 0;
+  private decalInst: THREE.InstancedMesh[] = []; // play7: hole, metal, wood, sand
+  private shellInst = new Map<ShellKind, THREE.InstancedMesh>(); // play7
   readonly light = new THREE.PointLight(0xffb070, 0, 14, 1.6);
   private lightT = 0;
   private tracerMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
@@ -180,15 +197,24 @@ export class CombatFx {
       s.visible = false; s.renderOrder = 6; this.root.add(s); this.flashes.push({ s, t: 0 });
     }
     const dg = new THREE.PlaneGeometry(0.16, 0.16);
-    for (let i = 0; i < 120; i++) { const mat = this.decalMat.clone(); mat.color.set(0xffffff); mat.map = this.decalTex.hole; const m = new THREE.Mesh(dg, mat); m.visible = false; this.root.add(m); this.decals.push({ mesh: m, life: 0 }); }
+    for (const tex of [this.decalTex.hole, this.decalTex.metal, this.decalTex.wood, this.decalTex.sand]) { // play7: instanced
+      const mat = instancedAlpha(this.decalMat.clone()); mat.color.set(0xffffff); mat.map = tex; mat.opacity = 1;
+      const g = dg.clone(); g.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(new Float32Array(DECAL_N), 1));
+      const im = new THREE.InstancedMesh(g, mat, DECAL_N); im.count = 0; im.frustumCulled = false; im.name = 'decals'; this.root.add(im); this.decalInst.push(im);
+    }
+    for (let i = 0; i < DECAL_N; i++) { const m = new THREE.Object3D(); m.visible = false; this.decals.push({ mesh: m, life: 0, tex: 0, alpha: 0 }); }
     // Spent cases: brass pistol / rifle cases, red plastic shotgun shells (real sizes).
     const brass = new THREE.MeshStandardMaterial({ color: 0xc9a14a, metalness: 0.9, roughness: 0.35 });
     const red = new THREE.MeshStandardMaterial({ color: 0x8e2a1c, metalness: 0, roughness: 0.6 });
     const geo = { brass: new THREE.CylinderGeometry(0.0048, 0.0048, 0.02, 6), rifle: new THREE.CylinderGeometry(0.0055, 0.0062, 0.055, 6), shell: new THREE.CylinderGeometry(0.0095, 0.0095, 0.065, 8) };
     for (let i = 0; i < 64; i++) {
       const kind: ShellKind = i < 36 ? 'brass' : i < 52 ? 'rifle' : 'shell';
-      const m = new THREE.Mesh(geo[kind], kind === 'shell' ? red : brass); m.visible = false; m.castShadow = false; this.root.add(m);
+      const m = new THREE.Object3D(); m.visible = false; // play7: drawn through shellInst
       this.shells.push({ mesh: m, kind, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, life: 0, bounces: 0, rest: false });
+    }
+    for (const kind of ['brass', 'rifle', 'shell'] as ShellKind[]) {
+      const im = new THREE.InstancedMesh(geo[kind], kind === 'shell' ? red : brass, this.shells.filter((x) => x.kind === kind).length);
+      im.count = 0; im.frustumCulled = false; im.castShadow = false; im.name = 'shells'; this.root.add(im); this.shellInst.set(kind, im);
     }
   }
 
@@ -330,9 +356,8 @@ export class CombatFx {
     this.q.setFromUnitVectors(this.tmp.set(0, 0, 1), this.tmp2.copy(n).normalize()); d.mesh.quaternion.copy(this.q);
     d.mesh.rotateZ(Math.random() * Math.PI * 2);
     d.mesh.scale.setScalar((surface === 'sand' ? 1.8 : surface === 'wood' ? 1.1 : 0.9) * (0.8 + Math.random() * 0.4));
-    const mat = d.mesh.material as THREE.MeshBasicMaterial;
-    mat.map = surface === 'metal' ? this.decalTex.metal : surface === 'wood' ? this.decalTex.wood : surface === 'sand' ? this.decalTex.sand : this.decalTex.hole;
-    mat.opacity = surface === 'sand' ? 0.7 : 0.95;
+    d.tex = surface === 'metal' ? 1 : surface === 'wood' ? 2 : surface === 'sand' ? 3 : 0;
+    d.alpha = surface === 'sand' ? 0.7 : 0.95;
   }
 
   /** Harpoon bolt in flight. */
@@ -378,11 +403,24 @@ export class CombatFx {
       b.mesh.position.set(b.x, b.y, b.z);
       if (Math.hypot(b.vx, b.vy, b.vz) > 0.1) b.mesh.lookAt(b.x + b.vx, b.y + b.vy, b.z + b.vz);
     }
+    // play7: pack live holes (within 45 m; farther ones are sub-pixel) into the per-texture instanced meshes
+    const cp = this.camera.position;
+    for (const im of this.decalInst) im.count = 0;
     for (const d of this.decals) {
       if (!d.mesh.visible) continue;
-      d.life -= dt; if (d.life <= 0) d.mesh.visible = false;
-      else if (d.life < 3) (d.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min((d.mesh.material as THREE.MeshBasicMaterial).opacity, d.life / 3 * 0.95);
+      d.life -= dt; if (d.life <= 0) { d.mesh.visible = false; continue; }
+      if (d.life < 3) d.alpha = Math.min(d.alpha, d.life / 3 * 0.95);
+      if (d.mesh.position.distanceToSquared(cp) > 45 * 45) continue;
+      const im = this.decalInst[d.tex]; const k = im.count++;
+      d.mesh.updateMatrix(); im.setMatrixAt(k, d.mesh.matrix); (im.geometry.getAttribute('aAlpha') as THREE.BufferAttribute).setX(k, d.alpha);
     }
+    for (const im of this.decalInst) if (im.count) { im.instanceMatrix.needsUpdate = true; im.geometry.getAttribute('aAlpha').needsUpdate = true; }
+    for (const im of this.shellInst.values()) im.count = 0;
+    for (const sh of this.shells) {
+      if (sh.life <= 0 || !sh.mesh.visible || sh.mesh.position.distanceToSquared(cp) > 30 * 30) continue;
+      const im = this.shellInst.get(sh.kind)!; sh.mesh.updateMatrix(); im.setMatrixAt(im.count++, sh.mesh.matrix);
+    }
+    for (const im of this.shellInst.values()) if (im.count) im.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void { this.root.removeFromParent(); }

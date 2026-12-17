@@ -361,7 +361,7 @@ export function wardFade(edgeDist: number, onBoat: boolean): number {
   return t * t * (3 - 2 * t);
 }
 
-interface HomeView { L: BaseLayout; parts: THREE.Group | null; key: string; dome: THREE.Mesh | null; beacon: THREE.PointLight | null; beaconMesh: THREE.Mesh | null; }
+interface HomeView { L: BaseLayout; st: THREE.Group; parts: THREE.Group | null; key: string; dome: THREE.Mesh | null; beacon: THREE.PointLight | null; beaconMesh: THREE.Mesh | null; }
 
 export class BaseWorldView {
   readonly root = new THREE.Group();
@@ -369,13 +369,14 @@ export class BaseWorldView {
   private sparks: THREE.Points;
   private sparkV: Float32Array; private sparkLife: Float32Array;
   private t = 0;
+  private cullN = 0; // play7
 
   constructor() {
     this.root.name = 'bases';
     for (const h of HOMESTEADS) {
       const L = baseLayout(h.islandId); if (!L) continue;
-      this.root.add(buildStations(L));
-      this.homes.set(h.islandId, { L, parts: null, key: '', dome: null, beacon: null, beaconMesh: null });
+      const st = buildStations(L); this.root.add(st);
+      this.homes.set(h.islandId, { L, st, parts: null, key: '', dome: null, beacon: null, beaconMesh: null });
     }
     // Bench sparks (pool of 60).
     const n = 60; const pos = new Float32Array(n * 3).fill(-9999);
@@ -416,8 +417,15 @@ export class BaseWorldView {
   }
 
   /** Per frame: dome swirl + distance fade (`viewer` = the local player), raid beacons, bench sparks (`craftingAt` = your bench while a job runs). */
-  update(dt: number, craftingAt: { x: number; y: number; z: number } | null, viewer?: { x: number; z: number }, onBoat = false): void {
+  update(dt: number, craftingAt: { x: number; y: number; z: number } | null, viewer?: { x: number; z: number }, onBoat = false, cam?: THREE.Vector3): void {
     this.t += dt;
+    // play7: distance cull — every homestead's stations + walls were drawn world-wide (≈10–30 tiny draws per home,
+    // ~200 at a homestead with neighbours in view). Stations go at 220 m, walls / tower / vault at 650 m.
+    if (cam && (this.cullN += 1) % 8 === 1) for (const hv of this.homes.values()) {
+      const d2 = (hv.L.cx - cam.x) ** 2 + (hv.L.cz - cam.z) ** 2;
+      hv.st.visible = d2 < 220 * 220;
+      if (hv.parts) { hv.parts.visible = d2 < 650 * 650; for (const c of hv.parts.children) c.castShadow = d2 < 160 * 160; }
+    }
     for (const hv of this.homes.values()) {
       if (!hv.dome) continue;
       const edge = viewer ? Math.hypot(viewer.x - hv.L.cx, viewer.z - hv.L.cz) - RAID.WARD_R : 1e9;

@@ -27,7 +27,7 @@ import type { Hud } from '../ui/hud';
 import { Gameplay } from './gameplay';
 import { canUseHands } from '@shared/sim/weapons';
 import { weaponOf } from '@shared/items';
-import { PirateFx, pirateAvatarKey, pirateLabel, stylePirate } from './pirates'; // [bots]
+import { PirateFx, pirateAvatarKey, pirateLabel, stylePirate, caveLift } from './pirates'; // [bots]; play7: caveLift
 import { syncBoatUpgrades } from './boatUpgrades'; // prog3: visible boat upgrades
 import { boatDef } from '@shared/progression'; // prog3: upgraded hull max
 import { EventsClient } from './events'; // events6: world events
@@ -54,7 +54,7 @@ export interface GameOptions {
 }
 
 interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; }
-interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; bot?: string; }
+interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; bot?: string; lift?: boolean; }
 
 const tmp3: Vec3 = [0, 0, 0];
 const gd: [number, number, number] = [0, 0, 0];
@@ -80,6 +80,8 @@ export class Game {
   private tagLayer: HTMLDivElement;
   /** Most recent world-space render position of the local player. */
   readonly myPos = new THREE.Vector3();
+  /** play7: how far underground the camera is (0..1, main.ts sets it from the world's cave factor). */
+  caveLight = 0;
   myBoatPose: Pose | null = null;
   private fpsAcc = 0; private fpsN = 0; private fps = 0;
   readonly gameplay: Gameplay;
@@ -255,7 +257,7 @@ export class Game {
         const st = this.boats.get(me.boat)?.state;
         target = { kind: 'boat', pos: v2.set(bp.x, bp.y, bp.z), length: def.length, deckY: def.deckY, speed: st ? Math.hypot(st.vx, st.vz) : 0, boatYaw: bp.yaw, driving: me.seat === 0 };
       } else {
-        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch || me.hp <= 0, swim: me.mode === 'swim', aim: me.aim && me.hp > 0 };
+        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch || me.hp <= 0, swim: me.mode === 'swim', aim: me.aim && me.hp > 0, boatLen: me.boat ? BOATS[this.boats.get(me.boat)?.state.type ?? 'skiff']?.length : undefined }; // play7: boatLen
       }
       this.rig.update(dt, target, T);
     }
@@ -374,6 +376,7 @@ export class Game {
       y: p.boat ? obj.position.y : p.y, onBoat: !!p.boat,
     });
     rp.avatar.update(dt);
+    if (!local && (this.caveLight > 0.05 || rp.lift)) { caveLift(obj, this.caveLight); rp.lift = this.caveLight > 0.05; } // play7: readable bodies underground
     if (bot) { // [bots] pirate gear + scope glint
       stylePirate(obj, bot, this.clock);
       v1.copy(obj.position); v1.y += p.crouch ? 1.15 : 1.6;

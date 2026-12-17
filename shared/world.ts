@@ -672,7 +672,7 @@ function gridFor(x: number, z: number): Grid | undefined {
   for (const g of GRIDS) {
     const span = g.nb * BLOCK;
     if (x >= g.x0 && z >= g.z0 && x < g.x0 + span && z < g.z0 + span) {
-      const d = Math.hypot(x - g.rt.def.x, z - g.rt.def.z) - g.rt.def.radius * 1.2;
+      const ex = x - g.rt.def.x, ez = z - g.rt.def.z; const d = Math.sqrt(ex * ex + ez * ez) - g.rt.def.radius * 1.2; // play7: no Math.hypot in the hot path
       if (d < bd) { bd = d; best = g; }
     }
   }

@@ -17,9 +17,17 @@ import { CAVE_SHAFT } from '@shared/cave'; // vis7
  */
 export interface CameraCollider {
   raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, target: CamTarget): number | null;
+  /**
+   * play7: soft keep-out: distance from the camera point to the nearest thing that must not fill the frame (palm
+   * trunks, an outboard on your own boat), minus its radius; < KEEP_OUT pushes the camera in along the boom (eased).
+   */
+  clearance?(x: number, y: number, z: number, target: CamTarget): number;
 }
 
-export interface FootTarget { kind: 'foot'; pos: THREE.Vector3; crouch: boolean; swim: boolean; aim: boolean; }
+/** play7: `boatLen`: standing on a boat's deck (per-boat framing: a little higher on small boats). */
+export interface FootTarget { kind: 'foot'; pos: THREE.Vector3; crouch: boolean; swim: boolean; aim: boolean; boatLen?: number; }
+/** play7: how far (m) soft occluders are kept from the camera. */
+const KEEP_OUT = 0.75;
 export interface BoatTarget { kind: 'boat'; pos: THREE.Vector3; length: number; deckY: number; speed: number; boatYaw: number; driving: boolean; }
 export type CamTarget = FootTarget | BoatTarget;
 
@@ -141,6 +149,10 @@ export class CameraRig {
     let back: number, side: number, up: number, fov: number;
     if (target.kind === 'foot') {
       back = THREE.MathUtils.lerp(AIM_CAM.back, AIM_CAM.backAim, ab); side = THREE.MathUtils.lerp(AIM_CAM.side, AIM_CAM.sideAim, ab); up = THREE.MathUtils.lerp(AIM_CAM.up, AIM_CAM.upAim, ab);
+      // play7: per-boat framing on deck: on a small hull lift the camera and pull it in a little, so the gunwale and
+      // the outboard don't fill the bottom of the frame (bigger decks keep the normal boom).
+      const bl = target.boatLen ?? 0;
+      if (bl > 0) { const k = THREE.MathUtils.clamp((9 - bl) / 5, 0, 1) * (1 - ab * 0.6); up += 0.35 * k; back -= 0.35 * k; }
       fov = THREE.MathUtils.lerp(this.settings.fov, this.settings.fov * this.adsFov, ab) + this.fovKick;
     } else {
       back = 3.2 + target.length * 0.85; side = 0; up = 0.3;
@@ -162,13 +174,33 @@ export class CameraRig {
       const floor = this.floorAt(x, z, waveT, target);
       if (y < floor) { allowed = Math.max(0.4, (back * (i - 1)) / steps); break; }
     }
-    // Boats / structures along the boom.
+    // Boats / structures along the boom. play7: a swept boom (centre ray + four rays offset by the near plane's
+    // half-size), so a post or trunk just beside the line no longer ends up filling the frame.
+    const nr = 0.22;
     for (const c of this.colliders) {
-      const t = c.raycast(shoulder.x, shoulder.y, shoulder.z, -fwd.x, -fwd.y, -fwd.z, back + 0.3, target);
-      if (t !== null && t - 0.3 < allowed) allowed = Math.max(0.35, t - 0.3);
+      for (let k = 0; k < 5; k++) {
+        const ox = k === 1 ? nr : k === 2 ? -nr : 0, oy = k === 3 ? nr : k === 4 ? -nr : 0;
+        const sx = shoulder.x + right.x * ox, sy = shoulder.y + oy, sz = shoulder.z + right.z * ox;
+        const t = c.raycast(sx, sy, sz, -fwd.x, -fwd.y, -fwd.z, back + 0.3, target);
+        if (k > 0 && t !== null && t < 0.6) continue; // offset ray starting in / at a wall the shoulder is pressed to
+        if (t !== null && t - 0.3 < allowed) allowed = Math.max(0.35, t - 0.3);
+      }
     }
-    if (allowed < this.dist) this.dist = allowed; // pull in instantly
-    else this.dist += (allowed - this.dist) * Math.min(1, dt * 3.5); // ease back out
+    // Hard blockers (terrain, solid structure, hulls): pull in at once so the camera is never inside them.
+    if (allowed < this.dist) this.dist = allowed;
+    // play7: soft keep-out (trunks, an outboard): walk the camera in along the boom until it clears, eased both
+    // ways so a palm sliding past pushes the view in smoothly instead of snapping.
+    let soft = allowed;
+    for (let d = allowed; d > 0.7; d -= 0.2) {
+      const x = shoulder.x - fwd.x * d, y = shoulder.y - fwd.y * d, z = shoulder.z - fwd.z * d;
+      let clear = Infinity;
+      for (const c of this.colliders) if (c.clearance) clear = Math.min(clear, c.clearance(x, y, z, target));
+      soft = d; if (clear >= KEEP_OUT) break;
+      soft = Math.max(0.7, d - 0.2);
+    }
+    if (soft < this.dist) this.dist += (soft - this.dist) * Math.min(1, dt * 14); // push in (smooth)
+    else this.dist += (soft - this.dist) * Math.min(1, dt * 3.5); // ease back out
+    if (this.dist > allowed) this.dist = allowed;
     cam.position.copy(shoulder).addScaledVector(fwd, -this.dist);
     const floor = this.floorAt(cam.position.x, cam.position.z, waveT, target);
     if (cam.position.y < floor) cam.position.y = floor;

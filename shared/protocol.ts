@@ -153,7 +153,7 @@ export function decodeServer(s: string): ServerMsg | null {
 /** Round numbers in a state for remote entities (render only) to shrink snapshots. */
 export function roundState<T extends object>(s: T): T {
   const o: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(s)) o[k] = typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v;
+  for (const k in s) { const v = (s as Record<string, unknown>)[k]; o[k] = typeof v === 'number' && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v; } // play7: no entries() arrays
   return o as T;
 }
 /** Round a vector for events (cm precision). */

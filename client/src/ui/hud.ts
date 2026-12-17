@@ -83,6 +83,7 @@ export class Hud {
   private lowHp: HTMLDivElement; private dmgFlash: HTMLDivElement; private xammo: HTMLDivElement;
   private scope: HTMLDivElement; private breathBar: HTMLElement; private scopeTip: HTMLElement;
   private t = 0;
+  private pulseT = 0; // play7
 
   /** Hide the in-world HUD under a modal screen (inventory, stations, reward cards). */
   setModal(on: boolean): void { this.root.classList.toggle('modal', on); }
@@ -149,16 +150,24 @@ export class Hud {
     this.hitT = kill ? 0.45 : 0.22;
   }
 
-  /** Damage indicator: an arc pointing at the attacker. `rel` = attacker bearing relative to the view (rad, 0 = ahead, + = right). */
-  damageFrom(rel: number, amount: number): void {
+  /** Damage indicator: an arc pointing at the attacker. `rel` = attacker bearing relative to the view (rad, 0 = ahead, + = right).
+   *  play7: plus a chevron that keeps pointing at the shooter while you turn (`worldYaw` = bearing to the attacker in
+   *  world yaw, tracked against the camera yaw every frame for ~1.6 s), and a red edge flash on every hit. */
+  damageFrom(rel: number, amount: number, worldYaw?: number): void {
     const d = el('div', 'arc', this.dmgLayer);
     d.style.transform = `rotate(${(rel * 180) / Math.PI}deg)`;
-    d.style.opacity = String(Math.min(1, 0.45 + amount / 40));
-    this.dmgFlash.style.transition = 'none'; this.dmgFlash.style.opacity = String(Math.min(0.9, 0.3 + amount / 50));
-    requestAnimationFrame(() => { this.dmgFlash.style.transition = ''; this.dmgFlash.style.opacity = '0'; });
+    d.style.opacity = String(Math.min(1, 0.6 + amount / 40));
+    if (worldYaw !== undefined) {
+      const c = el('div', 'chev', this.dmgLayer, '<i></i>');
+      this.dirs.push({ el: c, yaw: worldYaw, t: 1.6 });
+      while (this.dirs.length > 4) this.dirs.shift()!.el.remove();
+    }
+    this.dmgFlash.style.transition = 'none'; this.dmgFlash.style.opacity = String(Math.min(1, 0.6 + amount / 40));
+    requestAnimationFrame(() => requestAnimationFrame(() => { this.dmgFlash.style.transition = ''; this.dmgFlash.style.opacity = '0'; }));
     setTimeout(() => d.classList.add('fade'), 30);
     setTimeout(() => d.remove(), 1500);
   }
+  private dirs: { el: HTMLDivElement; yaw: number; t: number }[] = []; // play7
 
   showTrip(t: TripSummary): void {
     const rows = t.items.slice(0, 8).map((s: ItemStack) => {
@@ -180,9 +189,24 @@ export class Hud {
     const fresh = st.playtime < 600;
     // On-foot control hints: hidden while driving / dead / in a panel (the boat panel has its own controls).
     this.hint.style.opacity = !s.uiOpen && !s.boat && !s.dead && !s.scope && (this.hintForced || (fresh && this.combatT <= 0)) ? '1' : '0';
-    // Low-health vignette (pulses under 25 HP).
-    const hpK = Math.max(0, Math.min(1, (45 - s.hp) / 35));
-    this.lowHp.style.opacity = s.dead ? '0' : (hpK * (0.75 + (s.hp < 25 ? 0.25 * Math.sin(this.t * 5.5) : 0))).toFixed(3);
+    // Low-health vignette. play7: reliably visible under 35 HP (a pulse that quickens as HP falls), a faint edge from 50.
+    let lowK = 0;
+    if (!s.dead && s.hp < 50) {
+      if (s.hp < 35) {
+        const rate = 4 + (35 - Math.max(0, s.hp)) * 0.12; this.pulseT += dt * rate;
+        lowK = 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(this.pulseT)) + Math.min(0.15, (35 - s.hp) / 120);
+      } else lowK = ((50 - s.hp) / 15) * 0.5;
+    }
+    this.lowHp.style.opacity = Math.min(1, lowK).toFixed(3);
+    this.lowHp.classList.toggle('crit', !s.dead && s.hp < 35);
+    // play7: hit-direction chevrons follow the camera yaw (rel = view yaw - bearing to the attacker, + = right).
+    for (let i = this.dirs.length - 1; i >= 0; i--) {
+      const dd = this.dirs[i]; dd.t -= dt;
+      if (dd.t <= 0) { dd.el.remove(); this.dirs.splice(i, 1); continue; }
+      let rel = s.yaw - dd.yaw; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+      dd.el.style.transform = `rotate(${((rel * 180) / Math.PI).toFixed(1)}deg)`;
+      dd.el.style.opacity = Math.min(1, dd.t / 0.5).toFixed(2);
+    }
     // Scope overlay.
     this.scope.classList.toggle('show', !!s.scope && !s.dead);
     if (s.scope) { this.breathBar.style.width = `${Math.round(s.scope.breath * 100)}%`; this.scopeTip.style.opacity = s.scope.holding ? '0.3' : '1'; }
