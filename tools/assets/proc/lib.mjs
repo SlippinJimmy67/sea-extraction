@@ -32,8 +32,8 @@ export const MATS = {
   burlap: { tex: 'hessian_230', rep: 0.35 },
   sackcloth: { tex: 'hessian_230', rep: 0.5, tint: [0.7, 0.64, 0.5], rough: 0.95 },
   sandbag: { tex: 'hessian_230', rep: 0.22, tint: [0.62, 0.58, 0.5], rough: 1 },
-  sandbag_bleached: { tex: 'hessian_230', rep: 0.22, tint: [0.74, 0.7, 0.6], rough: 1 }, // vis7: sun-bleached top courses
-  sandbag_old: { tex: 'hessian_230', rep: 0.2, tint: [0.44, 0.4, 0.33], rough: 1 },      // vis7: wet / rotting, darker
+  sandbag_bleached: { tex: 'hessian_230', rep: 0.22, tint: [0.82, 0.78, 0.68], rough: 1 }, // vis7: sun-bleached top courses
+  sandbag_old: { tex: 'hessian_230', rep: 0.2, tint: [0.36, 0.32, 0.25], rough: 1 },      // vis7: wet / rotting, darker
   tape: { tex: 'hessian_230', rep: 0.08, tint: [0.25, 0.24, 0.22], rough: 0.9 },
   rope: { tex: 'hessian_230', rep: 0.05, tint: [0.75, 0.62, 0.42] },
   net: { tex: 'hessian_230', rep: 0.15, tint: [0.35, 0.38, 0.33] },
