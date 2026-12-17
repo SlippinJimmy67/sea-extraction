@@ -8,6 +8,7 @@
  *    with a radio crackle and an event sting, and the chart (M)
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { waveHeight, squallStrength } from '@shared/waves';
 import { SIM_DT } from '@shared/sim/types';
 import type { PlayerState } from '@shared/sim/types';
@@ -170,6 +171,20 @@ function buildBuoy(): { root: THREE.Group; lamp: THREE.MeshStandardMaterial; bea
   });
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 0.5, 140, 20, 1, true), beamM); beam.position.y = 4.5 + 70; beam.frustumCulled = false; root.add(beam);
   return { root, lamp, beam };
+}
+
+const BUOY_FLOATS = 28;
+let floatG: THREE.BufferGeometry | null = null;
+/** vis7: one marker float (body + collar + pole) merged, origin at the waterline. */
+function floatGeo(): THREE.BufferGeometry {
+  if (floatG) return floatG;
+  const parts = [
+    new THREE.CylinderGeometry(0.15, 0.19, 0.4, 10).translate(0, 0.1, 0),
+    new THREE.CylinderGeometry(0.2, 0.2, 0.05, 10).translate(0, 0.02, 0),
+    new THREE.CylinderGeometry(0.018, 0.022, 0.62, 5).translate(0, 0.6, 0),
+  ];
+  floatG = mergeGeometries(parts.map((g) => g.toNonIndexed()), false)!; for (const g of parts) g.dispose();
+  return floatG;
 }
 
 // ───────────────────────── parachute ─────────────────────────
@@ -355,9 +370,13 @@ export class EventsClient {
       }
       case 'buoy': {
         const b = buildBuoy(); root.add(b.root); root.position.set(e.x, 0, e.z); v.extra = { lamp: b.lamp, beam: b.beam };
-        // A ring of small floats marks the extraction radius.
-        const fm = new THREE.MeshStandardMaterial({ color: 0xd9d2c0, emissive: new THREE.Color(EVENT_COLOR.buoy), emissiveIntensity: 0 });
-        const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.28, 10, 8), fm, 36); inst.frustumCulled = false; this.root.add(inst); v.extra.floats = inst; v.extra.floatM = fm;
+        // vis7: a ring of small weathered marker floats (rust-red pot float + a thin pole with a pin-prick lamp) marks the
+        // extraction radius. The old ring was 36 lit off-white spheres that bloomed into white "eggs" on the sea.
+        const fm = std(0x8e3a26, 0.85, 0.1); applyWeathering(fm, { streaks: 1.2, chips: 1.0 });
+        const inst = new THREE.InstancedMesh(floatGeo(), fm, BUOY_FLOATS); inst.frustumCulled = false; inst.castShadow = false; this.root.add(inst);
+        const lm = new THREE.MeshBasicMaterial({ color: new THREE.Color(EVENT_COLOR.buoy), transparent: true, opacity: 0 });
+        const lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.045, 6, 4), lm, BUOY_FLOATS); lamps.frustumCulled = false; this.root.add(lamps);
+        v.extra.floats = inst; v.extra.lamps = lamps; v.extra.floatM = lm;
         break;
       }
       case 'flare': {
@@ -413,9 +432,15 @@ export class EventsClient {
         (ex.lamp as THREE.MeshStandardMaterial).emissive.set(EVENT_COLOR.buoy).multiplyScalar(blink * 2.2);
         const beamA = open ? 0.55 + 0.15 * Math.sin(t * 2) : e.state === 'incoming' ? 0.12 : 0;
         const bm = (ex.beam as THREE.Mesh).material as THREE.ShaderMaterial; bm.uniforms.uA.value += (beamA - bm.uniforms.uA.value) * Math.min(1, dt * 2);
-        const inst = ex.floats as THREE.InstancedMesh; const m4 = new THREE.Matrix4();
-        for (let k = 0; k < 36; k++) { const a = (k / 36) * Math.PI * 2; const x = e.x + Math.sin(a) * e.r, z = e.z + Math.cos(a) * e.r; m4.makeTranslation(x, waveHeight(x, z, T) + 0.05, z); inst.setMatrixAt(k, m4); }
-        inst.instanceMatrix.needsUpdate = true; (ex.floatM as THREE.MeshStandardMaterial).emissiveIntensity = open ? 0.9 + 0.5 * Math.sin(t * 6 + 1) : 0.05;
+        const inst = ex.floats as THREE.InstancedMesh, lamps = ex.lamps as THREE.InstancedMesh; const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), sc = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+        for (let k = 0; k < BUOY_FLOATS; k++) { // vis7: floats bob and tilt with the swell; each has its own phase
+          const a = (k / BUOY_FLOATS) * Math.PI * 2; const x = e.x + Math.sin(a) * e.r, z = e.z + Math.cos(a) * e.r;
+          eu.set(Math.sin(T * 1.1 + k * 1.7) * 0.09, a, Math.cos(T * 0.9 + k * 2.3) * 0.09); q.setFromEuler(eu); p.set(x, waveHeight(x, z, T) - 0.12, z);
+          m4.compose(p, q, sc); inst.setMatrixAt(k, m4);
+          p.y += 0.92; m4.compose(p, q, sc); lamps.setMatrixAt(k, m4);
+        }
+        inst.instanceMatrix.needsUpdate = true; lamps.instanceMatrix.needsUpdate = true;
+        (ex.floatM as THREE.MeshBasicMaterial).opacity = open ? (Math.sin(t * 6 + 1) > 0 ? 1 : 0.25) : 0;
         break;
       }
       case 'flare': {
@@ -443,13 +468,14 @@ export class EventsClient {
     const k = v.dying!;
     if (v.e.kind === 'barge') { const hull = v.extra!.hull as THREE.Group; hull.position.y = -Math.min(9, k * k * 0.12); hull.rotation.x = -Math.min(0.5, k * 0.05); hull.rotation.z = 0.05 + k * 0.01; v.root.visible = k < 11; }
     else if (v.e.kind === 'squall') { const ex = v.extra!; (ex.curtain as THREE.ShaderMaterial).uniforms.uA.value *= 0.97; for (const c of ex.cloud as THREE.Mesh[]) (c.material as THREE.MeshStandardMaterial).opacity *= 0.97; }
-    else if (v.e.kind === 'buoy') { const bm = (v.extra!.beam as THREE.Mesh).material as THREE.ShaderMaterial; bm.uniforms.uA.value *= 0.95; (v.extra!.floats as THREE.Mesh).visible = false; v.root.position.y -= dt * 0.3; v.root.visible = k < 6; }
+    else if (v.e.kind === 'buoy') { const bm = (v.extra!.beam as THREE.Mesh).material as THREE.ShaderMaterial; bm.uniforms.uA.value *= 0.95; (v.extra!.floats as THREE.Mesh).visible = false; (v.extra!.lamps as THREE.Mesh).visible = false; v.root.position.y -= dt * 0.3; v.root.visible = k < 6; }
     else { v.root.visible = false; if (v.extra?.head) (v.extra.head as THREE.Mesh).visible = false; }
   }
 
   private drop(v: View): void {
     v.smoke?.dispose(); v.smoke2?.dispose();
     if (v.extra?.floats) (v.extra.floats as THREE.Mesh).removeFromParent();
+    if (v.extra?.lamps) (v.extra.lamps as THREE.Mesh).removeFromParent();
     if (v.extra?.head) (v.extra.head as THREE.Mesh).removeFromParent();
     v.root.removeFromParent();
     v.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
