@@ -14,6 +14,7 @@ import type { ItemStack } from './items';
 import type { ContainerKind } from './sim/lootSpots';
 import type { HitKind } from './sim/hitscan';
 import type { HitSurface } from './sim/colliders';
+import type { ProgOp, ProgView, BaseView, ProgEvent, VaultView, Station } from './progression'; // prog3
 
 import { PROTOCOL_VERSION, DEFAULT_PORT } from './constants';
 export { PROTOCOL_VERSION };
@@ -41,6 +42,8 @@ export interface DebugJoin {
   lootAt?: string;
   /** Stand at this world pose [x, y (feet, snapped to the floor below), z, yaw] instead of the dock spawn. */
   at?: number[];
+  /** prog3 autotest presets (server/src/progDebug.ts): 'craft' | 'dockyard' | 'raid' | 'raided' | 'ward'. */
+  prog?: string;
 }
 
 /** Inventory location. eq: 0 primary, 1 secondary, 2 melee, 3 armor, 4 helmet. ext: the open container/hold/stash. */
@@ -56,7 +59,9 @@ export type ClientMsg =
   | { t: 'hello'; v: number; name: string; token: string; debug?: DebugJoin }
   | { t: 'input'; cmds: InputCmd[] }
   | { t: 'ping'; c: number }
-  | { t: 'inv'; op: InvOp };
+  | { t: 'inv'; op: InvOp }
+  /** prog3: crafting / dockyard / contracts requests (shared/progression.ts ProgOp). */
+  | { t: 'prog'; op: ProgOp };
 
 export interface RosterEntry { id: number; name: string; }
 export interface ProfileView { id: string; name: string; home: string; stash: ItemStack[]; boats: BoatType[]; }
@@ -108,7 +113,12 @@ export type ServerMsg =
   | { t: 'msg'; text: string }
   | { t: 'inv'; inv: InvView }
   | { t: 'loot'; list: LootableView[] }
-  | { t: 'trip'; trip: TripSummary };
+  | { t: 'trip'; trip: TripSummary }
+  /**
+   * prog3: progression state (sent when it changes), base/raid states of every homestead, progression events,
+   * the vault-cracking progress of the raid you lead, and which station screen the server just opened for you.
+   */
+  | { t: 'prog'; view?: ProgView; bases?: BaseView[]; ev?: ProgEvent[]; vault?: VaultView | null; open?: Station };
 
 export function encode(m: ClientMsg | ServerMsg): string { return JSON.stringify(m); }
 export function decodeClient(s: string): ClientMsg | null {

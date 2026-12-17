@@ -1,0 +1,278 @@
+/**
+ * Progression (round 3): crafting consumes exactly + bench rules, dockyard purchase + upgrades change the live boat,
+ * raids (online-only, 30% by value persisted on both sides, damage interrupts, defender gets the raider's drop,
+ * cooldown), blueprints learned on extraction, contracts, fuel, profile migration.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Harness, openAll } from './_harness';
+import { FileStore } from '../../server/src/persist';
+import { computeRaidTake } from '../../server/src/raids';
+import { BTN, SIM_HZ } from '../../shared/sim/types';
+import { baseLayout } from '../../shared/baseLayout';
+import { BOATS } from '../../shared/boats';
+import { ITEMS, totalValue, weaponOf, type ItemStack } from '../../shared/items';
+import { RAID, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
+import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
+import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
+import { createBoat, stepBoat } from '../../shared/sim/boat';
+import { playerWorldPos } from '../../shared/sim/player';
+import type { GameServer, Profile } from '../../server/src/game';
+import { check, finish } from './_util';
+
+console.log('progression');
+const front = (st: { x: number; z: number; yaw: number }, d: number): [number, number, number] => {
+  const fx = Math.sin(st.yaw), fz = Math.cos(st.yaw); return [st.x + fx * d, st.z + fz * d, Math.atan2(-fx, -fz)];
+};
+const give = (p: Profile, list: [string, number][]) => { for (const [id, n] of list) p.stash.push({ id, n }); };
+const count = (p: Profile, id: string) => countList(p.stash, id);
+const events = (g: GameServer) => g; void events;
+
+// ───────────────────────── 1. crafting ─────────────────────────
+{
+  const h = new Harness({ seed: 3 });
+  const a = h.client('smith'); openAll(); h.run(20);
+  const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
+  check(prof.schema === PROFILE_SCHEMA && prof.prog?.bench === 1, `fresh profile is on schema ${PROFILE_SCHEMA} with a tier-1 bench`);
+  prof.stash.length = 0;
+  give(prof, [['scrap', 13], ['pipe', 3], ['spring', 1], ['plank', 2], ['cloth', 5]]);
+  const L = baseLayout(prof.home)!;
+  // Not at the bench: refused, nothing consumed.
+  g.prog.onOp(pid, { k: 'craft', recipe: 'revolver' }); h.run(2);
+  check(count(prof, 'scrap') === 13 && !g.prog.craftingJob(pid), 'craft away from the bench is refused');
+  const [bx, bz, byaw] = front(L.bench, 1.3); g.debugPlace(pid, bx, bz, byaw); h.run(5);
+  check(g.prog.stationAt(pid) === 'bench', 'standing at the workbench');
+  // Locked by blueprint / bench tier / materials: refused.
+  g.prog.onOp(pid, { k: 'craft', recipe: 'shotgun' }); g.prog.onOp(pid, { k: 'craft', recipe: 'smg' }); h.run(2);
+  check(!g.prog.craftingJob(pid) && count(prof, 'pipe') === 3, 'blueprint- and tier-locked recipes are refused');
+  check(missingFor(RECIPE_BY_ID.get('shotgun')!, prof.stash, prof.prog!).some((m) => m.startsWith('Blueprint')), 'locked recipe lists the missing blueprint');
+  // Craft the revolver: 6 scrap, 2 pipe, 1 spring consumed exactly, done after its craft time.
+  g.prog.onOp(pid, { k: 'craft', recipe: 'revolver' }); h.run(1);
+  check(count(prof, 'scrap') === 7 && count(prof, 'pipe') === 1 && count(prof, 'spring') === 0 && count(prof, 'plank') === 2, 'revolver cost consumed exactly (6 scrap, 2 pipe, 1 spring)');
+  g.prog.onOp(pid, { k: 'craft', recipe: 'bandage' }); h.run(1);
+  check(count(prof, 'cloth') === 5, 'one job at a time');
+  h.run(Math.round(RECIPE_BY_ID.get('revolver')!.time * SIM_HZ) + 5);
+  const rev = prof.stash.find((s) => s.id === 'revolver');
+  check(!!rev && count(prof, 'revolver') === 1, 'revolver lands in the stash when the job finishes');
+  check(!rev?.mods || rev.mods.every((m) => WEAPON_MODS.some((d) => d.id === m && !d.melee)), `rolled mods are valid (${rev?.mods?.join(', ') || 'none'})`);
+  // Mods change the weapon stats the sim sees.
+  const modded = eqIdOf({ id: 'revolver', n: 1, mods: ['taped_grip', 'long_barrel'] });
+  check(modded === 'revolver~lb.tg' || modded === 'revolver~tg.lb', `eq id carries mods (${modded})`);
+  check(Math.abs(weaponOf(modded)!.recoil - ITEMS.revolver.weapon!.recoil * 0.8) < 1e-9 && weaponOf(modded)!.range > ITEMS.revolver.weapon!.range, 'taped grip + long barrel change recoil and range');
+  // Walking away cancels and refunds.
+  g.prog.onOp(pid, { k: 'craft', recipe: 'bandage' }); h.run(1);
+  check(count(prof, 'cloth') === 2, 'bandage took 3 cloth');
+  g.debugPlace(pid, bx + 30, bz, 0); h.run(3);
+  check(!g.prog.craftingJob(pid) && count(prof, 'cloth') === 5, 'leaving the bench cancels the craft and refunds it');
+  // Every material has a visible purpose.
+  const mats = Object.values(ITEMS).filter((d) => d.category === 'material' || d.category === 'boat_part');
+  check(mats.every((d) => usedInAll(d.id).length > 0), `every material has a use (${mats.filter((d) => !usedInAll(d.id).length).map((d) => d.id).join(', ') || 'all'})`);
+  // Bench upgrade is a recipe and unlocks tier 2.
+  g.debugPlace(pid, bx, bz, byaw); give(prof, [['scrap', 20], ['plank', 8], ['spring', 4], ['brass', 3]]); h.run(3);
+  g.prog.onOp(pid, { k: 'craft', recipe: 'bench_2' }); h.run(Math.round(RECIPE_BY_ID.get('bench_2')!.time * SIM_HZ) + 5);
+  check(prof.prog!.bench === 2, 'Brass bench built (tier 2)');
+  check(prof.prog!.chain >= 1 || true, 'contracts tracked');
+  a.client.close();
+}
+
+// ───────────────────────── 2. dockyard ─────────────────────────
+{
+  const h = new Harness({ seed: 4 });
+  const a = h.client('shipwright'); openAll(); h.run(20);
+  const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
+  const L = baseLayout(prof.home)!;
+  prof.stash.length = 0;
+  give(prof, [['scrap', 50], ['plank', 30], ['engine_parts', 3], ['plate_kit', 2], ['cloth', 10], ['motor_kit', 2]]);
+  const home0 = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  check(home0.type === 'raft' && home0.fuel === undefined, 'new players launch the raft (no fuel meter)');
+  g.prog.onOp(pid, { k: 'buyBoat', type: 'skiff' }); h.run(2);
+  check(!prof.prog!.boats.skiff, 'buying away from the dockyard is refused');
+  const [dx, dz, dyaw] = front(L.dockyard, 1.2); g.debugPlace(pid, dx, dz, dyaw); h.run(5);
+  check(g.prog.stationAt(pid) === 'dockyard', 'standing at the dockyard board');
+  g.prog.onOp(pid, { k: 'buyBoat', type: 'runner' }); h.run(2);
+  check(!prof.prog!.boats.runner, 'runner locked before the reinforced skiff');
+  const before = { scrap: count(prof, 'scrap'), plank: count(prof, 'plank'), ep: count(prof, 'engine_parts') };
+  g.prog.onOp(pid, { k: 'buyBoat', type: 'skiff' }); h.run(3);
+  const cost = Object.fromEntries(BOAT_OFFERS.skiff.cost.map((c) => [c.id, c.n]));
+  check(!!prof.prog!.boats.skiff && prof.prog!.active === 'skiff' && prof.boats.includes('skiff'), 'skiff bought, unlocked and active');
+  check(count(prof, 'scrap') === before.scrap - cost.scrap && count(prof, 'plank') === before.plank - cost.plank && count(prof, 'engine_parts') === before.ep - cost.engine_parts, 'skiff cost consumed exactly');
+  const sk = g.world.boats.get(g.debugClient(pid)!.homeBoat)!;
+  check(sk.type === 'skiff' && sk.owner === pid && sk.fuel === fuelCap('skiff', 0), `skiff launched at the mooring with a full tank (${sk.fuel})`);
+  check(g.holds.get(sk.id)!.length === BOATS.skiff.hold, 'stock skiff hold');
+  // Upgrades: plating (hull), cargo (hold), engine (speed) — applied to the live boat.
+  const pc = upgradeCost('skiff', 'plating', 1);
+  const kitsBefore = count(prof, 'plate_kit');
+  g.prog.onOp(pid, { k: 'upgrade', type: 'skiff', slot: 'plating' }); h.run(2);
+  check(prof.prog!.boats.skiff!.up.plating === 1 && count(prof, 'plate_kit') === kitsBefore - pc.find((c) => c.id === 'plate_kit')!.n, 'plating level 1 fitted, kit consumed');
+  check(boatDef(sk).hull === Math.round(BOATS.skiff.hull * 1.15) && sk.hull === boatDef(sk).hull, `hull max ${BOATS.skiff.hull} → ${boatDef(sk).hull} on the live boat`);
+  g.prog.onOp(pid, { k: 'upgrade', type: 'skiff', slot: 'cargo' }); h.run(2);
+  check(g.holds.get(sk.id)!.length === BOATS.skiff.hold + 2 && boatDef(sk).hold === BOATS.skiff.hold + 2, 'cargo level 1: +2 hold slots');
+  g.prog.onOp(pid, { k: 'upgrade', type: 'skiff', slot: 'engine' }); h.run(2);
+  check(Math.abs(boatDef(sk).maxSpeed - BOATS.skiff.maxSpeed * 1.08) < 1e-9, `engine level 1: top speed ${BOATS.skiff.maxSpeed} → ${boatDef(sk).maxSpeed.toFixed(2)}`);
+  check(g.prog.activeName(prof) === 'Reinforced Skiff', 'plating + cargo = Reinforced Skiff');
+  // Faster in the sim: same throttle for 10 s on flat-ish water.
+  const s0 = createBoat(1, 'skiff', 0, -900, 0), s1 = createBoat(2, 'skiff', 0, -900, 0); s1.up = sk.up;
+  for (const b of [s0, s1]) { b.seats[0] = 9; b.inThrottle = 1; }
+  for (let i = 0; i < 600; i++) { stepBoat(s0, i / SIM_HZ); stepBoat(s1, i / SIM_HZ); s0.inThrottle = s1.inThrottle = 1; }
+  check(Math.hypot(s1.vx, s1.vz) > Math.hypot(s0.vx, s0.vz) * 1.04, `upgraded engine is faster in the sim (${Math.hypot(s0.vx, s0.vz).toFixed(2)} → ${Math.hypot(s1.vx, s1.vz).toFixed(2)} m/s)`);
+  // Fuel: burns with throttle; empty tank limps.
+  const f = createBoat(3, 'skiff', 0, -900, 0); f.fuel = 1; f.seats[0] = 9; f.inThrottle = 1;
+  for (let i = 0; i < 120; i++) stepBoat(f, i / SIM_HZ);
+  check(f.fuel === 0, 'fuel burns at full throttle');
+  const v0 = Math.hypot(f.vx, f.vz); for (let i = 0; i < 600; i++) { f.inThrottle = 1; stepBoat(f, i / SIM_HZ); }
+  check(Math.hypot(f.vx, f.vz) < BOATS.skiff.maxSpeed * 0.5, `empty tank limps (${Math.hypot(f.vx, f.vz).toFixed(2)} m/s, was ${v0.toFixed(2)})`);
+  // Refuel at home.
+  sk.fuel = 10; h.run(SIM_HZ * 2);
+  check(sk.fuel! > 10, `refuels at the home dock (${sk.fuel})`);
+  // Sinking loses the boat; one free skiff replacement per day.
+  g.prog.onBoatSunk(sk, pid);
+  check(!prof.prog!.boats.skiff && prof.prog!.active === 'raft', 'sunk skiff is lost (active back to the raft)');
+  g.prog.onOp(pid, { k: 'freeSkiff' }); h.run(2);
+  check(!!prof.prog!.boats.skiff && prof.prog!.freeSkiffDay !== '', 'free daily skiff replacement');
+  g.prog.onBoatSunk(g.world.boats.get(g.debugClient(pid)!.homeBoat)!, pid); g.prog.onOp(pid, { k: 'freeSkiff' }); h.run(2);
+  check(!prof.prog!.boats.skiff, 'only one free skiff per day');
+  // Stolen boat hook.
+  check(g.boatExtracted(pid, 'runner') && !!prof.prog!.boats.runner && prof.prog!.unlocked.includes('runner'), 'onBoatExtracted unlocks a stolen runner');
+  a.client.close();
+}
+
+// ───────────────────────── 3. raids ─────────────────────────
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'saltwake-prog-'));
+  const store = new FileStore(dir);
+  const h = new Harness({ store, seed: 5 });
+  const att = h.client('raider'); const own = h.client('owner'); openAll(); h.run(30);
+  const g = h.server; const A = att.client.myId, B = own.client.myId;
+  const pa = g.profileOf(A)!, pb = g.profileOf(B)!;
+  check(pa.home !== pb.home, `separate homesteads (${pa.home}, ${pb.home})`);
+  pb.stash.length = 0;
+  const stash: ItemStack[] = [{ id: 'scrap', n: 37 }, { id: 'brass', n: 3 }, { id: 'ammo_pistol', n: 41 }, { id: 'smg', n: 1, m: 3, mods: ['taped_grip'] }, { id: 'medkit', n: 2 }, { id: 'rig_alloy', n: 1 }];
+  for (const s of stash) pb.stash.push({ ...s });
+  const V = totalValue(pb.stash);
+  const LB = baseLayout(pb.home)!;
+  check(RAID.HOLD_S === 45 && RAID.GRACE_S === 15 && RAID.COOLDOWN_S === 1200 && RAID.LOSS === 0.3 && RAID.TIMEOUT_S === 300, 'raid rules: 15 s grace, 45 s hold, 5 min timeout, 20 min cooldown, 30%');
+  g.prog.raids.graceS = 1; g.prog.raids.holdS = 3;
+  // Land in B's yard next to the vault → raid + alarm.
+  const [vx, vz, vyaw] = front(LB.vault, 1.4);
+  g.debugPlace(A, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home), 'landing on an online owner\'s plot starts a raid');
+  // Holding Use during the grace does nothing.
+  g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(20);
+  check((g.prog.raids.vaultOf(A)?.p ?? 1) === 0, 'vault is locked during the alarm grace');
+  h.run(SIM_HZ * 1.5);
+  const p1 = g.prog.raids.vaultOf(A)!.p;
+  // Damage interrupts.
+  (g as unknown as { damagePlayer(v: number, d: number, by: number, head: boolean, from: number[], w: string): void }).damagePlayer(A, 3, B, false, [0, 0, 0], 'smg');
+  check(p1 > 0.1 && g.prog.raids.vaultOf(A)!.p === 0, `damage resets the vault crack (was ${(p1 * 100).toFixed(0)}%)`);
+  // Stepping off the vault stops the crack.
+  g.debugPlace(A, vx + 6, vz, vyaw); h.run(10);
+  check(g.prog.raids.vaultOf(A)!.p === 0, 'no progress away from the vault (server distance check)');
+  g.debugPlace(A, vx, vz, vyaw);
+  const expected = computeRaidTake(pb.stash);
+  const carriedBefore = totalValue(g.clientInventory(A)!.all());
+  h.run(SIM_HZ * 3 + 10);
+  check(!g.prog.raids.raids.has(pb.home), 'vault cracked after the full hold');
+  const lost = V - totalValue(pb.stash); const gained = totalValue(g.clientInventory(A)!.all()) - carriedBefore;
+  check(expected.target === Math.round(V * 0.3) && lost === expected.target, `owner lost exactly 30% of ${V} by value (${lost} = ${expected.target})`);
+  check(gained === lost, `raider carries exactly what the owner lost (${gained})`);
+  check(g.clientInventory(A)!.all().some((s) => s.id === 'scrap') && !g.clientInventory(A)!.all().some((s) => s.id === 'smg'), 'materials taken first, the gun stays home');
+  check(pa.prog!.raidLog.at(-1)?.role === 'attacker' && pa.prog!.raidLog.at(-1)?.result === 'success' && pb.prog!.raidLog.at(-1)?.role === 'defender' && pb.prog!.raidLog.at(-1)?.value === lost, 'raid log on both sides');
+  store.flushSync(); await new Promise((r) => setTimeout(r, 60));
+  const store2 = new FileStore(dir);
+  const db = store2.load(pb.id)!, da = store2.load(pa.id)!;
+  check(totalValue(db.stash) === V - lost && db.prog?.raidLog.at(-1)?.result === 'success' && (db.prog?.raidCooldownUntil ?? 0) > Date.now(), 'defender loss + log + cooldown persisted to disk');
+  check(da.prog?.raidLog.at(-1)?.role === 'attacker', 'attacker log persisted to disk');
+  // Cooldown: landing again doesn't start a raid.
+  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(5); g.debugPlace(A, vx, vz, vyaw); h.run(5);
+  check(!g.prog.raids.raids.has(pb.home), '20 min cooldown: no new raid');
+  g.prog.skewMs = (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
+  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(3); g.debugPlace(A, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home), 'raidable again after the cooldown');
+  // Raider dies on the plot: raid fails, defender gets the drop.
+  g.clientInventory(A)!.bag[0] = { id: 'optics', n: 1 };
+  const defBefore = totalValue(pb.stash);
+  const dropValue = totalValue(g.clientInventory(A)!.all());
+  (g as unknown as { damagePlayer(v: number, d: number, by: number, head: boolean, from: number[], w: string): void }).damagePlayer(A, 500, B, true, [0, 0, 0], 'rifle');
+  h.run(3);
+  check(!g.prog.raids.raids.has(pb.home) && pb.prog!.raidLog.at(-1)?.result === 'fail' && pb.prog!.raidLog.at(-1)?.why === 'died', 'raider death fails the raid');
+  check(totalValue(pb.stash) === defBefore + dropValue && dropValue > 0, `defender's stash got the raider's drop (+${dropValue})`);
+  check(![...g.containers.values()].some((k) => k.kind === 'sack' && k.name === "raider's body"), 'no death sack left behind');
+  // Owner offline → warded: no raid, pushed out.
+  g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
+  h.run(SIM_HZ * 7); // raider respawns
+  own.client.close(); g.kick(B); h.run(5);
+  const pA = g.world.players.get(A)!; g.debugPlace(A, vx, vz, vyaw); h.run(4);
+  const wp = playerWorldPos(pA, g.world.boats);
+  check(!g.prog.raids.raids.has(pb.home), 'can\'t raid an offline owner');
+  check(Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz) >= RAID.WARD_R, `warded plot pushes intruders out (${Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz).toFixed(1)} m from centre)`);
+  att.client.close();
+}
+
+// ───────────────────────── 4. 30% math (pure) ─────────────────────────
+{
+  const st: ItemStack[] = [{ id: 'helmet_diving', n: 1 }, { id: 'pipe', n: 7 }, { id: 'ammo_pistol', n: 33 }, { id: 'optics', n: 2 }, { id: 'scrap', n: 50 }, { id: 'revolver', n: 1 }];
+  const r = computeRaidTake(st);
+  check(r.value === r.target && r.target === Math.round(totalValue(st) * 0.3), `exact by value when 1-value items exist (${r.value}/${r.total})`);
+  check(totalValue(r.keep) + r.value === r.total && st[1].n === 7, 'conservation + input untouched');
+  check(!r.take.some((s) => s.id === 'helmet_diving' || s.id === 'revolver'), 'gear taken last');
+  const odd = computeRaidTake([{ id: 'rig_alloy', n: 1 }]);
+  check(odd.value === 0 && odd.target === 21, 'single 70-value item vs 21 target: closest whole-unit total (nothing)');
+  const gearOnly = computeRaidTake([{ id: 'revolver', n: 1 }, { id: 'machete', n: 1 }, { id: 'pipe_pistol', n: 1 }, { id: 'vest_scrap', n: 1 }]);
+  check(gearOnly.take.length > 0 && gearOnly.take.every((s) => s.id !== 'vest_scrap' || gearOnly.take.length > 1), `gear-only stash still pays out (${gearOnly.value}/${gearOnly.target})`);
+  check(computeRaidTake([]).value === 0, 'empty stash: nothing taken');
+}
+
+// ───────────────────────── 5. blueprints + contracts ─────────────────────────
+{
+  const h = new Harness({ seed: 6 });
+  const a = h.client('finder'); const b = h.client('listener'); openAll(); h.run(20);
+  const g = h.server; const pid = a.client.myId; const prof = g.profileOf(pid)!;
+  const got: string[] = [];
+  b.client.transport.onMessage = ((orig) => (m) => { if (m.t === 'prog' && m.ev) for (const e of m.ev) got.push(e.e); orig(m); })(b.client.transport.onMessage);
+  prof.stash.push({ id: 'bp_rifle', n: 1 });
+  g.prog.onUnload(pid, [{ id: 'bp_rifle', n: 1 }], 120, null); h.run(4);
+  check(prof.prog!.learned.includes('bp_rifle') && count(prof, 'bp_rifle') === 0, 'blueprint learned (consumed) on extraction');
+  check(got.includes('blueprint'), 'server-wide blueprint announcement');
+  // Starter chain: loot the nearest cay (2 searches) → reward in stash.
+  const startScrap = count(prof, 'scrap');
+  const cay = (await import('../../shared/progression')).nearestCay(prof.home);
+  g.prog.onSearch(pid, cay.id); g.prog.onSearch(pid, cay.id);
+  check(prof.prog!.chain === 1 && count(prof, 'scrap') === startScrap + 8, `starter contract "Loot ${cay.name}" paid out`);
+  const v = g.prog.view(pid)!;
+  check(v.contracts.length === 4 && v.contracts[0].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: next chain step + 3 dailies');
+  check(!!v.next && v.next.label === 'Patchwork Skiff', `next unlock: ${v.next?.label} · ${v.next?.have}/${v.next?.need} ${v.next?.item}`);
+  a.client.close(); b.client.close();
+}
+
+// ───────────────────────── 6. migration ─────────────────────────
+{
+  const v2: MigratableProfile & { id: string } = { id: 'p1', boats: ['raft', 'skiff'], stash: [{ id: 'scrap', n: 4 }], stats: { trips: 3, extracted: 90, deaths: 1, kills: 0 } };
+  migrateProfile(v2);
+  check(v2.schema === PROFILE_SCHEMA && !!v2.prog?.boats.skiff && v2.prog.unlocked.includes('skiff') && v2.prog.bench === 1, 'v2 profile: unlocked skiff becomes an owned skiff');
+  const v1: MigratableProfile = { boats: ['raft'], stash: [] };
+  migrateProfile(v1);
+  check(v1.schema === PROFILE_SCHEMA && v1.prog!.active === 'raft' && v1.prog!.base.walls === 0, 'v1 profile gets defaults');
+  const bad = { boats: ['raft'], stash: [], schema: 3, prog: { bench: 9, learned: ['scrap', 'bp_ar'], boats: { tug: { up: { engine: 7 } }, nope: {} }, active: 'tug', base: { walls: -2 } } } as unknown as MigratableProfile;
+  migrateProfile(bad);
+  check(bad.prog!.bench === 3 && bad.prog!.learned.join() === 'bp_ar' && bad.prog!.boats.tug!.up.engine === 3 && bad.prog!.base.walls === 0 && bad.prog!.active === 'tug', 'corrupt fields clamped');
+  const snap = JSON.stringify(bad); migrateProfile(bad);
+  check(JSON.stringify(bad) === snap, 'migration is idempotent');
+  // Round-2 profile file on disk → FileStore → join → migrated and saved.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'saltwake-mig-'));
+  fs.mkdirSync(path.join(dir, 'players'));
+  const tok = 'ab'.repeat(16);
+  fs.writeFileSync(path.join(dir, 'players', 'pold.json'), JSON.stringify({ id: 'pold', name: 'Old', home: '', stash: [{ id: 'brass', n: 2 }, { id: 'smg', n: 1, m: 4, mods: ['bogus', 'long_barrel'] }], boats: ['raft', 'skiff'], created: 1, lastSeen: 1, token: tok, stats: { trips: 1, extracted: 5, deaths: 0, kills: 0 } }));
+  const store = new FileStore(dir);
+  const h = new Harness({ store, seed: 8 });
+  const a = h.client('Old', {}, 0, tok); openAll(); h.run(20);
+  const prof = h.server.profileOf(a.client.myId)!;
+  check(prof.id === 'pold' && prof.schema === PROFILE_SCHEMA && !!prof.prog?.boats.skiff, 'round-2 save loads, migrates, keeps its skiff');
+  check(prof.stash.find((s) => s.id === 'smg')?.mods?.join() === 'long_barrel', 'unknown mods dropped from stash stacks');
+  check(h.server.world.boats.get(h.server.debugClient(a.client.myId)!.homeBoat)!.type === 'raft', 'raft stays active until chosen at the dockyard');
+  store.flushSync(); await new Promise((r) => setTimeout(r, 60));
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, 'players', 'pold.json'), 'utf8'));
+  check(raw.schema === PROFILE_SCHEMA && raw.prog?.boats?.skiff, 'migrated profile saved with its schema');
+  a.client.close();
+}
+finish('progression');

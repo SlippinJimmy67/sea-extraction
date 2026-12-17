@@ -3,6 +3,7 @@
  * Pure TS (runs in Node and in the in-browser offline server).
  */
 import { ITEMS, itemDef, isItem, RESERVE_IDS, weaponOf, type ItemStack } from '../../shared/items';
+import { cleanMods } from '../../shared/progressionItems'; // prog3: crafted weapon mods
 
 export const BAG_SLOTS = 12;
 /** Equip slots: 0 primary, 1 secondary, 2 melee, 3 armor, 4 helmet. */
@@ -24,6 +25,7 @@ export function cleanStack(s: unknown): ItemStack | null {
   const out: ItemStack = { id: o.id, n: Math.min(n, def.stack) };
   const w = def.weapon;
   if (w && Number.isFinite(Number(o.m))) out.m = Math.max(0, Math.min(w.mag, Math.floor(Number(o.m))));
+  if (w) { const mods = cleanMods((o as { mods?: unknown }).mods); if (mods) out.mods = mods; } // prog3
   return out;
 }
 
@@ -56,7 +58,7 @@ export function addTo(slots: Slots, stack: ItemStack): number {
   for (let i = 0; i < slots.length && n > 0; i++) {
     if (slots[i]) continue;
     const k = Math.min(n, def.stack);
-    slots[i] = { id: stack.id, n: k, ...(stack.m !== undefined ? { m: stack.m } : {}) };
+    slots[i] = { id: stack.id, n: k, ...(stack.m !== undefined ? { m: stack.m } : {}), ...(stack.mods ? { mods: [...stack.mods] } : {}) };
     n -= k;
   }
   return n;
@@ -81,7 +83,7 @@ export function addToList(list: ItemStack[], stack: ItemStack): void {
   const def = itemDef(stack.id); if (!def) return;
   let n = stack.n;
   if (def.stack > 1) for (const s of list) { if (n <= 0) break; if (s.id === stack.id && s.n < def.stack) { const k = Math.min(n, def.stack - s.n); s.n += k; n -= k; } }
-  while (n > 0) { const k = Math.min(n, def.stack); list.push({ id: stack.id, n: k, ...(stack.m !== undefined ? { m: stack.m } : {}) }); n -= k; }
+  while (n > 0) { const k = Math.min(n, def.stack); list.push({ id: stack.id, n: k, ...(stack.m !== undefined ? { m: stack.m } : {}), ...(stack.mods ? { mods: [...stack.mods] } : {}) }); n -= k; }
 }
 
 export class Inventory {

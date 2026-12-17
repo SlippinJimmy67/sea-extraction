@@ -2,7 +2,9 @@
  * OWNER: gameplay worker. Item definitions (GDD §6): weapons with full ballistics, ammo, materials, meds, armor.
  * Keep ids stable: they are persisted in server/data/players/<id>.json stashes.
  */
-export type ItemCategory = 'weapon' | 'ammo' | 'material' | 'armor' | 'consumable' | 'boat_part' | 'quest';
+export type ItemCategory = 'weapon' | 'ammo' | 'material' | 'armor' | 'consumable' | 'boat_part' | 'quest' | /* prog3 */ 'blueprint';
+// PROGRESSION (prog3): blueprints, boat kits + crafted weapon mods live in progressionItems.ts.
+import { PROGRESSION_ITEMS, moddedWeapon, baseItemId } from './progressionItems';
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 export const RARITIES: Rarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
 /** UI chip colours per rarity (faded marine paints, no neon). */
@@ -71,7 +73,7 @@ export interface ItemDef {
  * A stack in an inventory. `m` = rounds loaded in a weapon's magazine (weapons only, persisted with the item so a
  * looted gun keeps what was in it).
  */
-export interface ItemStack { id: string; n: number; m?: number; }
+export interface ItemStack { id: string; n: number; m?: number; /** prog3: crafted weapon mods (ids from progressionItems WEAPON_MODS). */ mods?: string[]; }
 
 const W = (w: Partial<WeaponStats> & Pick<WeaponStats, 'cls' | 'slot' | 'damage' | 'rpm' | 'mag' | 'reload' | 'ammo' | 'model' | 'sfxShot'>): WeaponStats => ({
   pellets: 1, auto: false, spreadHip: 0.035, spreadAim: 0.008, bloomPerShot: 0.25, bloomMax: 0.04, recoil: 0.02, recoilYaw: 0.006,
@@ -157,9 +159,17 @@ export const ITEMS: Record<string, ItemDef> = {
   radio_parts: { id: 'radio_parts', name: 'Radio Parts', category: 'quest', stack: 10, value: 20, rarity: 'rare' },
 };
 
+Object.assign(ITEMS, PROGRESSION_ITEMS); // PROGRESSION (prog3)
+
 export function isItem(id: unknown): id is string { return typeof id === 'string' && Object.prototype.hasOwnProperty.call(ITEMS, id); }
-export function itemDef(id: string): ItemDef | undefined { return isItem(id) ? ITEMS[id] : undefined; }
-export function weaponOf(id: string | null | undefined): WeaponStats | undefined { return id ? itemDef(id)?.weapon : undefined; }
+/** Item definition; also resolves a modded equip id (`smg~lb.tg`, prog3) to its base item. */
+export function itemDef(id: string): ItemDef | undefined { if (isItem(id)) return ITEMS[id]; const s = id as unknown; if (typeof s !== 'string' || s.indexOf('~') < 0) return undefined; const b = baseItemId(id); return isItem(b) ? ITEMS[b] : undefined; }
+/** Weapon stats; modded equip ids (`smg~lb.tg`, prog3 crafted mods) resolve to the modded stats. */
+export function weaponOf(id: string | null | undefined): WeaponStats | undefined {
+  if (!id) return undefined;
+  if (!id.includes('~')) return itemDef(id)?.weapon;
+  const base = itemDef(id)?.weapon; return base ? moddedWeapon(id, base) : undefined;
+}
 export function stackValue(s: ItemStack): number { return (itemDef(s.id)?.value ?? 0) * s.n; }
 export function totalValue(list: readonly (ItemStack | null)[]): number { let v = 0; for (const s of list) if (s) v += stackValue(s); return v; }
 
