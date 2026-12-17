@@ -30,7 +30,8 @@ import type { CameraRig, CameraCollider } from './cameraRig';
 import type { Avatar } from './characterAvatar';
 import type { Hud, HudHotbarSlot, HudWeapon } from '../ui/hud';
 import type { InputSource } from './input';
-import { ProgressionClient } from './progression'; // prog3: crafting / dockyard / contracts / raids
+import { ProgressionClient } from './progression';
+import { cameraProxyCollider } from './cameraProxies'; // prog3: crafting / dockyard / contracts / raids
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
@@ -97,7 +98,7 @@ export class Gameplay {
     this.inv.stashExtra = (foot) => this.prog.stashFooter(foot); // prog3: raid log in the stash screen
     audio.warmCombat(COMBAT_SFX);
     // Camera: boats + static structures block the boom.
-    rig.colliders.push(this.boatCollider(), this.staticCollider());
+    rig.colliders.push(this.boatCollider(), this.staticCollider(), cameraProxyCollider()); // first15: + timber braces / rig cross-braces
     this.fx.shellFloor = (x, y, z) => this.floorAt(x, y, z);
     this.fx.onShellLand = (p, kind, surface) => audio.shell(p, kind, surface);
     net.onWelcome = () => { this.loot.setHome(net.home); };
