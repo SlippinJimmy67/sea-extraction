@@ -57,6 +57,10 @@ export class NavGrid {
   nodeCount = 0;
   // A* scratch
   private g: Float32Array; private from: Int32Array; private seen: Uint32Array; private closed: Uint32Array; private stamp = 0;
+  /** Connected-component label per node, learned from exhausted searches (0 = unknown): unreachable goals fail fast. */
+  private comp: Int32Array; private nextComp = 1;
+  /** Searches answered by the component labels / run in full (perf). */
+  fastFails = 0; searches = 0;
 
   constructor(x0: number, z0: number, x1: number, z1: number) {
     this.x0 = Math.floor(x0); this.z0 = Math.floor(z0);
@@ -65,6 +69,7 @@ export class NavGrid {
     this.ny = new Float32Array(n).fill(NaN);
     this.edges = new Uint16Array(n);
     this.busy = new Uint8Array(this.nx * this.nz);
+    this.comp = new Int32Array(n);
     this.g = new Float32Array(n); this.from = new Int32Array(n); this.seen = new Uint32Array(n); this.closed = new Uint32Array(n);
     const t0 = now();
     this.build();
@@ -215,6 +220,8 @@ export class NavGrid {
     const s = this.nearest(sx, sy, sz, 2.5), t = this.nearest(tx, ty, tz, 3.5, 2.5);
     if (s < 0 || t < 0) return null;
     if (s === t) return [{ x: this.nodeX(t), y: this.ny[t], z: this.nodeZ(t), node: t }];
+    if (this.comp[s] !== 0 && this.comp[s] !== this.comp[t]) { this.fastFails++; return null; }
+    this.searches++;
     const st = ++this.stamp;
     const heap = new Heap();
     const txw = this.nodeX(t), tyw = this.ny[t], tzw = this.nodeZ(t);
@@ -241,7 +248,14 @@ export class NavGrid {
         if (this.seen[m] !== st || gm < this.g[m]) { this.seen[m] = st; this.g[m] = gm; this.from[m] = n; heap.push(m, gm + h(m)); }
       }
     }
-    if (!found) return null;
+    if (!found) {
+      if (heap.size === 0 && this.comp[s] === 0) {
+        // Explored s's whole component: label it so later queries into other components fail instantly.
+        const c = this.nextComp++;
+        for (let n = 0; n < this.closed.length; n++) if (this.closed[n] === st) this.comp[n] = c;
+      }
+      return null;
+    }
     const nodes: number[] = [];
     for (let n = t; n >= 0; n = this.from[n]) nodes.push(n);
     nodes.reverse();

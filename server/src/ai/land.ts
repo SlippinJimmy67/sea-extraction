@@ -95,7 +95,27 @@ export class LandPirate extends PirateBase {
   }
 
   // ───────────────────────── decisions (10 Hz) ─────────────────────────
+  /** Patrol points snapped onto the grid and checked reachable from home (first think). */
+  private routeReady = false;
+  private prepareRoute(): void {
+    this.routeReady = true;
+    const nav = this.squad.nav;
+    if (this.patrol) {
+      const ok: Vec3[] = [];
+      for (const q of this.patrol) {
+        const n = nav.nearest(q[0], q[1], q[2], 4, 4); if (n < 0) continue;
+        const v: Vec3 = [nav.nodeX(n), nav.nodeY(n), nav.nodeZ(n)];
+        if (nav.findPath(this.home[0], this.home[1], this.home[2], v[0], v[1], v[2])) ok.push(v);
+      }
+      this.patrol.splice(0, this.patrol.length, ...ok);
+      if (ok.length < 2 && this.state === 'patrol' && !this.leader) this.state = 'idle';
+    }
+  }
+  /** Bot has a path it is trying to follow (tests). */
+  get wantsToMove(): boolean { return !!this.goal && !!this.path && this.pathI < this.path.length; }
+
   private think(dt: number): void {
+    if (!this.routeReady) this.prepareRoute();
     this.perceive(dt);
     const h = this.target ? this.host.human(this.target) : undefined;
     const now = this.tick;
@@ -141,6 +161,7 @@ export class LandPirate extends PirateBase {
       return;
     }
     const route = this.patrol!;
+    if (route.length < 2) { this.setState('idle'); return; }
     if (this.waitUntil) {
       if (this.tick < this.waitUntil) { this.lookAround(this.lookYaw, 1.4); return; }
       this.waitUntil = 0; this.patrolI = (this.patrolI + 1) % route.length;
@@ -184,8 +205,12 @@ export class LandPirate extends PirateBase {
 
   private doReturn(): void {
     this.moveSpeed = 0.55;
-    const back = this.patrol && this.patrol.length > 1 ? this.patrol[this.patrolI] : this.home;
-    if (Math.hypot(back[0] - this.pos[0], back[2] - this.pos[2]) < 1.5 || this.tick - this.stateTick > SIM_HZ * 60) {
+    const back = this.patrol && this.patrol.length > 1 ? this.patrol[this.patrolI % this.patrol.length] : this.home;
+    const unreachable = this.failGoal && this.tick - this.failTick < SIM_HZ * 2 && Math.hypot(this.failGoal[0] - back[0], this.failGoal[2] - back[2]) < 2;
+    if (unreachable && this.patrol && this.patrol.length > 1) { this.patrolI = (this.patrolI + 1) % this.patrol.length; if (this.patrolI !== 0) return; }
+    if (Math.hypot(back[0] - this.pos[0], back[2] - this.pos[2]) < 1.5 || unreachable || this.tick - this.stateTick > SIM_HZ * 60) {
+      // Cut off from home (rare: chased onto another floor with no way back): this spot is home now.
+      if (unreachable) { this.home[0] = this.pos[0]; this.home[1] = this.pos[1]; this.home[2] = this.pos[2]; if (this.patrol) this.patrol.length = 0; }
       this.target = 0; this.lastSeen = null; this.heardAt = null;
       this.setState(this.patrol && this.patrol.length > 1 ? 'patrol' : 'idle');
       return;
@@ -484,12 +509,26 @@ export class LandPirate extends PirateBase {
       if (od < 1.1 && od > 1e-3 && Math.abs(o.pos[1] - this.pos[1]) < 1.5) { ux += (ox / od) * 0.6; uz += (oz / od) * 0.6; }
     }
     const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;
-    // Never step into the sea (belt and braces: the grid already excludes it).
-    const ax = this.pos[0] + ux * 0.7, az = this.pos[2] + uz * 0.7;
-    if (p.boat === 0 && sampleHeight(ax, az) < NAV_SEA && structureGround(ax, az, this.pos[1], 0.6, 0.2) === -Infinity) { this.path = null; return none; }
+    // Never step into the sea or off an edge (separation must not shove anyone off a pier): fall back to the pure
+    // path direction, else stop and replan.
+    if (!this.safeStep(ux, uz)) {
+      ux = (w.x - this.pos[0]) / (d || 1); uz = (w.z - this.pos[2]) / (d || 1);
+      if (!this.safeStep(ux, uz)) { this.path = null; return none; }
+    }
     let speed = this.moveSpeed;
     if (last && d < 2) speed = Math.min(speed, 0.35 + d * 0.3);
     return { dx: ux, dz: uz, speed, sprint: this.sprint, moving: true, climb: 0 };
+  }
+
+  /** Is a step 0.7 m along (ux, uz) onto dry, level-enough floor? */
+  private safeStep(ux: number, uz: number): boolean {
+    if (this.p.boat !== 0) return true;
+    const ax = this.pos[0] + ux * 0.7, az = this.pos[2] + uz * 0.7;
+    const th = sampleHeight(ax, az);
+    const floor = Math.max(th, structureGround(ax, az, this.pos[1], 0.6, 0.2));
+    if (floor < this.pos[1] - 0.9) return false; // edge / drop
+    if (floor <= th + 0.01 && th < NAV_SEA) return false; // sea
+    return true;
   }
 
   /** Extra reload press behind cover (partial mag). */

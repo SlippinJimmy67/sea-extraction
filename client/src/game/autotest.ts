@@ -73,7 +73,7 @@ function lookAtOtherBoat(game: () => Game | null | undefined): void {
 }
 /** [bots] Palm Cay pirates: island pose (world) ~26 m from the deckhand pair's spawn, facing them. */
 function cayPose(): number[] {
-  const sx = 694.1, sz = 85.4; const x = 706, z = 62;
+  const sx = 694.1, sz = 85.4; const x = 674, z = 76; // ahead of them along their patrol (inside their view cone)
   return [x, 2.5, z, Math.atan2(sx - x, sz - z)];
 }
 
@@ -121,14 +121,14 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     case 'pirates': return { // [bots] Palm Cay: two deckhands spot you, call out, open fire; you shoot back (ends mid-fight)
       debug: { at: cayPose(), kit: ['smg', 'revolver', 'machete', 'bandage', 'vest_scrap'] },
       steps: [
-        { dur: 0.8, slot: 0 }, { dur: 4.5, slot: 0, btn: BTN.AIM, each: track },
-        { dur: 0.6, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.8, btn: BTN.AIM, each: track, slot: 0 },
-        { dur: 0.35, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
+        { dur: 0.6, slot: 0 }, { dur: 1.8, slot: 0, btn: BTN.AIM, each: track },
+        { dur: 0.5, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.4, btn: BTN.AIM, each: track, slot: 0 },
+        { dur: 0.3, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
       ],
     };
     case 'patrol': return { // [bots] at the helm of a skiff off Palm Cay; a pirate patrol hails, closes in and circles, gunner firing
-      debug: { start: 'helm', boat: boat ?? 'skiff', near: 'cay_b', patrol: 110 },
-      steps: [{ dur: 1.0 }, { dur: 3.0, mz: 0.5 }, { dur: 9.0, mz: 0.3, mx: 0.2, each: () => lookAtOtherBoat(game) }, { dur: 2.0, each: () => lookAtOtherBoat(game) }],
+      debug: { start: 'helm', boat: boat ?? 'skiff', near: 'cay_b', patrol: 70 },
+      steps: [{ dur: 0.6 }, { dur: 1.2, mz: 0.5 }, { dur: 3.0, mz: 0.3, mx: 0.2, each: () => lookAtOtherBoat(game) }, { dur: 0.8, each: () => lookAtOtherBoat(game) }],
     };
     case 'walk': return {
       debug: { start: 'shore' },
