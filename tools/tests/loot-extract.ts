@@ -43,6 +43,14 @@ let extractedIds: string[] = [];
   check(reveals.length === total && reveals.length >= 2, `items revealed one by one (${reveals.length}/${total})`);
   const spanS = (reveals[reveals.length - 1] - reveals[0] + 33) / 60;
   check(spanS >= 0.8 && spanS <= 4, `search took ${spanS.toFixed(1)} s`);
+  // Reach is re-checked on every container op: a take-all sent from 12 m away (before the per-tick sweep) is refused.
+  {
+    const x0 = me.x; me.x += 12;
+    a.link.raw({ t: 'inv', op: { k: 'takeAll' } });
+    me.x = x0;
+    check(near.items.filter(Boolean).length === total, 'take-all from 12 m away is refused (reach checked per op)');
+    for (let i = 0; i < 30; i++) { c.pushCmd({ mx: 0, mz: 0, yaw: me.yaw, pitch: 0, btn: i < 3 ? BTN.USE : 0, slot: 1 }); c.flush(); h.step(); }
+  }
   // Take all.
   c.invOp({ k: 'takeAll' }); h.run(10);
   const got = h.server.clientInventory(pid)!.all().map((s) => s.id);

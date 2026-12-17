@@ -150,6 +150,7 @@ export class NetClient {
       case 'pong':
         this.rtt = Math.max(0, this.now() - m.c);
         break;
+      case 'sping': this.transport.send({ t: 'spong', n: m.n }); break;
       case 'msg':
         this.messages.push(m.text);
         break;

@@ -47,6 +47,24 @@ export interface WeaponStats {
   model: string; sfxShot: string; sfxReload: string;
   /** Long gun held with two hands (support marker). */
   twoHanded: boolean;
+  /** Extra cone (rad) when moving at full run speed while hip firing (half of it when aiming). */
+  moveSpread: number;
+  // ---- Feel (client only: camera, effects; the server never reads these) ----
+  /** Fraction of the camera kick that recovers after the shot (the rest is real muzzle climb to pull down). */
+  recoilRecover: number;
+  /**
+   * Horizontal recoil pattern for sustained fire: yaw kick multiplier (× recoilYaw) per shot of a burst (the last
+   * entry repeats). Learnable, not random: a small random jitter (recoilYaw × 0.35) is added on top.
+   */
+  recoilPattern: number[];
+  /** Camera shake per shot (0..1). */
+  shake: number;
+  /** Field of view multiplier when aiming down sights (1 = no zoom). */
+  adsFov: number;
+  /** Aiming shows a scope overlay (bottle-glass optic) with sway and hold-breath. */
+  scope: boolean;
+  /** Spent case: kind, and when it leaves the gun ('shot' = every shot, 'cycle' = bolt worked after the shot, 'reload' = dumped on reload). */
+  shell: { kind: 'brass' | 'rifle' | 'shell'; when: 'shot' | 'cycle' | 'reload' } | null;
 }
 
 export interface ItemDef {
@@ -76,7 +94,8 @@ export interface ItemStack { id: string; n: number; m?: number; }
 const W = (w: Partial<WeaponStats> & Pick<WeaponStats, 'cls' | 'slot' | 'damage' | 'rpm' | 'mag' | 'reload' | 'ammo' | 'model' | 'sfxShot'>): WeaponStats => ({
   pellets: 1, auto: false, spreadHip: 0.035, spreadAim: 0.008, bloomPerShot: 0.25, bloomMax: 0.04, recoil: 0.02, recoilYaw: 0.006,
   falloff0: 40, falloff1: 120, minMul: 0.5, range: 250, hullMul: 0.6, headMul: 2, misfire: 0, projSpeed: 0, projGravity: 0,
-  sfxReload: 'sfx_reload_pistol', twoHanded: false, ...w,
+  sfxReload: 'sfx_reload_pistol', twoHanded: false, moveSpread: 0.025,
+  recoilRecover: 0.8, recoilPattern: [0], shake: 0.1, adsFov: 0.72, scope: false, shell: { kind: 'brass', when: 'shot' }, ...w,
 });
 
 export const ITEMS: Record<string, ItemDef> = {
@@ -84,51 +103,58 @@ export const ITEMS: Record<string, ItemDef> = {
   pipe_pistol: {
     id: 'pipe_pistol', name: 'Pipe Pistol', category: 'weapon', stack: 1, value: 25, rarity: 'common', model: 'wpn_pipe_pistol',
     desc: 'Welded pipe and a prayer. Misfires.',
-    weapon: W({ cls: 'sidearm', slot: 1, damage: 24, rpm: 200, mag: 4, reload: 2.2, ammo: 'ammo_pistol', model: 'wpn_pipe_pistol', sfxShot: 'sfx_shot_pipe_pistol',
-      spreadHip: 0.04, spreadAim: 0.012, bloomPerShot: 0.4, bloomMax: 0.05, recoil: 0.035, recoilYaw: 0.01, falloff0: 18, falloff1: 60, minMul: 0.45, range: 140, misfire: 1 / 12 }),
+    weapon: W({ cls: 'sidearm', slot: 1, damage: 26, rpm: 150, mag: 4, reload: 2.2, ammo: 'ammo_pistol', model: 'wpn_pipe_pistol', sfxShot: 'sfx_shot_pipe_pistol',
+      spreadHip: 0.045, spreadAim: 0.014, bloomPerShot: 0.45, bloomMax: 0.05, recoil: 0.04, recoilYaw: 0.012, falloff0: 18, falloff1: 60, minMul: 0.45, range: 140, misfire: 1 / 12,
+      moveSpread: 0.03, recoilRecover: 0.85, recoilPattern: [0.3, -0.5, 0.6, -0.4], shake: 0.2, adsFov: 0.8, shell: { kind: 'brass', when: 'reload' } }),
   },
   revolver: {
     id: 'revolver', name: 'Nail Revolver', category: 'weapon', stack: 1, value: 90, rarity: 'uncommon', model: 'wpn_revolver',
     desc: 'Six heavy nails. Hits like a door.',
-    weapon: W({ cls: 'sidearm', slot: 1, damage: 40, rpm: 140, mag: 6, reload: 3.0, ammo: 'ammo_pistol', model: 'wpn_revolver', sfxShot: 'sfx_shot_revolver', sfxReload: 'sfx_reload_revolver',
-      spreadHip: 0.03, spreadAim: 0.005, bloomPerShot: 0.5, bloomMax: 0.05, recoil: 0.05, recoilYaw: 0.012, falloff0: 25, falloff1: 80, minMul: 0.5, range: 180 }),
+    weapon: W({ cls: 'sidearm', slot: 1, damage: 40, rpm: 150, mag: 6, reload: 3.0, ammo: 'ammo_pistol', model: 'wpn_revolver', sfxShot: 'sfx_shot_revolver', sfxReload: 'sfx_reload_revolver',
+      spreadHip: 0.03, spreadAim: 0.005, bloomPerShot: 0.5, bloomMax: 0.05, recoil: 0.058, recoilYaw: 0.012, falloff0: 25, falloff1: 80, minMul: 0.5, range: 180,
+      moveSpread: 0.025, recoilRecover: 0.88, recoilPattern: [0.4, 0.6, -0.2, 0.5], shake: 0.28, adsFov: 0.76, shell: { kind: 'brass', when: 'reload' } }),
   },
   smg: {
     id: 'smg', name: 'Scrap SMG', category: 'weapon', stack: 1, value: 140, rarity: 'uncommon', model: 'wpn_smg',
     desc: 'Tin-can magazine. Sprays more than it shoots.',
-    weapon: W({ cls: 'smg', slot: 0, damage: 12, rpm: 720, auto: true, mag: 24, reload: 2.4, ammo: 'ammo_pistol', model: 'wpn_smg', sfxShot: 'sfx_shot_smg', twoHanded: true,
-      spreadHip: 0.055, spreadAim: 0.022, bloomPerShot: 0.09, bloomMax: 0.06, recoil: 0.011, recoilYaw: 0.008, falloff0: 15, falloff1: 55, minMul: 0.4, range: 150, misfire: 1 / 200 }),
+    weapon: W({ cls: 'smg', slot: 0, damage: 13, rpm: 600, auto: true, mag: 24, reload: 2.4, ammo: 'ammo_pistol', model: 'wpn_smg', sfxShot: 'sfx_shot_smg', twoHanded: true,
+      spreadHip: 0.05, spreadAim: 0.02, bloomPerShot: 0.09, bloomMax: 0.06, recoil: 0.011, recoilYaw: 0.008, falloff0: 15, falloff1: 55, minMul: 0.4, range: 150, misfire: 1 / 200,
+      moveSpread: 0.012, recoilRecover: 0.72, recoilPattern: [0, 0.5, -0.4, 0.8, -0.8, 1, -0.6, 0.4, -1, 0.9], shake: 0.07, adsFov: 0.74 }),
   },
   shotgun: {
     id: 'shotgun', name: 'Coachgun', category: 'weapon', stack: 1, value: 160, rarity: 'rare', model: 'wpn_shotgun',
     desc: 'Two barrels. Devastating close.',
-    weapon: W({ cls: 'shotgun', slot: 0, damage: 12, pellets: 9, rpm: 280, mag: 2, reload: 2.6, ammo: 'ammo_shell', model: 'wpn_shotgun', sfxShot: 'sfx_shot_shotgun', sfxReload: 'sfx_reload_shotgun', twoHanded: true,
-      spreadHip: 0.085, spreadAim: 0.065, bloomPerShot: 0.3, bloomMax: 0.02, recoil: 0.09, recoilYaw: 0.02, falloff0: 7, falloff1: 28, minMul: 0.15, range: 60, headMul: 1.5, hullMul: 0.8 }),
+    weapon: W({ cls: 'shotgun', slot: 0, damage: 15, pellets: 9, rpm: 280, mag: 2, reload: 2.6, ammo: 'ammo_shell', model: 'wpn_shotgun', sfxShot: 'sfx_shot_shotgun', sfxReload: 'sfx_reload_shotgun', twoHanded: true,
+      spreadHip: 0.09, spreadAim: 0.04, bloomPerShot: 0.3, bloomMax: 0.02, recoil: 0.095, recoilYaw: 0.02, falloff0: 6, falloff1: 25, minMul: 0.12, range: 60, headMul: 1.5, hullMul: 0.8,
+      moveSpread: 0.02, recoilRecover: 0.9, recoilPattern: [0.6, -0.6], shake: 0.55, adsFov: 0.82, shell: { kind: 'shell', when: 'reload' } }),
   },
   rifle: {
     id: 'rifle', name: 'Driftwood Rifle', category: 'weapon', stack: 1, value: 260, rarity: 'rare', model: 'wpn_rifle',
     desc: 'Bolt action, bottle-glass scope. Patient work.',
     weapon: W({ cls: 'rifle', slot: 0, damage: 72, rpm: 48, mag: 5, reload: 3.4, ammo: 'ammo_rifle', model: 'wpn_rifle', sfxShot: 'sfx_shot_rifle', sfxReload: 'sfx_reload_rifle', twoHanded: true,
-      spreadHip: 0.05, spreadAim: 0.0012, bloomPerShot: 0.8, bloomMax: 0.03, recoil: 0.07, recoilYaw: 0.012, falloff0: 120, falloff1: 400, minMul: 0.75, range: 450, hullMul: 0.9 }),
+      spreadHip: 0.06, spreadAim: 0.0012, bloomPerShot: 0.8, bloomMax: 0.03, recoil: 0.075, recoilYaw: 0.012, falloff0: 120, falloff1: 400, minMul: 0.75, range: 450, hullMul: 0.9,
+      moveSpread: 0.035, recoilRecover: 0.92, recoilPattern: [0.5, -0.5], shake: 0.38, adsFov: 0.24, scope: true, shell: { kind: 'rifle', when: 'cycle' } }),
   },
   harpoon: {
     id: 'harpoon', name: 'Harpoon Gun', category: 'weapon', stack: 1, value: 300, rarity: 'epic', model: 'wpn_harpoon',
     desc: 'Slow bolt, huge damage. Punches through wooden hulls.',
     weapon: W({ cls: 'special', slot: 0, damage: 95, rpm: 40, mag: 1, reload: 2.8, ammo: 'ammo_harpoon', model: 'wpn_harpoon', sfxShot: 'sfx_shot_harpoon', sfxReload: 'sfx_reload_rifle', twoHanded: true,
       spreadHip: 0.02, spreadAim: 0.003, bloomPerShot: 0, bloomMax: 0, recoil: 0.05, recoilYaw: 0.01, falloff0: 200, falloff1: 300, minMul: 1, range: 160, hullMul: 3.2, headMul: 1.5,
-      projSpeed: 70, projGravity: 5 }),
+      projSpeed: 70, projGravity: 5, moveSpread: 0.02, recoilRecover: 0.9, shake: 0.3, adsFov: 0.7, shell: null }),
   },
   ar: {
     id: 'ar', name: 'Rigger AR', category: 'weapon', stack: 1, value: 480, rarity: 'legendary', model: 'wpn_ar',
     desc: 'Built from Rig 7 alloy. Reliable at last.',
-    weapon: W({ cls: 'assault', slot: 0, damage: 21, rpm: 600, auto: true, mag: 30, reload: 2.6, ammo: 'ammo_rifle', model: 'wpn_ar', sfxShot: 'sfx_shot_ar', sfxReload: 'sfx_reload_rifle', twoHanded: true,
-      spreadHip: 0.04, spreadAim: 0.006, bloomPerShot: 0.07, bloomMax: 0.03, recoil: 0.012, recoilYaw: 0.006, falloff0: 50, falloff1: 180, minMul: 0.6, range: 300 }),
+    weapon: W({ cls: 'assault', slot: 0, damage: 17, rpm: 500, auto: true, mag: 30, reload: 2.6, ammo: 'ammo_rifle', model: 'wpn_ar', sfxShot: 'sfx_shot_ar', sfxReload: 'sfx_reload_rifle', twoHanded: true,
+      spreadHip: 0.045, spreadAim: 0.009, bloomPerShot: 0.08, bloomMax: 0.035, recoil: 0.017, recoilYaw: 0.007, falloff0: 40, falloff1: 150, minMul: 0.55, range: 300,
+      moveSpread: 0.02, recoilRecover: 0.6, recoilPattern: [0, 0, 0.2, 0.4, 0.7, 1, 1, 0.8, 0.3, -0.4, -0.9, -1, -1, -0.6, 0, 0.6, 1], shake: 0.09, adsFov: 0.62 }),
   },
   machete: {
     id: 'machete', name: 'Machete', category: 'weapon', stack: 1, value: 15, rarity: 'common', model: 'wpn_machete',
     desc: 'Cuts rope, cane and pirates.',
     weapon: W({ cls: 'melee', slot: 2, damage: 45, rpm: 95, mag: 0, reload: 0, ammo: null, model: 'wpn_machete', sfxShot: 'sfx_melee_hit',
-      spreadHip: 0, spreadAim: 0, bloomPerShot: 0, bloomMax: 0, recoil: 0.01, recoilYaw: 0.02, falloff0: 2.4, falloff1: 2.4, minMul: 1, range: 2.4, hullMul: 0.2, headMul: 1.3 }),
+      spreadHip: 0, spreadAim: 0, bloomPerShot: 0, bloomMax: 0, recoil: 0.01, recoilYaw: 0.02, falloff0: 2.4, falloff1: 2.4, minMul: 1, range: 2.4, hullMul: 0.2, headMul: 1.3,
+      moveSpread: 0, shake: 0.05, adsFov: 1, shell: null }),
   },
   // ---- Ammo ----
   ammo_pistol: { id: 'ammo_pistol', name: 'Pistol Rounds', category: 'ammo', stack: 60, value: 1, rarity: 'common', model: 'ammo_box' },

@@ -33,6 +33,7 @@ import {
 } from '../../shared/protocol';
 import { Inventory, cleanStack, fitsEq, eqSlotFor, moveStack, slotFor, addTo, addToList, makeSlots, countIn, removeFrom, type Slots } from './inventory';
 import { Combat } from './combat';
+import { RttMeter, PING_EVERY_TICKS } from './rtt'; // feel3
 import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, RESPAWN_TICKS, type Container } from './loot';
 
 export interface Profile {
@@ -102,6 +103,8 @@ interface Client {
   npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[] } | null;
   /** Debug kit given on (re)spawn. */
   kit: string[] | null;
+  /** feel3: server-measured round trip (lag-compensation cap). */
+  rtt: RttMeter;
 }
 
 /** Command budget: one per sim tick, plus this much burst for jitter recovery. */
@@ -247,6 +250,8 @@ export class GameServer {
     for (const c of this.clients.values()) if (c.invDirty) this.pushInv(c);
     if (this.lootDirty && w.tick - this.lootSentTick >= 6) this.broadcastLoot();
     if (w.tick % NET_TICK_EVERY === 0) this.broadcastSnapshots();
+    // feel3: server pings for the per-player lag-compensation cap.
+    if (w.tick % PING_EVERY_TICKS === 0) for (const c of this.clients.values()) if (c.session && !c.npc) this.send(c, { t: 'sping', n: c.rtt.ping(w.tick) });
   }
 
   private applyOne(c: Client, p: PlayerState, cmd: InputCmd): void {
@@ -349,6 +354,10 @@ export class GameServer {
         return;
       }
       case 'ping': return this.sendS(s, { t: 'pong', c: num(m.c), tick: this.world.tick });
+      case 'spong': { // feel3: measured RTT → per-player rewind cap
+        const c = s.client; if (c && c.session === s && c.rtt.pong(m.n, this.world.tick)) this.combat.setRtt(c.pid, c.rtt.rtt, c.rtt.jitter);
+        return;
+      }
       case 'inv': { const c = s.client; if (c && m.op && typeof m.op === 'object') this.onInvOp(c, m.op); return; }
     }
   }
@@ -366,6 +375,7 @@ export class GameServer {
     if (existing) {
       if (existing.session) { const old = existing.session; old.client = null; old.open = false; this.sessions.delete(old); try { old.conn.close(); } catch { /* */ } }
       existing.session = s; s.client = existing; existing.heldUntil = 0; existing.credit = 0; existing.queue = []; existing.lastQueued = existing.lastSeq;
+      existing.rtt.reset(); this.combat.rewindTicks.delete(existing.pid); // feel3: new connection, re-measure
       const p = existing.profile!;
       const view: ProfileView = { id: p.id, name: p.name, home: p.home, stash: p.stash, boats: p.boats };
       this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: existing.pid, tick: this.world.tick, home: p.home, seaState, profile: view, token: p.token!, resumed: true });
@@ -408,7 +418,7 @@ export class GameServer {
   private newClient(pid: number, name: string, profile: Profile | null): Client {
     return {
       session: null, pid, profile, name, queue: [], lastSeq: 0, lastQueued: 0, credit: CREDIT_CAP, idleTicks: 0, homeBoat: 0, heldUntil: 0,
-      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, holdN: 0, priv: [], trip: [], applied: 0, npc: null, kit: null,
+      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, holdN: 0, priv: [], trip: [], applied: 0, npc: null, kit: null, rtt: new RttMeter(),
     };
   }
 
@@ -570,6 +580,11 @@ export class GameServer {
   private kill(pid: number, by: number, weapon: string): void {
     const w = this.world; const p = w.players.get(pid); const c = this.clients.get(pid); if (!p || !c) return;
     if (p.mode === 'seat') leaveSeat(p, w.boats.get(p.boat));
+    // feel3: killed mid-air / on a ladder: the body (and its loot sack) drops to the floor below, or into the sea.
+    if (!p.boat && (p.mode === 'air' || p.mode === 'climb')) {
+      const g = groundHeight(p.x, p.z, p.y + 0.2, 0.2);
+      if (g > -0.4) { p.y = g; p.mode = 'ground'; } else { p.y = -PLAYER.swimFloat; p.mode = 'swim'; }
+    }
     const wp = playerWorldPos(p, w.boats);
     this.dropAll(c, p, `${c.name}'s body`);
     p.vx = p.vy = p.vz = 0; p.rel = 0; p.use = 0; p.useId = '';
@@ -735,6 +750,8 @@ export class GameServer {
 
   private onInvOp(c: Client, op: InvOp): void {
     const p = this.world.players.get(c.pid); if (!p || p.hp <= 0 || c.npc) return;
+    // feel3: every container op re-checks reach (not only open / the once-a-tick sweep).
+    if (c.open && !this.extValid(c, p, c.open)) { c.open = null; c.invDirty = true; if (op.k !== 'open') return; }
     this.syncMagsToStacks(c, p);
     let changed = false;
     switch (op.k) {

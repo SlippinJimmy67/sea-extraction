@@ -1,13 +1,16 @@
 /**
  * OWNER: gameplay worker. Server-authoritative shooting:
  *  - LagHistory: per-tick world hitboxes of every player + boat poses (~0.67 s ring buffer).
- *  - Lag compensation: a shot is traced against the world as the shooter saw it (their interpolation time `vt`,
- *    clamped to MAX_REWIND), interpolated between history ticks. Terrain / scatter / water are static (wave time is
+ *  - Lag compensation: a shot is traced against the world as the shooter saw it (their interpolation time `vt`),
+ *    interpolated between history ticks. The rewind is capped per player by their *measured* round trip
+ *    (`rewindCap`: half the RTT + interpolation delay + jitter margin, never more than MAX_REWIND_S), so a faked
+ *    `vt` or an inflated ping can't shoot people who already reached cover. Terrain / scatter / water are static (wave time is
  *    the rewound time too).
- *  - Hitscan pellets with deterministic spread (same seed as the client's prediction), falloff, headshots, armor,
+ *  - Hitscan pellets with secret-salted spread (a fresh crypto-random salt per shot, never sent to clients, so the
+ *    next shot's offset can't be computed client-side), falloff, headshots, armor,
  *    hull damage; harpoon bolts as slow projectiles with gravity; machete as a short multi-ray sweep.
  */
-import { SIM_DT, type BoatState, type InputCmd, type PlayerState } from '../../shared/sim/types';
+import { SIM_DT, SIM_HZ, type BoatState, type InputCmd, type PlayerState } from '../../shared/sim/types';
 import { falloffMul, itemDef, weaponOf, type WeaponStats } from '../../shared/items';
 import { aimRay, spreadDir, type FireEvent } from '../../shared/sim/weapons';
 import { traceRay, playerHitbox, lerpHitbox, type Hitbox, type TraceHit, type TraceTarget } from '../../shared/sim/hitscan';
@@ -17,8 +20,30 @@ import type { SimWorld } from '../../shared/sim/world';
 import { r3, type GameEvent } from '../../shared/protocol';
 
 export const HISTORY_TICKS = 40;
-/** Max rewind (ticks): 0.4 s covers ~150 ms RTT + 100 ms interpolation + input buffering. */
-export const MAX_REWIND = 24;
+/** Hard ceiling on lag-compensation rewind (s), whatever the measured ping. */
+export const MAX_REWIND_S = 0.25;
+/** Client interpolation delay (s) the rewind has to cover (client/src/net/netClient.ts INTERP_DELAY). */
+export const REWIND_INTERP_S = 0.1;
+/** Margin for input buffering / network jitter (s). */
+export const REWIND_JITTER_S = 0.05;
+/** Rewind cap (s) before a player's round trip has been measured. */
+export const REWIND_UNMEASURED_S = 0.15;
+/** Max rewind in ticks (ceiling). */
+export const MAX_REWIND = Math.round(MAX_REWIND_S * SIM_HZ);
+
+/** Allowed rewind (s) for a measured round trip `rtt` (s; NaN / <0 = not measured yet) and its jitter (s). */
+export function rewindCap(rtt: number, jitter = 0): number {
+  if (!(rtt >= 0)) return REWIND_UNMEASURED_S;
+  return Math.min(MAX_REWIND_S, rtt / 2 + REWIND_INTERP_S + Math.max(REWIND_JITTER_S, 2 * jitter));
+}
+
+/** Secret per-shot spread salt (crypto random; tests may inject a deterministic source). */
+export type SaltSource = () => number;
+export const cryptoSalt: SaltSource = () => {
+  const c = (globalThis as { crypto?: { getRandomValues(a: Uint32Array): Uint32Array } }).crypto;
+  if (c?.getRandomValues) { const a = new Uint32Array(1); c.getRandomValues(a); return (a[0] | 1) >>> 0; }
+  return ((Math.random() * 0xfffffffe) | 1) >>> 0;
+};
 
 interface Frame { tick: number; boxes: Map<number, Hitbox>; boats: BoatState[]; }
 
@@ -74,13 +99,22 @@ export class Combat {
   lastHits: TraceHit[] = [];
   lastRewindTick = 0;
 
-  constructor(private w: SimWorld, private sink: CombatSink) {}
+  /** Per-player rewind cap in ticks (from their measured RTT); players without an entry get the unmeasured cap. */
+  readonly rewindTicks = new Map<number, number>();
+  /** Last salt used (tests). */
+  lastSalt = 0;
 
-  /** Clamp a client's view tick into the allowed rewind window. */
-  viewTick(cmd: InputCmd): number {
+  constructor(private w: SimWorld, private sink: CombatSink, private salt: SaltSource = cryptoSalt) {}
+
+  /** Set a player's rewind cap from their measured round trip (s) and jitter (s). */
+  setRtt(pid: number, rtt: number, jitter = 0): void { this.rewindTicks.set(pid, rewindCap(rtt, jitter) * SIM_HZ); }
+
+  /** Clamp a client's view tick into the rewind window allowed for that player. */
+  viewTick(cmd: InputCmd, pid = 0): number {
     const now = this.w.tick;
     const vt = typeof cmd.vt === 'number' && Number.isFinite(cmd.vt) ? cmd.vt : now;
-    return Math.max(now - MAX_REWIND, Math.min(now, vt));
+    const cap = Math.min(MAX_REWIND, this.rewindTicks.get(pid) ?? REWIND_UNMEASURED_S * SIM_HZ);
+    return Math.max(now - cap, Math.min(now, vt));
   }
 
   /** Handle a fire event from the sim (called during the shooter's command, before boats step). */
@@ -89,14 +123,15 @@ export class Combat {
     const pos = playerWorldPos(p, this.w.boats);
     if (ev.kind === 'dry' || ev.kind === 'misfire') { this.sink.emit({ e: ev.kind, id: p.id, w: ev.weapon }, pos[0], pos[2]); return; }
     aimRay(p, this.w.boats, O, D);
-    const vt = this.viewTick(cmd);
+    const vt = this.viewTick(cmd, p.id);
+    const salt = this.lastSalt = this.salt();
     this.lastRewindTick = vt;
     const past = this.history.at(vt);
     const world = { players: past.players, boats: past.boats, waveT: past.tick * SIM_DT };
     this.lastHits = [];
     if (ev.kind === 'swing') { this.swing(p, w, ev, world, pos); return; }
     if (w.projSpeed > 0) {
-      spreadDir(p, w, ev.shot, 0, D, PD);
+      spreadDir(p, w, ev.shot, 0, D, PD, salt);
       // Spawn at the shoulder point a little ahead, with the rewound world for its first segment.
       const pid = this.nextPid++;
       const pr: Projectile = { pid, owner: p.id, weapon: ev.weapon, x: O[0], y: O[1], z: O[2], vx: PD[0] * w.projSpeed, vy: PD[1] * w.projSpeed, vz: PD[2] * w.projSpeed, travelled: 0 };
@@ -105,7 +140,7 @@ export class Combat {
       return;
     }
     for (let k = 0; k < w.pellets; k++) {
-      spreadDir(p, w, ev.shot, k, D, PD);
+      spreadDir(p, w, ev.shot, k, D, PD, salt);
       const hit = traceRay(O[0], O[1], O[2], PD[0], PD[1], PD[2], w.range, world, { ignore: p.id, ignoreBoat: p.boat || undefined });
       this.lastHits.push(hit);
       this.applyHit(p.id, ev.weapon, w, hit, pos);

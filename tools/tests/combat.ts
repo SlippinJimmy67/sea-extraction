@@ -1,15 +1,18 @@
 /**
- * Combat: lag-compensated hits at 150 ms RTT (vs. no compensation), headshots, terrain blocking, hull damage,
- * misfire rate, death → loot sack + respawn.
+ * Combat: lag-compensated hits at 150 ms RTT (vs. no compensation), per-player rewind cap from the server-measured
+ * RTT (a low-ping client faking an old view time is clamped), secret-salted spread (unpredictable, same cone),
+ * TTK table, coachgun ADS one-shot range, headshots, terrain blocking, hull damage, misfire rate,
+ * death → loot sack + respawn, container reach re-checked on every inventory op.
  */
 import { Harness, openAll } from './_harness';
 import { BTN, SIM_DT, type PlayerState } from '../../shared/sim/types';
 import { INTERP_DELAY } from '../../client/src/net/netClient';
-import { aimRay, stepWeapon } from '../../shared/sim/weapons';
+import { aimRay, stepWeapon, spreadDir } from '../../shared/sim/weapons';
 import { playerWorldPos, createPlayer } from '../../shared/sim/player';
 import { traceRay, playerHitbox } from '../../shared/sim/hitscan';
 import { sampleHeight } from '../../shared/world';
-import { ITEMS } from '../../shared/items';
+import { ITEMS, falloffMul } from '../../shared/items';
+import { rewindCap, MAX_REWIND_S, REWIND_UNMEASURED_S } from '../../server/src/combat';
 import { RESPAWN_S } from '../../server/src/game';
 import { beachSpawn } from '../../shared/sim/spawn';
 import { check, finish } from './_util';
@@ -43,13 +46,13 @@ function findRange(h: Harness, me: PlayerState, dist: number): { x: number; z: n
   return null;
 }
 
-function lagRun(useVt: boolean): { shots: number; hits: number } {
+function lagRun(useVt: boolean, rttTicks = 9, fakeVtTicks = 0): { shots: number; hits: number; cap: number } {
   const h = new Harness({ seed: 3 });
-  const s = h.client('shooter', { kit: ['rifle'] }, 9); // 150 ms RTT
+  const s = h.client('shooter', { kit: ['rifle'] }, rttTicks); // 9 ticks = 150 ms RTT
   openAll(); h.run(30);
   const me0 = h.server.world.players.get(s.client.myId)!;
   const spot = findRange(h, me0, 22);
-  if (!spot) { console.log('  (no clear range found)'); return { shots: 0, hits: 0 }; }
+  if (!spot) { console.log('  (no clear range found)'); return { shots: 0, hits: 0, cap: 0 }; }
   let k = 0;
   const npc = h.server.addNpc('Target', spot.x, spot.z, spot.yaw, () => ({ mx: Math.floor(++k / 45) % 2 ? 1 : -1, mz: 0, yaw: spot.yaw, pitch: 0, btn: 0 }));
   h.run(60);
@@ -58,7 +61,7 @@ function lagRun(useVt: boolean): { shots: number; hits: number } {
   for (let i = 0; i < 60 * 45; i++) {
     const c = s.client; const pred = c.predictor!; const me = pred.me!;
     const renderT = c.serverTime() - INTERP_DELAY;
-    const tgt = c.snaps.sample(renderT).players.get(npc);
+    const tgt = c.snaps.sample(renderT - fakeVtTicks * SIM_DT).players.get(npc); // a cheat aims at an older view
     let yaw = me.yaw, pitch = 0;
     if (tgt) {
       const box = playerHitbox(tgt, pred.world.boats);
@@ -69,20 +72,66 @@ function lagRun(useVt: boolean): { shots: number; hits: number } {
       }
     }
     const fire = i % 80 === 40 && i > 120 ? BTN.FIRE : 0;
-    c.pushCmd({ mx: 0, mz: 0, yaw, pitch, btn: BTN.AIM | fire | (me.mags[0] === 0 && i % 80 === 0 ? BTN.RELOAD : 0), slot: 0, ...(useVt ? { vt: renderT / SIM_DT } : {}) });
+    c.pushCmd({ mx: 0, mz: 0, yaw, pitch, btn: BTN.AIM | fire | (me.mags[0] === 0 && i % 80 === 0 ? BTN.RELOAD : 0), slot: 0, ...(useVt ? { vt: renderT / SIM_DT - fakeVtTicks } : {}) });
     c.flush(); c.update();
     h.step();
     for (const e of c.takeEvents()) if (e.e === 'hit' && e.tgt === npc && e.by === c.myId) hits++;
     const np = h.server.world.players.get(npc); if (np) np.hp = 100; // immortal target
   }
-  return { shots, hits };
+  return { shots, hits, cap: (h.server.combat.rewindTicks.get(s.client.myId) ?? NaN) * SIM_DT };
 }
 
 {
   const a = lagRun(true);
   check(a.shots >= 20 && a.hits / a.shots >= 0.9, `150 ms RTT, strafing target at 22 m, lag compensated: ${a.hits}/${a.shots} hits`);
+  check(a.cap > 0.2 && a.cap <= MAX_REWIND_S + 1e-9, `server measured the 150 ms round trip: rewind cap ${(a.cap * 1000).toFixed(0)} ms (max ${MAX_REWIND_S * 1000})`);
   const b = lagRun(false);
   check(b.hits / Math.max(1, b.shots) < a.hits / Math.max(1, a.shots) - 0.3, `without the view time (no rewind) the same aim mostly misses: ${b.hits}/${b.shots}`);
+  // A LAN-ping client shooting where people were 300 ms ago, claiming that as its view time: clamped.
+  const c = lagRun(true, 0, 18);
+  check(c.cap < 0.17, `LAN client's rewind cap from its measured RTT: ${(c.cap * 1000).toFixed(0)} ms`);
+  check(c.hits / Math.max(1, c.shots) < 0.5, `faked 300 ms-old view time on a LAN ping mostly misses (rewind clamped): ${c.hits}/${c.shots}`);
+  check(Math.abs(rewindCap(NaN) - REWIND_UNMEASURED_S) < 1e-9 && rewindCap(2) === MAX_REWIND_S && rewindCap(0.06, 0.04) > rewindCap(0.06, 0), 'rewind cap: unmeasured default, hard ceiling, jitter widens it');
+}
+
+// ---- Spread: secret per-shot salt (a client can't compute the server's pellet offsets) ----
+{
+  const p = createPlayer(42, 0, 0); p.aim = false;
+  const w = ITEMS.smg.weapon!; const dir: Vec3 = [0, 0, 1], a: Vec3 = [0, 0, 0], b: Vec3 = [0, 0, 0];
+  let same = 0, maxA = 0, sumA = 0, sumU = 0; const N = 400;
+  for (let i = 0; i < N; i++) {
+    spreadDir(p, w, i + 1, 0, dir, a); // client: unsalted prediction
+    spreadDir(p, w, i + 1, 0, dir, b, (Math.random() * 0xffffffff) | 1); // server: salted
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4) same++;
+    const ang = Math.acos(Math.min(1, b[2])); maxA = Math.max(maxA, ang); sumA += ang; sumU += Math.acos(Math.min(1, a[2]));
+  }
+  check(same < N * 0.02, `salted server spread differs from the client's unsalted prediction (${same}/${N} identical)`);
+  check(maxA <= w.spreadHip + 1e-6 && Math.abs(sumA - sumU) / sumU < 0.15, `same cone: max ${maxA.toFixed(3)} ≤ ${w.spreadHip}, mean ${(sumA / N).toFixed(4)} vs ${(sumU / N).toFixed(4)} rad`);
+}
+
+// ---- Balance: TTK targets (docs/WEAPONS.md) and the coachgun's ADS one-shot range ----
+{
+  const ttk = (id: string) => { const w = ITEMS[id].weapon!; return (Math.ceil(100 / w.damage) - 1) * 60 / w.rpm; };
+  const want: [string, number][] = [['pipe_pistol', 1.2], ['revolver', 0.8], ['smg', 0.7], ['ar', 0.6]];
+  for (const [id, t] of want) check(Math.abs(ttk(id) - t) < 0.08, `${ITEMS[id].name} TTK ${ttk(id).toFixed(2)} s (target ~${t} s)`);
+  const r = ITEMS.rifle.weapon!; check(r.damage * 2 >= 100 && r.damage < 100 && r.damage * r.headMul >= 100, 'Driftwood Rifle: 2 body shots / 1 headshot');
+  check(ITEMS.pipe_pistol.weapon!.misfire > 0, 'pipe pistol still misfires');
+  const sg = ITEMS.shotgun.weapon!; const killPct = (aim: boolean, r: number) => {
+    const p = createPlayer(1, 0, 0); p.aim = aim; const t = createPlayer(2, -1800, -1800 + r); t.y = 0; const box = playerHitbox(t, new Map());
+    let kills = 0; const N = 300; const PD: Vec3 = [0, 0, 0];
+    for (let i = 0; i < N; i++) {
+      let dmg = 0;
+      for (let k = 0; k < sg.pellets; k++) {
+        spreadDir(p, sg, 1, k, [0, 0, 1], PD, (i * 2654435761) | 1);
+        const hh = traceRay(-1800, 1.2, -1800, PD[0], PD[1], PD[2], sg.range, { players: [{ id: 2, box }], boats: [], waveT: 0 });
+        if (hh.kind === 'player') dmg += sg.damage * falloffMul(sg, hh.t) * (hh.head ? sg.headMul : 1);
+      }
+      if (dmg >= 100) kills++;
+    }
+    return kills / N;
+  };
+  const ads6 = killPct(true, 6), hip6 = killPct(false, 6), ads15 = killPct(true, 15);
+  check(ads6 > 0.9 && hip6 < 0.75 && ads15 < 0.2, `coachgun one-shot: ADS at 6 m ${(ads6 * 100).toFixed(0)}%, hip at 6 m ${(hip6 * 100).toFixed(0)}%, ADS at 15 m ${(ads15 * 100).toFixed(0)}%`);
 }
 
 // ---- Headshot, armor, terrain blocking ----
