@@ -29,7 +29,7 @@ export function saveSettings(s: Partial<Settings>): void { saveAll(s); }
 export const GAME_VERSION = desktopBridge()?.version ?? pkgVersion;
 
 /** The wake mark under the word: a boat's Kelvin wake, two thin arms opening to the left with a few transverse ripples. */
-const WAKE_MARK = `<svg class="logo-mark" viewBox="0 0 360 34" aria-hidden="true">
+const WAKE_MARK = `<svg class="logo-mark" viewBox="0 0 360 34" preserveAspectRatio="none" aria-hidden="true">
   <path d="M352 17 C 300 15.5, 200 9, 4 3" stroke-width="1.6" opacity="0.9"/>
   <path d="M352 17 C 300 18.5, 200 25, 4 31" stroke-width="1.6" opacity="0.9"/>
   <path d="M330 16 C 260 14.5, 170 11, 60 8.5" stroke-width="0.8" opacity="0.35"/>
