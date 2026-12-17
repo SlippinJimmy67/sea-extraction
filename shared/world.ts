@@ -439,7 +439,7 @@ function hollowHeight(sh: Shape, lx: number, lz: number, s: number, x: number, z
   h = lerp(beachH, cliffH, cliff);
   // summit sinkhole: steep-walled depression
   const dk = Math.hypot(lx - HOLLOW_SINK[0], lz - HOLLOW_SINK[1]) + noise.noise(x * 0.1, z * 0.1) * 2.5;
-  h = Math.min(h, lerp(66 + noise.fbm(x * 0.15, z * 0.15, 2), h, smoothstep(13, 22, dk)));
+  h = Math.min(h, lerp(66 + noise.fbm(x * 0.06, z * 0.06, 2) * 0.5, h, smoothstep(13, 22, dk))); // cave4: a smooth crater floor (1 m bumps read as rock/moss patchwork)
   // north ravine: V/U-shaped slot cut from the summit to the north coast
   const [rd, ru] = polyDist(HOLLOW_RAVINE, lx, lz);
   const rdw = rd + noise.fbm(x * 0.07, z * 0.07, 2) * 2;

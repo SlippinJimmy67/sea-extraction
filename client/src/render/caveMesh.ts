@@ -287,7 +287,9 @@ export function buildCaveMesh(): CaveMeshResult {
       const cap = fdv > 0.6 && Math.abs(y - ft) < 0.7 && gy > 0.3;
       // continuous version for shading (a 0/1 flag interpolated over triangles made polygon patches of moss / rock)
       const capW = Math.max(0, Math.min(1, (1 - Math.abs(y - ft) / 1.2) * 1.6)) * Math.max(0, Math.min(1, (fdv - 0.1) / 0.8)) * Math.max(0, Math.min(1, (gy - 0.1) / 0.4));
-      if (cap) y = Math.min(y, ft) - 0.15; // snapped under the terrain surface (iso-surface vertices bulge up to ~0.4 m)
+      // every vertex of the mountain surface (outside the void) sits just under the terrain mesh, steep ones too:
+      // the 0.8 m lattice puts iso-surface vertices up to ~0.5 m off the true surface, which poked through in patches
+      if (fdv > 0.6 && Math.abs(y - ft) < 1.5) y = Math.min(y, ft) - 0.15;
       const sd = SD[Math.min(NZ - 1, Math.max(0, Math.round(z - CAVE_Z0))) * NX + Math.min(NX - 1, Math.max(0, Math.round(x - CAVE_X0)))];
       pos[o * 3] = x; pos[o * 3 + 1] = y; pos[o * 3 + 2] = z;
       nor[o * 4] = gx * 127; nor[o * 4 + 1] = gy * 127; nor[o * 4 + 2] = gz * 127;
