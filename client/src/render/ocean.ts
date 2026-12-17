@@ -238,7 +238,10 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         vec2 duv = (vWorld.xz - uDepthOrigin)/uDepthSize;
         vec2 dt = texture2D(uDepthTex, duv).rg;
         float terrainH = dt.r; float shoreDist = dt.g;
-        float depth = vWorld.y - terrainH;               // vertical water column
+        // Vertical water column. Clamped at 0: next to steep cliffs the bilinear 2.5 m depth texture overshoots above
+        // the surface, and a negative column made exp(-absorb*path) explode (~1e7) -> Inf in the half-float scene
+        // target -> NaN in bloom (the black pixel at Gull Rock / Hollow cliffs that postFx used to scrub).
+        float depth = max(vWorld.y - terrainH, 0.0);
         float shallow = 1.0 - smoothstep(0.0, 9.0, depth);
         // large-scale breakup noise in world space (static): shallows, surf and reef patches
         float nBig = fbmT(vWorld.xz*0.0031 + vec2(0.31, 0.77));

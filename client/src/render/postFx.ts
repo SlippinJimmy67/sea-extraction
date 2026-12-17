@@ -28,11 +28,12 @@ class AtmosphereEffect extends Effect {
     u.set('uExposure', new THREE.Uniform(0.92));
     u.set('uFarFade', new THREE.Uniform(new THREE.Vector2(3000, 5000)));
     u.set('uTimeU', new THREE.Uniform(0));
+    u.set('uNanDebug', new THREE.Uniform(Number(new URLSearchParams(location.search).get('nandbg') ?? 0)));
     super('AtmosphereEffect', /* glsl */`
       ${SKY_GLSL}
       uniform mat4 uInvProj; uniform mat4 uCamWorld; uniform vec3 uCamPos;
       uniform float uFogDensity; uniform float uFogFalloff; uniform float uUnderwater; uniform vec3 uWaterFog;
-      uniform float uExposure; uniform float uTimeU; uniform vec2 uFarFade;
+      uniform float uExposure; uniform float uTimeU; uniform vec2 uFarFade; uniform float uNanDebug;
       void mainUv(inout vec2 uv){
         if(uUnderwater > 0.5){
           uv += vec2(sin(uv.y*22.0 + uTimeU*1.7), cos(uv.x*17.0 + uTimeU*1.3))*0.0025;
@@ -48,8 +49,13 @@ class AtmosphereEffect extends Effect {
         vec3 rd = wp - uCamPos; float dist = length(rd); rd /= max(dist, 1e-4);
         bool isSky = depth >= 0.999999;
         vec3 col = inputColor.rgb;
-        // integration: a sun glint near the half-float limit overflows to Inf in the bloom downsample chain and the
-        // resulting NaN is smeared over the whole frame (black screen). Scrub and cap HDR here, before bloom.
+        if(uNanDebug > 0.5){
+          bvec3 bad = bvec3((floatBitsToUint(col.r) & 0x7f800000u) == 0x7f800000u, (floatBitsToUint(col.g) & 0x7f800000u) == 0x7f800000u, (floatBitsToUint(col.b) & 0x7f800000u) == 0x7f800000u);
+          if(any(bad)){ outputColor = vec4(400.0, 0.0, 400.0, 1.0); return; }
+        }
+        // Safety net only. The known source (ocean shallow-water absorption with a negative water column next to cliffs,
+        // ~1e7 -> Inf in the half-float target, smeared to NaN by bloom) is fixed in ocean.ts. Any future Inf/NaN
+        // shows magenta with ?nandbg=1 (above) instead of being hidden; here it is scrubbed so a frame never goes black.
         col = scrubHdr(col);
         if(uUnderwater > 0.5){
           float d = isSky ? 1e4 : dist;
