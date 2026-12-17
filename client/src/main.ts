@@ -33,6 +33,7 @@ import { LoadingScreen } from './ui/loading';
 import { preload } from './assets/loader';
 import { CRITICAL_ASSETS } from './game/assetsCritical';
 import { audio } from './audio/audio';
+let reverbZone: 'open' | 'interior' | 'cave' = 'open';
 import { BOAT_TYPES, type BoatType } from '@shared/boats';
 import type { DebugJoin } from '@shared/protocol';
 import { DEFAULT_SERVER_PORT } from '@shared/protocol';
@@ -234,6 +235,7 @@ renderer.setAnimationLoop((now) => {
   avatarLab?.update(dt);
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
+  { const cf = world.caveFactor; const z = cf > 0.6 ? 'cave' : cf > 0.25 ? 'interior' : 'open'; if (z !== reverbZone) { reverbZone = z; audio.setReverbZone(z); } }
   if (frameStats) renderer.info.reset(); // cave4: whole-frame counts (all post passes)
   env.render(camera);
   if (frameStats && performance.now() - frameStatT > 1500) { // cave4
