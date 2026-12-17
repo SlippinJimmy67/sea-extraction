@@ -56,7 +56,9 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
     get caveFactor() { return cave.caveFactor; }, // cave4
     caveStats: () => cave.stats(), // cave4
     update(dt, camera) {
-      terrain.update(camera); veg?.update(dt, camera); pois.update(dt, camera); cave.update(dt, camera); // cave4
+      terrain.update(camera); pois.update(dt, camera); cave.update(dt, camera); // cave4
+      // cave4: deep underground (> 45 m from any opening) no plant can be seen: skip the vegetation pass entirely
+      if (veg) { veg.group.visible = !cave.deep; if (veg.group.visible) veg.update(dt, camera); }
       // boats join the shared weathering (waterline grime, streaks, chipped paint): docs/STYLE.md §5
       boatScan -= dt;
       if (boatScan <= 0) {
@@ -111,6 +113,7 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
   })();
   out.ready = Promise.all([built, pois.ready.catch((e) => console.warn('[pois] build failed', e)), cave.ready.catch((e) => console.warn('[cave] build failed', e))]).then(() => {
     (window as unknown as { __worldReady?: boolean }).__worldReady = true;
+    cave.enableSkyField(); // cave4: height cache is warm now
     console.info(`[world] ready (with locations) in ${(performance.now() - t0).toFixed(0)} ms`);
   });
   return out;

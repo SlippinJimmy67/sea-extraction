@@ -196,16 +196,23 @@ export function buildCaveMesh(): CaveMeshResult {
     // quads on sign-changing edges owned by this chunk (lower sample in [0, CH) on x / z)
     const I: number[] = []; const used = new Uint8Array(P.length / 3);
     const cidx = (a: number, b: number, c: number) => (a < 0 || b < 0 || c < 0 || a >= cx || b >= cy || c >= cz ? -1 : cell[(c * cy + b) * cx + a]);
-    const quad = (v0: number, v1: number, v2: number, v3: number, ax: number, sign: number) => {
+    const quad = (v0: number, v1: number, v2: number, v3: number, _ax: number, sign: number) => {
       if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return;
-      // winding: compare the triangle normal with the face direction (axis, toward air)
-      const ux = P[v1 * 3] - P[v0 * 3], uy = P[v1 * 3 + 1] - P[v0 * 3 + 1], uz = P[v1 * 3 + 2] - P[v0 * 3 + 2];
-      const vx = P[v2 * 3] - P[v0 * 3], vy = P[v2 * 3 + 1] - P[v0 * 3 + 1], vz = P[v2 * 3 + 2] - P[v0 * 3 + 2];
-      const nn = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx][ax] * sign;
+      // winding is topological: the four cells are listed counter-clockwise around the +axis edge, so the polygon
+      // faces +axis; flip it when the air is on the - side. (Deciding it from one triangle's geometric normal
+      // flipped whole skewed quads, which then got back-face culled: pin holes in the rock.)
       const d02 = (P[v0 * 3] - P[v2 * 3]) ** 2 + (P[v0 * 3 + 1] - P[v2 * 3 + 1]) ** 2 + (P[v0 * 3 + 2] - P[v2 * 3 + 2]) ** 2;
       const d13 = (P[v1 * 3] - P[v3 * 3]) ** 2 + (P[v1 * 3 + 1] - P[v3 * 3 + 1]) ** 2 + (P[v1 * 3 + 2] - P[v3 * 3 + 2]) ** 2;
-      let q = d02 <= d13 ? [v0, v1, v2, v0, v2, v3] : [v0, v1, v3, v1, v2, v3];
-      if (nn < 0) q = [q[0], q[2], q[1], q[3], q[5], q[4]];
+      // diagonal: the shorter one, unless that folds a triangle against the face direction and the other doesn't
+      const nAx = (a: number, b: number, c: number) => {
+        const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+        const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+        return _ax === 0 ? uy * vz - uz * vy : _ax === 1 ? uz * vx - ux * vz : ux * vy - uy * vx;
+      };
+      const okA = Math.min(nAx(v0, v1, v2), nAx(v0, v2, v3)) > 0, okB = Math.min(nAx(v0, v1, v3), nAx(v1, v2, v3)) > 0;
+      const useA = okA !== okB ? okA : d02 <= d13;
+      let q = useA ? [v0, v1, v2, v0, v2, v3] : [v0, v1, v3, v1, v2, v3];
+      if (sign < 0) q = [q[0], q[2], q[1], q[3], q[5], q[4]];
       for (const v of q) { I.push(v); used[v] = 1; }
     };
     for (let c = 1; c <= CH; c++) for (let b = 0; b < sy - 1; b++) for (let a = 1; a <= CH; a++) {

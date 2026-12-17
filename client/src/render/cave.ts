@@ -15,7 +15,7 @@ import {
 } from '@shared/cave';
 import { caveCeilingAt } from '@shared/sim/caveRoof';
 import { sampleTopHeight } from '@shared/world';
-import type { CaveMeshResult, CaveChunk } from './caveMesh';
+import { caveSkyDistance, type CaveMeshResult, type CaveChunk } from './caveMesh';
 import { OCEAN_MASK_ORDER, OCEAN_MASK_REF } from './ocean';
 
 export interface CaveSystem {
@@ -24,6 +24,10 @@ export interface CaveSystem {
   update(dt: number, camera: THREE.Camera): void;
   /** 0 = camera outside / under open sky .. 1 = deep underground (smoothed). */
   readonly caveFactor: number;
+  /** Camera underground and more than ~45 m (plan distance) from every opening: nothing outdoors can be seen. */
+  readonly deep: boolean;
+  /** Use the exact distance-to-opening field (call once the height cache is warm: it samples the mountain surface). */
+  enableSkyField(): void;
   /** Draw calls / triangles of the cave's own meshes (perf reports). */
   stats(): { draws: number; tris: number; lights: number };
 }
@@ -413,7 +417,7 @@ export function createCave(): CaveSystem {
   const pool: THREE.PointLight[] = [];
   for (let i = 0; i < POOL; i++) { const l = new THREE.PointLight(0xffa24a, 0, 15, 2); l.castShadow = false; group.add(l); pool.push(l); }
   const assigned: (CaveLight | null)[] = new Array(POOL).fill(null);
-  const cam = new THREE.Vector3(); let factor = 0; let pick = 0;
+  const cam = new THREE.Vector3(); let factor = 0; let pick = 0; let deep = false; let skyField = false;
 
   const ready = new Promise<void>((resolve) => {
     const finish = (r: CaveMeshResult) => {
@@ -439,6 +443,8 @@ export function createCave(): CaveSystem {
   return {
     group, ready,
     get caveFactor() { return factor; },
+    get deep() { return deep; },
+    enableSkyField() { skyField = true; caveSkyDistance(0, 0); },
     stats() {
       let draws = 0, tris = 0;
       group.traverseVisible((o) => { const m = o as THREE.Mesh; if (!m.isMesh && !(o as THREE.Points).isPoints) return; draws++; const g = m.geometry; const t = (g.index ? g.index.count : g.attributes.position.count) / 3; tris += t * ((o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1); });
@@ -452,11 +458,13 @@ export function createCave(): CaveSystem {
       const dv = caveDV(cam.x, cam.z); const C = caveCeilingAt(cam.x, cam.z);
       let target = 0;
       if (dv < 0.5 && C < Infinity && cam.y < C) {
-        // distance to daylight ~ distance to the open sky, probed coarsely
+        // distance to daylight ~ plan distance to the nearest column open to the sky
         let open = 40;
-        for (let r = 4; r <= 40 && open === 40; r += 6) for (let a = 0; a < 8; a++) { const x = cam.x + Math.cos(a * 0.785) * r, z = cam.z + Math.sin(a * 0.785) * r; if (caveCeilingAt(x, z) === Infinity && caveDV(x, z) < 0.4) { open = r; break; } }
+        if (skyField) open = caveSkyDistance(cam.x, cam.z);
+        else for (let r = 4; r <= 40 && open === 40; r += 6) for (let a = 0; a < 8; a++) { const x = cam.x + Math.cos(a * 0.785) * r, z = cam.z + Math.sin(a * 0.785) * r; if (caveCeilingAt(x, z) === Infinity && caveDV(x, z) < 0.4) { open = r; break; } }
         target = THREE.MathUtils.smoothstep(open, 5, 26);
-      }
+        deep = skyField && open > 45;
+      } else deep = false;
       factor += (target - factor) * Math.min(1, dt * 1.5);
       const near = Math.hypot(Math.max(0, Math.abs(cam.x - (CAVE_X0 + CAVE_X1) / 2) - (CAVE_X1 - CAVE_X0) / 2), Math.max(0, Math.abs(cam.z - (CAVE_Z0 + CAVE_Z1) / 2) - (CAVE_Z1 - CAVE_Z0) / 2)) < 60;
       group.visible = near || cam.y < 120;
