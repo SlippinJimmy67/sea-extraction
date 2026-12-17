@@ -13,38 +13,95 @@ import { HOMESTEADS } from '@shared/pois';
 import { baseLayout, WALL_H, type BaseLayout } from '@shared/baseLayout';
 import { RAID, type BaseView } from '@shared/progression';
 import { syncBaseColliders, clearBaseColliders } from '@shared/baseLayout';
+import { terrainHeight } from '@shared/world';
+import { getTexture } from '../assets/loader';
+import { isAssetKey, type AssetKey } from '../assets/manifest';
+import { applyWeathering } from '../render/weathering';
 
-const MAT = {
-  wood: new THREE.MeshStandardMaterial({ color: 0x6f5236, roughness: 0.92, vertexColors: true }),
-  dark: new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 0.95, vertexColors: true }),
-  rust: new THREE.MeshStandardMaterial({ color: 0x5c4a40, roughness: 0.85, metalness: 0.35, vertexColors: true }),
-  iron: new THREE.MeshStandardMaterial({ color: 0x55605d, roughness: 0.62, metalness: 0.55, vertexColors: true }),
-  brass: new THREE.MeshStandardMaterial({ color: 0xa8843f, roughness: 0.4, metalness: 0.8, vertexColors: true }),
-  canvas: new THREE.MeshStandardMaterial({ color: 0xb9a888, roughness: 1, vertexColors: true }),
-};
-type MatKey = keyof typeof MAT;
+/**
+ * Base materials share the world's CC0 scans (STYLE.md §3): weathered timber, horizontal plank cladding, vertical
+ * board leaves, dark iron with rust, rope lashings. UVs are generated per piece in metres (grain along the piece's
+ * long axis), so posts, rails and boards read at real texel density; every material gets the shared weathering.
+ */
+interface BaseMatDef { tex: string; color: number; rough: number; metal?: number; repeat: number; grain: 'u' | 'v'; weather?: { grime?: number; streaks?: number; moss?: number; chips?: number } }
+const MAT_DEF = {
+  log: { tex: 'rough_wood', color: 0xa39a8c, rough: 0.92, repeat: 1.4, grain: 'v', weather: { moss: 0.8 } },
+  plank: { tex: 'weathered_brown_planks', color: 0xb3aaa0, rough: 0.9, repeat: 2.0, grain: 'u' },
+  board: { tex: 'weathered_planks', color: 0xb5ab9e, rough: 0.9, repeat: 1.6, grain: 'v' },
+  dark: { tex: 'dark_planks', color: 0x8f877c, rough: 0.92, repeat: 1.6, grain: 'u' },
+  iron: { tex: 'rusty_metal_sheet', color: 0x8a857e, rough: 0.78, metal: 0.3, repeat: 1.2, grain: 'u', weather: { moss: 0.2, streaks: 1.4 } },
+  rust: { tex: 'rusty_corrugated_iron', color: 0x9a8a80, rough: 0.78, metal: 0.35, repeat: 1.5, grain: 'v', weather: { moss: 0.2, streaks: 1.4 } },
+  rope: { tex: 'hessian_230', color: 0x9c8a6a, rough: 1, repeat: 0.25, grain: 'u', weather: { chips: 0 } },
+  brass: { tex: '', color: 0x8d7240, rough: 0.5, metal: 0.8, repeat: 1, grain: 'u', weather: { chips: 0.4 } },
+  canvas: { tex: 'hessian_230', color: 0xb7a888, rough: 1, repeat: 1.2, grain: 'u', weather: { chips: 0 } },
+} satisfies Record<string, BaseMatDef>;
+type MatKey = keyof typeof MAT_DEF;
+const MAT = {} as Record<MatKey, THREE.MeshStandardMaterial>;
+for (const [k, d] of Object.entries(MAT_DEF) as [MatKey, BaseMatDef][]) {
+  const m = new THREE.MeshStandardMaterial({ color: d.color, roughness: d.rough, metalness: d.metal ?? 0, vertexColors: true, envMapIntensity: 0.7 });
+  m.name = `base_${k}`;
+  if (d.tex) {
+    const diff = `tex_${d.tex}_diff` as AssetKey, nor = `tex_${d.tex}_nor` as AssetKey, arm = `tex_${d.tex}_arm` as AssetKey;
+    if (isAssetKey(diff)) getTexture(diff).then((t) => { m.map = t; m.needsUpdate = true; }).catch(() => {});
+    if (isAssetKey(nor)) getTexture(nor).then((t) => { m.normalMap = t; m.normalScale.set(0.8, 0.8); m.needsUpdate = true; }).catch(() => {});
+    if (isAssetKey(arm)) getTexture(arm).then((t) => { m.roughnessMap = t; if (d.metal) m.metalnessMap = t; m.needsUpdate = true; }).catch(() => {});
+  }
+  applyWeathering(m, d.weather ?? {});
+  MAT[k] = m;
+}
+
+const _n = new THREE.Vector3();
+/**
+ * Box-projected UVs in metres, in the piece's own frame: each face projects along its dominant normal axis, and the
+ * piece's longest axis runs along the texture's grain (or `grainAxis` when given: 0 x, 1 y, 2 z).
+ */
+function boxUv(g: THREE.BufferGeometry, def: BaseMatDef, grainAxis: number | undefined, off: [number, number]): void {
+  g.computeBoundingBox(); const bb = g.boundingBox!; const size = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z];
+  const long = grainAxis ?? size.indexOf(Math.max(...size));
+  const pos = g.getAttribute('position'); const nor = g.getAttribute('normal');
+  const uv = new Float32Array(pos.count * 2); const r = 1 / def.repeat;
+  for (let i = 0; i < pos.count; i++) {
+    _n.fromBufferAttribute(nor, i); const a = [Math.abs(_n.x), Math.abs(_n.y), Math.abs(_n.z)];
+    const dom = a[0] > a[1] && a[0] > a[2] ? 0 : a[1] > a[2] ? 1 : 2;
+    const p = [pos.getX(i), pos.getY(i), pos.getZ(i)];
+    // along = grain axis (or, on faces whose normal IS the grain axis, the next axis); across = the remaining one
+    const along = dom === long ? (long + 1) % 3 : long;
+    const across = [0, 1, 2].find((k) => k !== dom && k !== along)!;
+    const ga = p[along] * r + off[0], gc = p[across] * r + off[1];
+    if (def.grain === 'v') { uv[i * 2] = gc; uv[i * 2 + 1] = ga; } else { uv[i * 2] = ga; uv[i * 2 + 1] = gc; }
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
 
 /** Geometry bucket: pieces per material, merged into one mesh each. */
 class Kit {
   private parts: Partial<Record<MatKey, THREE.BufferGeometry[]>> = {};
   private seed = 1;
-  private rnd(): number { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647; }
+  rnd(): number { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 2147483647; }
+  /** Symmetric jitter in [-a, a]. */
+  j(a: number): number { return (this.rnd() * 2 - 1) * a; }
   constructor(seed: number) { this.seed = (seed % 2147483646) + 1; }
-  add(mat: MatKey, g: THREE.BufferGeometry, m: THREE.Matrix4, tint = 0.12): void {
+  add(mat: MatKey, g: THREE.BufferGeometry, m: THREE.Matrix4, tint = 0.14, grainAxis?: number): void {
+    if (g.index) { const ng = g.toNonIndexed(); g.dispose(); g = ng; }
+    g.deleteAttribute('uv'); g.computeVertexNormals();
+    boxUv(g, MAT_DEF[mat], grainAxis, [this.rnd() * 7, this.rnd() * 7]);
     g.applyMatrix4(m);
     const n = g.getAttribute('position').count; const c = new Float32Array(n * 3); const k = 1 - tint / 2 + this.rnd() * tint;
     c.fill(k); g.setAttribute('color', new THREE.BufferAttribute(c, 3));
-    if (g.index) { const ng = g.toNonIndexed(); g.dispose(); g = ng; }
     (this.parts[mat] ??= []).push(g);
   }
-  box(mat: MatKey, w: number, h: number, d: number, m: THREE.Matrix4, tint?: number): void { this.add(mat, new THREE.BoxGeometry(w, h, d), m, tint); }
-  cyl(mat: MatKey, r0: number, r1: number, h: number, m: THREE.Matrix4, seg = 6, tint?: number): void { this.add(mat, new THREE.CylinderGeometry(r1, r0, h, seg), m, tint); }
+  box(mat: MatKey, w: number, h: number, d: number, m: THREE.Matrix4, tint?: number, grainAxis?: number): void { this.add(mat, new THREE.BoxGeometry(w, h, d), m, tint, grainAxis); }
+  cyl(mat: MatKey, r0: number, r1: number, h: number, m: THREE.Matrix4, seg = 8, tint?: number): void { this.add(mat, new THREE.CylinderGeometry(r1, r0, h, seg), m, tint, 1); }
+  /** A rope lashing: a few wraps of rope around a post at local height (flattened torus stack). */
+  lash(r: number, m: THREE.Matrix4): void {
+    for (let i = 0; i < 3; i++) this.add('rope', new THREE.TorusGeometry(r + 0.018, 0.02, 5, 12).rotateX(Math.PI / 2).translate(0, (i - 1) * 0.04, 0), m, 0.1);
+  }
   build(): THREE.Group {
     const g = new THREE.Group();
     for (const [k, list] of Object.entries(this.parts) as [MatKey, THREE.BufferGeometry[]][]) {
       if (!list.length) continue;
       const geo = mergeGeometries(list, false); for (const x of list) x.dispose();
-      if (!geo) continue; geo.computeVertexNormals();
+      if (!geo) continue;
       const mesh = new THREE.Mesh(geo, MAT[k]); mesh.castShadow = true; mesh.receiveShadow = true; g.add(mesh);
     }
     return g;
@@ -59,64 +116,112 @@ function at(x: number, y: number, z: number, yaw: number, lx = 0, ly = 0, lz = 0
   E.set(rx, yaw + ry, rz, 'YXZ'); Q.setFromEuler(E);
   return M.compose(P, Q, S).clone();
 }
+/** Ground under a point in a piece frame (local lx, lz). */
+function groundAt(x: number, z: number, yaw: number, lx: number, lz: number): number {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  return terrainHeight(x + lx * c + lz * s, z - lx * s + lz * c);
+}
 
+/**
+ * Palisade per level (GDD §8):
+ *  L1 sharpened logs of uneven height and lean, two lashed rails behind;
+ *  L2 squared posts, horizontal plank cladding with a cap rail and a diagonal brace, odd scrap-tin patches;
+ *  L3 the same timber frame clad in riveted iron sheets with iron straps and a walkway lip.
+ * Every post / log is set into the ground under it (not on the segment's lowest point).
+ */
 function buildWalls(k: Kit, L: BaseLayout, lvl: number): void {
   const H = WALL_H[lvl];
   L.walls.forEach((w, i) => {
-    const len = w.len ?? 4;
+    const len = w.len ?? 4; const top = w.y + H;
     if (lvl === 1) {
-      const n = Math.max(3, Math.round(len / 0.34));
+      const n = Math.max(3, Math.round(len / 0.3));
       for (let j = 0; j < n; j++) {
-        const lx = -len / 2 + (j + 0.5) * (len / n); const h = H * (0.9 + ((i * 7 + j * 13) % 5) * 0.04);
-        k.cyl('wood', 0.16, 0.15, h, at(w.x, w.y - 0.25, w.z, w.yaw, lx, h / 2, 0, (j % 3 - 1) * 0.03, 0, 0));
-        k.add('wood', new THREE.ConeGeometry(0.15, 0.4, 6), at(w.x, w.y - 0.25, w.z, w.yaw, lx, h + 0.2, 0));
+        const lx = -len / 2 + (j + 0.5) * (len / n) + k.j(0.03); const r = 0.13 + k.rnd() * 0.05;
+        const g = groundAt(w.x, w.z, w.yaw, lx, 0) - 0.35; const h = top - g + k.j(0.22);
+        k.cyl('log', r * 1.05, r * 0.92, h, at(w.x, g, w.z, w.yaw, lx, h / 2, 0, k.j(0.035), k.rnd() * 6, k.j(0.035)), 7);
+        k.add('log', new THREE.ConeGeometry(r * 0.92, 0.32 + k.rnd() * 0.18, 7), at(w.x, g, w.z, w.yaw, lx, h + 0.15, 0, k.j(0.05), k.rnd() * 6, k.j(0.05)), 0.14, 1);
       }
-      k.box('dark', len, 0.12, 0.1, at(w.x, w.y, w.z, w.yaw, 0, H * 0.7, 0.18));
-      k.box('dark', len, 0.12, 0.1, at(w.x, w.y, w.z, w.yaw, 0, H * 0.25, 0.18));
+      for (const fy of [0.3, 0.72]) {
+        const y = w.y + H * fy;
+        k.cyl('log', 0.075, 0.07, len + 0.1, at(w.x, y, w.z, w.yaw, 0, 0, -0.24, k.j(0.02), 0, Math.PI / 2 + k.j(0.02)), 6);
+        for (let j = 0; j < 3; j++) k.lash(0.08, at(w.x, y, w.z, w.yaw, -len / 2 + (j + 0.5) * (len / 3), 0, -0.24, 0, 0, Math.PI / 2));
+      }
     } else if (lvl === 2) {
-      for (const lx of [-len / 2 + 0.1, len / 2 - 0.1]) k.box('dark', 0.24, H + 0.4, 0.24, at(w.x, w.y - 0.2, w.z, w.yaw, lx, (H + 0.4) / 2, 0));
-      for (let r = 0; r < 6; r++) k.box('wood', len, H / 6 - 0.04, 0.09, at(w.x, w.y, w.z, w.yaw, 0, (r + 0.5) * (H / 6), 0, 0, 0, ((i + r) % 3 - 1) * 0.012));
-      if (i % 2 === 0) k.box('rust', len * 0.45, H * 0.5, 0.04, at(w.x, w.y, w.z, w.yaw, (i % 4 ? 0.4 : -0.5), H * 0.45, 0.08, 0, 0, (i % 3 - 1) * 0.05));
+      for (const sx of [-1, 1]) {
+        const lx = sx * (len / 2 - 0.1); const g = groundAt(w.x, w.z, w.yaw, lx, 0) - 0.3; const h = top + 0.25 - g;
+        k.box('log', 0.22, h, 0.22, at(w.x, g, w.z, w.yaw, lx, h / 2, -0.06, k.j(0.015), 0, k.j(0.015)), 0.12, 1);
+      }
+      // cladding: one plank panel per course band (the scan carries the boards and seams)
+      const g0 = Math.min(groundAt(w.x, w.z, w.yaw, -len / 2, 0), groundAt(w.x, w.z, w.yaw, len / 2, 0), w.y) - 0.15;
+      k.box('plank', len - 0.04, top - g0, 0.07, at(w.x, g0, w.z, w.yaw, 0, (top - g0) / 2, 0.06, 0, 0, k.j(0.006)), 0.1, 0);
+      k.box('log', len + 0.05, 0.12, 0.2, at(w.x, top, w.z, w.yaw, 0, 0.04, 0, 0, 0, k.j(0.01)), 0.1, 0); // cap rail
+      k.box('log', 0.12, 0.12, len - 0.3, at(w.x, w.y, w.z, w.yaw, 0, H * 0.5, -0.12, (i % 2 ? 1 : -1) * Math.atan2(H * 0.8, len - 0.3), Math.PI / 2, 0), 0.1, 2); // diagonal brace
+      if ((i * 7) % 5 === 1) { // a patched hole: corrugated tin, nailed on crooked
+        const pw = 0.7 + k.rnd() * 0.5, ph = 0.6 + k.rnd() * 0.4;
+        k.box('rust', pw, ph, 0.02, at(w.x, w.y, w.z, w.yaw, k.j(len / 2 - pw), H * (0.3 + k.rnd() * 0.3), 0.11, 0, 0, k.j(0.12)), 0.16, 1);
+      }
     } else {
-      for (const lx of [-len / 2 + 0.08, len / 2 - 0.08]) k.box('iron', 0.18, H + 0.3, 0.18, at(w.x, w.y - 0.2, w.z, w.yaw, lx, (H + 0.3) / 2, 0));
-      const n = Math.max(4, Math.round(len / 0.25));
-      for (let j = 0; j < n; j++) k.box(j % 2 ? 'iron' : 'rust', len / n + 0.01, H, 0.07 + (j % 2) * 0.05, at(w.x, w.y, w.z, w.yaw, -len / 2 + (j + 0.5) * (len / n), H / 2, 0), 0.2);
-      k.box('iron', len, 0.12, 0.3, at(w.x, w.y, w.z, w.yaw, 0, H, 0));
+      for (const sx of [-1, 1]) {
+        const lx = sx * (len / 2 - 0.08); const g = groundAt(w.x, w.z, w.yaw, lx, 0) - 0.3; const h = top + 0.3 - g;
+        k.box('log', 0.24, h, 0.24, at(w.x, g, w.z, w.yaw, lx, h / 2, -0.08), 0.1, 1);
+      }
+      const g0 = Math.min(groundAt(w.x, w.z, w.yaw, -len / 2, 0), groundAt(w.x, w.z, w.yaw, len / 2, 0), w.y) - 0.15;
+      k.box('plank', len - 0.04, top - g0, 0.08, at(w.x, g0, w.z, w.yaw, 0, (top - g0) / 2, -0.02), 0.1, 0);
+      const n = Math.max(2, Math.round(len / 1.3));
+      for (let j = 0; j < n; j++) { // riveted iron sheets, each a little off-square
+        const sw = len / n; k.box('iron', sw + 0.03, H - 0.25, 0.03, at(w.x, w.y, w.z, w.yaw, -len / 2 + (j + 0.5) * sw, H / 2 + 0.05, 0.06, 0, 0, k.j(0.01)), 0.22, 1);
+      }
+      for (const fy of [0.18, 0.82]) k.box('iron', len, 0.09, 0.05, at(w.x, w.y, w.z, w.yaw, 0, H * fy, 0.09), 0.1, 0); // straps
+      k.box('log', len + 0.05, 0.12, 0.34, at(w.x, top, w.z, w.yaw, 0, 0.04, -0.05), 0.1, 0); // walkway lip
     }
   });
 }
 
 function buildGate(k: Kit, L: BaseLayout, lvl: number): void {
   const g = L.gate; const H = WALL_H[lvl] + 0.8; const half = (g.len ?? 6.6) / 2;
-  const post: MatKey = lvl >= 3 ? 'iron' : 'dark';
   for (const sx of [-1, 1]) {
-    k.box(post, 0.4, H + 0.6, 0.4, at(g.x, g.y - 0.3, g.z, g.yaw, sx * half, (H + 0.6) / 2, 0));
-    // Leaves swung half-open inward (the gate is a choke + cover).
-    const lw = half - 0.25; const leafMat: MatKey = lvl >= 3 ? 'iron' : lvl === 2 ? 'wood' : 'wood';
-    const hinge = sx * (half - 0.2);
-    const ang = sx * 1.05;
+    // heavy gate posts set deep in the ground
+    const gy = groundAt(g.x, g.z, g.yaw, sx * half, 0) - 0.5; const ph = g.y + H + 0.6 - gy;
+    if (lvl >= 3) k.box('iron', 0.42, ph, 0.42, at(g.x, gy, g.z, g.yaw, sx * half, ph / 2, 0), 0.1, 1);
+    else k.cyl('log', 0.25, 0.22, ph, at(g.x, gy, g.z, g.yaw, sx * half, ph / 2, 0, 0, k.rnd() * 6, 0), 9);
+    // Leaves swung half-open inward (the gate is a choke + cover): vertical boards, ledges + a Z brace, iron hinge straps.
+    const lw = half - 0.25; const hinge = sx * (half - 0.2); const ang = sx * 1.05; const lh = H - 0.5;
     const cx = hinge - sx * Math.cos(ang) * lw / 2, cz = -Math.sin(Math.abs(ang)) * lw / 2;
-    k.box(leafMat, lw, H - 0.5, 0.12, at(g.x, g.y, g.z, g.yaw, cx, (H - 0.5) / 2 + 0.1, cz, 0, -ang, 0));
-    if (lvl >= 2) k.box('rust', lw * 0.9, 0.14, 0.16, at(g.x, g.y, g.z, g.yaw, cx, H * 0.35, cz, 0, -ang, 0));
+    const leaf = (lx: number, ly: number, lz: number) => at(g.x, g.y, g.z, g.yaw, cx, 0.1, cz, 0, -ang, 0).multiply(new THREE.Matrix4().makeTranslation(lx, ly, lz));
+    k.box(lvl >= 3 ? 'iron' : 'board', lw, lh, 0.09, leaf(0, lh / 2, 0), 0.1, 1);
+    for (const fy of [0.16, 0.84]) k.box('log', lw - 0.1, 0.16, 0.07, leaf(0, lh * fy, -0.08), 0.1, 0); // ledges
+    const dl = Math.hypot(lw - 0.3, lh * 0.68);
+    k.box('log', dl, 0.14, 0.06, leaf(0, lh / 2, -0.08).multiply(new THREE.Matrix4().makeRotationZ(sx * Math.atan2(lh * 0.68, lw - 0.3))), 0.1, 0); // Z brace
+    const hx = sx * (lw / 2); // hinge edge in the leaf frame
+    for (const fy of [0.16, 0.84]) {
+      k.box('iron', lw * 0.55, 0.09, 0.02, leaf(hx * 0.45, lh * fy, 0.055), 0.12, 0); // strap hinge
+      k.cyl('iron', 0.045, 0.045, 0.22, leaf(hx - sx * 0.02, lh * fy, 0), 8); // knuckle
+    }
   }
-  k.box(post, half * 2 + 0.6, 0.35, 0.45, at(g.x, g.y, g.z, g.yaw, 0, H + 0.2, 0));
-  // Alarm horn on the lintel.
+  // Lintel beam over the opening, lashed to the posts; alarm horn on top.
+  k.cyl('log', 0.2, 0.19, half * 2 + 0.7, at(g.x, g.y, g.z, g.yaw, 0, H + 0.25, 0, 0, 0, Math.PI / 2), 9);
+  for (const sx of [-1, 1]) k.lash(0.22, at(g.x, g.y, g.z, g.yaw, sx * half, H + 0.25, 0));
+  if (lvl >= 3) k.box('iron', half * 2 + 0.7, 0.08, 0.44, at(g.x, g.y, g.z, g.yaw, 0, H + 0.47, 0), 0.1, 0);
   k.add('brass', new THREE.ConeGeometry(0.28, 0.8, 10, 1, true), at(g.x, g.y, g.z, g.yaw, 0.6, H + 0.75, 0, 0, 0, Math.PI / 2));
   k.cyl('iron', 0.08, 0.08, 0.5, at(g.x, g.y, g.z, g.yaw, 0.3, H + 0.55, 0));
 }
 
 function buildTower(k: Kit, L: BaseLayout, lvl: number): void {
   const t = L.tower; const H = [0, 3.6, 5.4, 6.2][lvl];
-  const leg: MatKey = lvl >= 3 ? 'iron' : 'dark'; const s = 1.1;
-  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) k.cyl(leg, 0.13, 0.11, H + 0.4, at(t.x, t.y - 0.3, t.z, t.yaw, sx * s * 1.12, (H + 0.4) / 2, sz * s * 1.12, sz * 0.04, 0, -sx * 0.04));
-  for (const y of [H * 0.35, H * 0.7]) for (const r of [0, 1, 2, 3]) k.box('wood', 2.3, 0.1, 0.1, at(t.x, t.y, t.z, t.yaw + (r * Math.PI) / 2, 0, y, s * 1.12, 0, 0, (r % 2 ? 1 : -1) * 0.5));
-  k.box('wood', 2.8, 0.14, 2.8, at(t.x, t.y, t.z, t.yaw, 0, H, 0));
-  for (const r of [0, 1, 2, 3]) k.box(lvl >= 2 ? 'wood' : 'dark', 2.8, 0.9, 0.08, at(t.x, t.y, t.z, t.yaw + (r * Math.PI) / 2, 0, H + 0.5, 1.36), 0.18);
+  const s = 1.1;
+  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const g = groundAt(t.x, t.z, t.yaw, sx * s * 1.12, sz * s * 1.12) - 0.35; const h = t.y + H + 0.1 - g;
+    if (lvl >= 3) k.box('iron', 0.2, h, 0.2, at(t.x, g, t.z, t.yaw, sx * s * 1.12, h / 2, sz * s * 1.12, sz * 0.04, 0, -sx * 0.04), 0.1, 1);
+    else k.cyl('log', 0.14, 0.12, h, at(t.x, g, t.z, t.yaw, sx * s * 1.12, h / 2, sz * s * 1.12, sz * 0.04, k.rnd() * 6, -sx * 0.04));
+  }
+  for (const y of [H * 0.35, H * 0.7]) for (const r of [0, 1, 2, 3]) k.box('log', 2.5, 0.1, 0.1, at(t.x, t.y, t.z, t.yaw + (r * Math.PI) / 2, 0, y, s * 1.12, 0, 0, (r % 2 ? 1 : -1) * 0.5), 0.12, 0);
+  k.box('dark', 2.8, 0.14, 2.8, at(t.x, t.y, t.z, t.yaw, 0, H, 0), 0.1, 0);
+  for (const r of [0, 1, 2, 3]) k.box(lvl >= 2 ? 'plank' : 'board', 2.8, 0.9, 0.08, at(t.x, t.y, t.z, t.yaw + (r * Math.PI) / 2, 0, H + 0.5, 1.36), 0.16, 0);
   // Ladder.
-  for (const sx of [-0.22, 0.22]) k.box('dark', 0.06, H, 0.06, at(t.x, t.y, t.z, t.yaw, sx, H / 2, -1.55));
-  for (let y = 0.4; y < H; y += 0.42) k.box('dark', 0.5, 0.05, 0.05, at(t.x, t.y, t.z, t.yaw, 0, y, -1.55));
+  for (const sx of [-0.22, 0.22]) k.box('log', 0.06, H, 0.06, at(t.x, t.y, t.z, t.yaw, sx, H / 2, -1.55), 0.1, 1);
+  for (let y = 0.4; y < H; y += 0.42) k.box('log', 0.5, 0.05, 0.05, at(t.x, t.y, t.z, t.yaw, 0, y, -1.55), 0.12, 0);
   if (lvl >= 2) {
-    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) k.cyl('dark', 0.06, 0.06, 1.7, at(t.x, t.y, t.z, t.yaw, sx * 1.3, H + 0.85, sz * 1.3));
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) k.cyl('log', 0.06, 0.06, 1.7, at(t.x, t.y, t.z, t.yaw, sx * 1.3, H + 0.85, sz * 1.3));
     k.add('canvas', new THREE.ConeGeometry(2.3, 1.1, 4), at(t.x, t.y, t.z, t.yaw + Math.PI / 4, 0, H + 2.2, 0));
   }
   if (lvl >= 3) {
@@ -125,17 +230,48 @@ function buildTower(k: Kit, L: BaseLayout, lvl: number): void {
   }
 }
 
+/**
+ * Vault: an iron-bound strongroom around the stash chest. Thick timber walls on three sides on a plank floor,
+ * a heavy plank roof under iron bands, corner brackets, and a barred iron door swung open on its hinges with a
+ * padlock hanging off the hasp (the chest stays in view and in reach). L2: doubled bands and studs;
+ * L3: walls clad in riveted iron sheet, brass lock plate.
+ */
 function buildVault(k: Kit, L: BaseLayout, lvl: number): void {
-  const v = L.vault; const w = 1.6 + lvl * 0.15, d = 1.1 + lvl * 0.1, h = 1.1 + lvl * 0.2;
-  const m: MatKey = lvl >= 3 ? 'brass' : 'iron';
-  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) k.box(m, 0.1, h, 0.1, at(v.x, v.y, v.z, v.yaw, sx * w / 2, h / 2, sz * d / 2));
-  for (const y of lvl >= 2 ? [0.08, h / 2, h] : [0.08, h]) {
-    k.box('iron', w, 0.07, 0.07, at(v.x, v.y, v.z, v.yaw, 0, y, d / 2)); k.box('iron', w, 0.07, 0.07, at(v.x, v.y, v.z, v.yaw, 0, y, -d / 2));
-    k.box('iron', 0.07, 0.07, d, at(v.x, v.y, v.z, v.yaw, w / 2, y, 0)); k.box('iron', 0.07, 0.07, d, at(v.x, v.y, v.z, v.yaw, -w / 2, y, 0));
+  const v = L.vault; const w = 1.7 + lvl * 0.12, d = 1.35 + lvl * 0.08, h = 1.35 + lvl * 0.12, t = 0.12;
+  const A = (lx: number, ly: number, lz: number, rx = 0, ry = 0, rz = 0) => at(v.x, v.y, v.z, v.yaw, lx, ly, lz, rx, ry, rz);
+  const wallM: MatKey = lvl >= 3 ? 'iron' : 'dark';
+  k.box('dark', w + 0.16, 0.12, d + 0.16, A(0, -0.02, 0), 0.08, 0); // floor / skids
+  for (const sz of [-1, 1]) k.box('log', w + 0.3, 0.14, 0.16, A(0, -0.05, sz * (d / 2 - 0.05)), 0.1, 0);
+  k.box(wallM, w, h, t, A(0, h / 2, -d / 2 + t / 2), 0.1, 0); // back
+  for (const sx of [-1, 1]) k.box(wallM, t, h, d - t, A(sx * (w / 2 - t / 2), h / 2, t / 2), 0.1, 2); // sides
+  k.box('plank', w + 0.22, 0.14, d + 0.24, A(0, h + 0.07, 0.02, 0.04, 0, 0), 0.1, 0); // roof, slight fall to the back
+  // iron bands over the roof and down the sides; corner brackets; studs on L2+
+  const bands = lvl >= 2 ? [-0.36, -0.12, 0.12, 0.36] : [-0.3, 0.3];
+  for (const f of bands) {
+    const lx = f * w;
+    k.box('iron', 0.08, 0.025, d + 0.26, A(lx, h + 0.155, 0.02, 0.04, 0, 0), 0.1, 2);
+    k.box('iron', 0.08, h + 0.12, 0.025, A(lx, h / 2 + 0.02, -d / 2 - 0.0125), 0.1, 1);
   }
-  if (lvl >= 2) for (let i = 1; i < 6; i++) k.box('iron', 0.035, h, 0.035, at(v.x, v.y, v.z, v.yaw, -w / 2 + (i * w) / 6, h / 2, -d / 2)); // bars at the back
-  k.box(lvl >= 2 ? 'iron' : 'rust', w + 0.1, 0.08, d + 0.1, at(v.x, v.y, v.z, v.yaw, 0, h + 0.04, 0));
-  if (lvl >= 3) k.box('brass', w + 0.16, 0.05, 0.05, at(v.x, v.y, v.z, v.yaw, 0, h + 0.1, d / 2 + 0.03));
+  for (const sz of [-0.25, 0.25]) for (const sx of [-1, 1]) k.box('iron', 0.025, h + 0.1, 0.08, A(sx * (w / 2 + 0.0125), h / 2 + 0.02, sz * d), 0.1, 1);
+  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) for (const y of [0.06, h - 0.06]) {
+    k.box('iron', 0.2, 0.16, 0.03, A(sx * (w / 2 - 0.1), y, sz * (d / 2) + sz * 0.015), 0.1, 0);
+    k.box('iron', 0.03, 0.16, 0.2, A(sx * (w / 2 + 0.015), y, sz * (d / 2 - 0.1)), 0.1, 2);
+  }
+  if (lvl >= 2) for (let i = 0; i < 10; i++) k.add('iron', new THREE.SphereGeometry(0.022, 5, 4), A(-w / 2 + 0.12 + (i % 5) * ((w - 0.24) / 4), i < 5 ? 0.25 : h - 0.25, -d / 2 - 0.02));
+  // Front: a lintel, the jamb posts, and the barred door swung open ~110° on two hinges (on the right jamb).
+  for (const sx of [-1, 1]) k.box('log', 0.16, h + 0.08, 0.16, A(sx * (w / 2 - 0.08), (h + 0.08) / 2, d / 2 - 0.06), 0.1, 1);
+  k.box('log', w, 0.16, 0.16, A(0, h - 0.06, d / 2 - 0.06), 0.1, 0);
+  const dw = w - 0.3, dh = h - 0.22; const hx = w / 2 - 0.12, hz = d / 2 + 0.02; const open = 1.9;
+  const door = (lx: number, ly: number, lz: number) => A(hx, 0.08, hz, 0, open, 0).multiply(new THREE.Matrix4().makeTranslation(lx, ly, lz));
+  for (const fy of [0.06, 0.5, 0.94]) k.box('iron', dw, 0.07, 0.035, door(-dw / 2, dh * fy, 0), 0.12, 0);
+  for (const fx of [0.04, 0.27, 0.5, 0.73, 0.96]) k.box('iron', 0.045, dh, 0.03, door(-dw * fx, dh / 2, 0.01), 0.12, 1);
+  k.box('iron', 0.06, Math.hypot(dw, dh) * 0.92, 0.03, door(-dw / 2, dh / 2, -0.01).multiply(new THREE.Matrix4().makeRotationZ(Math.atan2(dw, dh))), 0.12, 1);
+  for (const fy of [0.14, 0.86]) k.cyl('iron', 0.04, 0.04, 0.18, A(hx + 0.03, 0.08 + dh * fy, hz), 8); // hinge knuckles
+  // hasp + hanging padlock on the left jamb
+  k.box('iron', 0.05, 0.16, 0.03, A(-w / 2 + 0.08, h * 0.55, d / 2 + 0.035), 0.1, 1);
+  k.box(lvl >= 3 ? 'brass' : 'iron', 0.12, 0.14, 0.06, A(-w / 2 + 0.08, h * 0.55 - 0.16, d / 2 + 0.06, 0, 0, 0.15), 0.1);
+  k.add('iron', new THREE.TorusGeometry(0.04, 0.012, 5, 10, Math.PI), A(-w / 2 + 0.08, h * 0.55 - 0.09, d / 2 + 0.06, 0, 0, 0.15), 0.1);
+  if (lvl >= 3) k.box('brass', 0.26, 0.3, 0.02, A(-w / 2 + 0.08, h * 0.55, d / 2 + 0.06), 0.1, 1);
 }
 
 /** Stencilled plank sign (canvas texture). */
@@ -158,14 +294,14 @@ function buildStations(L: BaseLayout): THREE.Group {
   const k = new Kit(7);
   const d = L.dockyard, r = L.radio;
   for (const sx of [-0.62, 0.62]) k.box('dark', 0.12, 1.9, 0.12, at(d.x, d.y, d.z, d.yaw, sx, 0.95, -0.05));
-  k.box('wood', 0.7, 0.08, 0.35, at(d.x, d.y, d.z, d.yaw, 0.3, 0.85, 0.2)); // little shelf with a wrench box
+  k.box('board', 0.7, 0.08, 0.35, at(d.x, d.y, d.z, d.yaw, 0.3, 0.85, 0.2)); // little shelf with a wrench box
   k.box('rust', 0.34, 0.16, 0.2, at(d.x, d.y, d.z, d.yaw, 0.35, 0.97, 0.2));
   k.cyl('dark', 0.09, 0.09, 1.6, at(r.x, r.y, r.z, r.yaw, 0, 0.8, 0));
   k.box('iron', 0.6, 0.42, 0.34, at(r.x, r.y, r.z, r.yaw, 0, 1.25, 0.12));
   k.box('brass', 0.12, 0.12, 0.04, at(r.x, r.y, r.z, r.yaw, -0.15, 1.28, 0.3));
   k.box('canvas', 0.3, 0.2, 0.02, at(r.x, r.y, r.z, r.yaw, 0.12, 1.28, 0.3));
   k.cyl('iron', 0.012, 0.012, 1.6, at(r.x, r.y, r.z, r.yaw, 0.24, 2.2, 0.05));
-  k.box('wood', 1.2, 0.8, 0.05, at(r.x, r.y, r.z, r.yaw, 0, 1.0, -0.12)); // notice board behind
+  k.box('board', 1.2, 0.8, 0.05, at(r.x, r.y, r.z, r.yaw, 0, 1.0, -0.12)); // notice board behind
   const g = k.build();
   const s1 = signMesh('DOCKYARD', 'boats · upgrades'); s1.position.set(0, 1.55, 0); placeChild(s1, d, 0, 1.55, 0); g.add(s1);
   const s2 = signMesh('RADIO', 'contracts · raid log'); s2.scale.setScalar(0.7); placeChild(s2, r, 0, 1.85, 0.02); g.add(s2);
