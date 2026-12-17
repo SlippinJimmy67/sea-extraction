@@ -450,6 +450,11 @@ function buildContent(): void {
   // ── Ravine crack: shoring, a niche cache, a dim lamp at the squeeze ──
   cache(0.9, -71.2, 1.2, 3, 'crate'); lamp(8.5, -90, 32.8, 1.2); lamp(-9, -63.5, 18.6, 1.4);
   for (const [x, z, yaw] of [[2, -100, 1.9], [8.4, -88, 0.1], [2, -72, 0.9]] as const) CAVE_TIMBERS.push([x, fy(x, z), z, yaw, 1.3]);
+  // timber-set posts are solid (bodies and bullets): thin boxes matching client/src/render/cave.ts buildStructures
+  for (const [x, y, z, yaw, hw] of CAVE_TIMBERS) {
+    if (Math.min(y + 3.3, caveCeil(x, z) - 0.15) - y < 1.9) continue; // the client skips sets that don't fit
+    for (const sd of [-1, 1]) box(x + Math.sin(yaw) * hw * sd, z + Math.cos(yaw) * hw * sd, yaw, 0.13, 0.13, y - 0.2, Math.min(y + 3.3, caveCeil(x, z) - 0.15), false, 'wood');
+  }
   // ── Smugglers' Stair: the store gallery, carved steps, wall torches ──
   cache(-133, 49, 0.3, 3, 'chest'); cache(-129, 43.4, 1.0, 3, 'sack');
   prop('crate_wood', -136, 44, 0.2); prop('barrel', -135.4, 48.4, 0); prop('barrel', -134.6, 49.4, 0); prop('crate_wood_small', -128, 48.6, 0.6);
