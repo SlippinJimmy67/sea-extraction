@@ -13,6 +13,13 @@ const MODEL: Record<LootableView['kind'], AssetKey> = {
   crate_wood: 'crate_wood', crate_military: 'crate_military', chest: 'chest', crate_ammo: 'crate_ammo', barrel: 'barrel', toolbox: 'toolbox', sack: 'loot_sack',
 };
 
+/** Loot spots whose prop the world layout (shared/pois.ts) already places. */
+let placed: Set<string> | null = null;
+function placedAt(x: number, z: number): boolean {
+  placed ??= new Set(lootProvider().lootSpots().filter((s) => s.placed).map((s) => `${s.x.toFixed(2)},${s.z.toFixed(2)}`));
+  return placed.has(`${x.toFixed(2)},${z.toFixed(2)}`);
+}
+
 interface Prop { view: LootableView; obj: THREE.Group; model: THREE.Object3D | null; empty: boolean; }
 
 export class LootView {
@@ -28,7 +35,7 @@ export class LootView {
     if (home === this.home) return;
     this.home = home;
     this.stash?.removeFromParent(); this.stash = null;
-    const st = lootProvider().stashPoints().find((s) => s.home === home); if (!st) return;
+    const st = lootProvider().stashPoints().find((s) => s.home === home); if (!st || st.placed) return; // the world layout draws it
     const g = new THREE.Group(); g.position.set(st.x, st.y, st.z); g.rotation.y = st.yaw + Math.PI; this.root.add(g); this.stash = g;
     loadAsset('chest').then((m) => { m.root.scale.setScalar(1.25); g.add(m.root); }, () => {});
     // A lantern post marks it from the water.
@@ -45,7 +52,8 @@ export class LootView {
         this.props.set(v.id, p);
         const key = v.kind === 'crate_ammo' && v.empty ? 'crate_ammo_open' : MODEL[v.kind];
         const pp = p;
-        loadAsset(key).then((m) => { if (pp.obj.parent) { pp.model = m.root; pp.obj.add(m.root); this.applyEmpty(pp); } }, () => {});
+        // the world layout already draws POI caches
+        if (v.kind === 'sack' || !placedAt(v.x, v.z)) loadAsset(key).then((m) => { if (pp.obj.parent) { pp.model = m.root; pp.obj.add(m.root); this.applyEmpty(pp); } }, () => {});
       }
       p.view = v;
       p.obj.position.set(v.x, v.y, v.z); p.obj.rotation.y = v.yaw;

@@ -6,7 +6,7 @@ import { sitInSeat, findInteraction } from '../../shared/sim/interact';
 import { BOATS, BOAT_TYPES, onDeck } from '../../shared/boats';
 import { BTN, type InputCmd } from '../../shared/sim/types';
 import { sampleHeight as terrainHeight } from '../../shared/world';
-import { homeSpawn } from '../../shared/sim/spawn';
+import { beachSpawn as homeSpawn } from '../../shared/sim/spawn';
 import { waveHeight } from '../../shared/waves';
 import { check, finish } from './_util';
 

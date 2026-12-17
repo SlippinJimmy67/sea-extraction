@@ -11,6 +11,7 @@ import { traceRay, playerHitbox } from '../../shared/sim/hitscan';
 import { sampleHeight } from '../../shared/world';
 import { ITEMS } from '../../shared/items';
 import { RESPAWN_S } from '../../server/src/game';
+import { beachSpawn } from '../../shared/sim/spawn';
 import { check, finish } from './_util';
 import type { Vec3 } from '../../shared/sim/math';
 
@@ -175,7 +176,9 @@ function lagRun(useVt: boolean): { shots: number; hits: number } {
   const w = h.server.world;
   const victim = w.players.get(b.client.myId)!; const killer = w.players.get(a.client.myId)!;
   const carried = h.server.clientInventory(victim.id)!.all().map((s) => s.id).sort();
-  // Teleport the victim 4 m in front of the killer.
+  // Move the killer onto their home beach (spawn is on the dock, facing the water), the victim 4 m in front.
+  const bs = beachSpawn(h.server.profileOf(killer.id)!.home);
+  killer.x = bs.px; killer.z = bs.pz; killer.y = bs.py; killer.face = bs.pface; h.run(10);
   const kp = playerWorldPos(killer, w.boats);
   victim.x = kp[0] + Math.sin(killer.face) * 4; victim.z = kp[2] + Math.cos(killer.face) * 4; victim.y = sampleHeight(victim.x, victim.z);
   h.run(10);

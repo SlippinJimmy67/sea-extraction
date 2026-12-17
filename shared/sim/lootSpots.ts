@@ -1,13 +1,12 @@
 /**
  * OWNER: gameplay worker. Where loot containers, extraction docks and stash chests are.
  *
- * Pluggable: the POI layout (shared/pois.ts, another worker) can replace the temporary hard-coded spots with
- * `setLootProvider({ lootSpots: () => LOOT_SPOTS.map(...), extractPoints: () => ..., stashPoints: () => ... })`
- * before the server / client start. Everything gameplay (server loot tables, client props, prompts) reads through
- * `lootProvider()`, so nothing else has to change.
+ * Default: the POI layout (shared/pois.ts LOOT_SPOTS tiered caches, EXTRACT_POINTS at the homestead dock ends,
+ * HOMESTEADS stash chests). `setLootProvider(...)` can still override it (tests). Everything gameplay (server loot
+ * tables, client props, prompts) reads through `lootProvider()`.
  */
-import { ISLANDS, sampleHeight, toWorld, POI_PADS, type IslandDef } from '../world';
-import { homeSpawn, HOME_ISLANDS } from './spawn';
+import { EXTRACT_POINTS, HOMESTEADS, LOOT_SPOTS, POIS, type LootKind as PoiLootKind } from '../pois';
+import { homeSpawn } from './spawn';
 
 export type ContainerKind = 'crate_wood' | 'crate_military' | 'chest' | 'crate_ammo' | 'barrel' | 'toolbox';
 export interface LootSpot {
@@ -17,11 +16,15 @@ export interface LootSpot {
   /** Loot tier 1 (beach junk) .. 4 (Hollow / bosses). */
   tier: number;
   kind: ContainerKind;
+  /** Display name (defaults to the container kind's name). */
+  name?: string;
+  /** The world layout already draws a prop here (client shows no extra model). */
+  placed?: boolean;
 }
 /** Unload zone: your own homestead's dock / mooring (only the owner of `home` can unload there). */
 export interface ExtractPoint { id: string; home: string; x: number; z: number; r: number; }
 /** The stash chest at a homestead base (open the stash screen). */
-export interface StashPoint { home: string; x: number; y: number; z: number; yaw: number; }
+export interface StashPoint { home: string; x: number; y: number; z: number; yaw: number; placed?: boolean; }
 
 export interface LootProvider {
   lootSpots(): LootSpot[];
@@ -29,50 +32,28 @@ export interface LootProvider {
   stashPoints(): StashPoint[];
 }
 
-// ───────────────────────── temporary hard-coded layout ─────────────────────────
-interface Spec { island: string; lx: number; lz: number; tier: number; kind: ContainerKind; }
-const SPECS: Spec[] = [
-  // Palm Cay (tier 1-2): around the shack pad (local 6,-6) and along the beach.
-  { island: 'cay_b', lx: 9, lz: -4, tier: 2, kind: 'crate_military' },
-  { island: 'cay_b', lx: 3, lz: -9, tier: 1, kind: 'crate_wood' },
-  { island: 'cay_b', lx: 1, lz: -2, tier: 1, kind: 'barrel' },
-  { island: 'cay_b', lx: -16, lz: 6, tier: 1, kind: 'crate_wood' },
-  { island: 'cay_b', lx: 22, lz: 4, tier: 1, kind: 'crate_ammo' },
-  { island: 'cay_b', lx: -4, lz: 12, tier: 2, kind: 'chest' },
-  // Driftwood Cays + Bone Cay (tier 1).
-  { island: 'cay_a', lx: -6, lz: 4, tier: 1, kind: 'crate_wood' },
-  { island: 'cay_a', lx: -11, lz: -1, tier: 1, kind: 'toolbox' },
-  { island: 'cay_c', lx: 10, lz: 3, tier: 1, kind: 'crate_wood' },
-  { island: 'cay_c', lx: 14, lz: -3, tier: 2, kind: 'crate_ammo' },
-];
-/** One small supply crate on every homestead (a little starter loot beside the base). */
-for (const h of HOME_ISLANDS) SPECS.push({ island: h.id, lx: 2, lz: 9, tier: 1, kind: 'crate_wood' });
-
-function onLand(isl: IslandDef, x: number, z: number): [number, number] {
-  for (let i = 0; i < 40 && sampleHeight(x, z) < 0.4; i++) { x += (isl.x - x) * 0.08; z += (isl.z - z) * 0.08; }
-  return [x, z];
-}
+// ───────────────────────── default layout: the POI worker's world (shared/pois.ts) ─────────────────────────
+/** POI cache kinds → container kinds (loot table bias) + display names. Strongboxes roll like chests (rarity bias). */
+const KIND_MAP: Record<PoiLootKind, { kind: ContainerKind; name?: string }> = {
+  crate: { kind: 'crate_wood' }, military: { kind: 'crate_military' }, chest: { kind: 'chest' },
+  strongbox: { kind: 'chest', name: 'Strongbox' }, sack: { kind: 'crate_wood', name: 'Supply sack' },
+};
+/** Extraction radius around each homestead's dock end (covers the T-head and a boat lying alongside). */
+const EXTRACT_R = 9;
 
 let defaultCache: { spots: LootSpot[]; extract: ExtractPoint[]; stash: StashPoint[] } | null = null;
 function buildDefault() {
   if (defaultCache) return defaultCache;
-  const spots: LootSpot[] = [];
-  SPECS.forEach((s, i) => {
-    const isl = ISLANDS.find((d) => d.id === s.island); if (!isl) return;
-    let [x, z] = toWorld(isl, s.lx, s.lz);
-    [x, z] = onLand(isl, x, z);
-    spots.push({ id: `L${i}`, island: s.island, x, y: sampleHeight(x, z), z, yaw: (i * 2.39996) % (Math.PI * 2), tier: s.tier, kind: s.kind });
+  const spots: LootSpot[] = LOOT_SPOTS.map((l, i) => {
+    const poi = POIS.find((p) => p.id === l.poiId);
+    const m = KIND_MAP[l.kind];
+    return { id: l.id, island: poi?.islandId ?? l.poiId, x: l.x, y: l.y, z: l.z, yaw: (i * 2.39996) % (Math.PI * 2), tier: l.tier, kind: m.kind, name: m.name, placed: true };
   });
-  const extract: ExtractPoint[] = []; const stash: StashPoint[] = [];
-  for (const h of HOME_ISLANDS) {
-    const sp = homeSpawn(h.id);
-    extract.push({ id: `X${h.id}m`, home: h.id, x: sp.bx, z: sp.bz, r: 16 });
-    const dock = POI_PADS.find((p) => p.islandId === h.id && /Dock/.test(p.name));
-    if (dock) extract.push({ id: `X${h.id}d`, home: h.id, x: dock.x, z: dock.z, r: 16 });
-    // Stash chest on the beach path between the base pad and the landing (near the spawn, facing the sea).
-    const sx = sp.px - Math.sin(sp.pface) * 0.8 + Math.cos(sp.pface) * 3.4, sz = sp.pz - Math.cos(sp.pface) * 0.8 - Math.sin(sp.pface) * 3.4;
-    stash.push({ home: h.id, x: sx, y: sampleHeight(sx, sz), z: sz, yaw: sp.pface });
-  }
+  const extract: ExtractPoint[] = EXTRACT_POINTS.map((e) => ({ id: e.id, home: e.islandId, x: e.x, z: e.z, r: Math.max(e.radius, EXTRACT_R) }));
+  const stash: StashPoint[] = HOMESTEADS.map((h) => {
+    const sp = homeSpawn(h.islandId);
+    return { home: h.islandId, x: h.stash[0], y: h.stash[1], z: h.stash[2], yaw: Math.atan2(sp.px - h.stash[0], sp.pz - h.stash[2]), placed: true };
+  });
   return (defaultCache = { spots, extract, stash });
 }
 

@@ -101,7 +101,7 @@ export const KIND_NAME: Record<ContainerKind | 'sack', string> = {
 
 export function makeContainer(id: number, spot: LootSpot, rng: Rng): Container {
   const c: Container = {
-    id, kind: spot.kind, name: KIND_NAME[spot.kind], x: spot.x, y: spot.y, z: spot.z, yaw: spot.yaw, tier: spot.tier,
+    id, kind: spot.kind, name: spot.name ?? KIND_NAME[spot.kind], x: spot.x, y: spot.y, z: spot.z, yaw: spot.yaw, tier: spot.tier,
     items: makeSlots(SLOTS[spot.kind]), revealed: new Map(), respawnAt: 0, expiresAt: 0, spot,
   };
   refill(c, rng);

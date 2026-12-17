@@ -18,6 +18,9 @@ console.log('netcode-hardening');
   openAll(); h.run(5);
   const pc = h.server.world.players.get(cheat.client.myId)!;
   const ph = h.server.world.players.get(honest.client.myId)!;
+  // Same open stretch of sea for both (spawns differ per homestead).
+  for (const [p, dx] of [[pc, 0], [ph, 40]] as const) { p.x = 600 + dx; p.z = -600; p.y = -1.2; p.vx = p.vy = p.vz = 0; p.mode = 'swim'; p.yaw = p.face = 0; }
+  h.run(30);
   const start = playerWorldPos(pc, h.server.world.boats); const startH = playerWorldPos(ph, h.server.world.boats);
   let seq = 1_000;
   const T = 600;

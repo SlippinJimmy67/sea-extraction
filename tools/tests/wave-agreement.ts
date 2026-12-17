@@ -6,7 +6,7 @@ import { getShoalGrid, shoalAt, waveHeight, gerstner, SHOAL_N, SHOAL_CELL, SHOAL
 import { terrainHeight } from '../../shared/world';
 import { SimWorld } from '../../shared/sim/world';
 import { createPlayer } from '../../shared/sim/player';
-import { homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
+import { beachSpawn as homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
 import type { InputCmd } from '../../shared/sim/types';
 import { check, finish } from './_util';
 

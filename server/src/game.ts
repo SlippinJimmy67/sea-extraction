@@ -415,7 +415,7 @@ export class GameServer {
   private spawn(c: Client, dbg: DebugJoin | undefined, fresh: boolean): void {
     const w = this.world; const profile = c.profile!;
     const sp = homeSpawn(profile.home);
-    const p = createPlayer(c.pid, sp.px, sp.pz, sp.pface);
+    const p = createPlayer(c.pid, sp.px, sp.pz, sp.pface); p.y = sp.py;
     w.players.set(c.pid, p);
     // Loadout
     c.inv.clear();

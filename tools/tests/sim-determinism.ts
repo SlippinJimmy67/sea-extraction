@@ -12,7 +12,7 @@ import { check, finish } from './_util';
 function build(): SimWorld {
   const w = new SimWorld();
   const sp = homeSpawn('home_0');
-  w.players.set(1, createPlayer(1, sp.px, sp.pz, sp.pface));
+  const p0 = createPlayer(1, sp.px, sp.pz, sp.pface); p0.y = sp.py; w.players.set(1, p0);
   const b = createBoat(1, 'skiff', sp.bx, sp.bz, sp.byaw);
   w.boats.set(1, b);
   const driver = createPlayer(2, sp.bx, sp.bz);

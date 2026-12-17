@@ -4,8 +4,9 @@ import { createPlayer, attachToBoat, groundHeight } from '../../shared/sim/playe
 import { createBoat } from '../../shared/sim/boat';
 import { sitInSeat } from '../../shared/sim/interact';
 import { ladderExitTop } from '../../shared/sim/ladder';
-import { raycastStructures, STATIC_COLLIDER_COUNT } from '../../shared/sim/staticWorld';
+import { boatStaticPush, raycastStructures, STATIC_COLLIDER_COUNT } from '../../shared/sim/staticWorld';
 import { BOATS } from '../../shared/boats';
+import { homeSpawn } from '../../shared/sim/spawn';
 import { BTN, type InputCmd, type PlayerState } from '../../shared/sim/types';
 import { getStaticColliders, HOMESTEADS, LADDERS, POIS, type BoxCollider } from '../../shared/pois';
 import { sampleHeight } from '../../shared/world';
@@ -151,6 +152,27 @@ console.log(`  (${STATIC_COLLIDER_COUNT} static colliders)`);
   const beam = BOATS.skiff.beam / 2;
   check(maxSpeed > 5 && minD > legR - 0.1, `boats: skiff at ${maxSpeed.toFixed(1)} m/s vs rig leg: hull line never closer than ${minD.toFixed(2)} m (leg r ${legR}, half beam ${beam.toFixed(2)})`);
   check(b.hull < BOATS.skiff.hull, `boats: ramming the leg dents the hull (${b.hull.toFixed(0)} / ${BOATS.skiff.hull})`);
+}
+
+// ── Home spawn: player on the dock planks, raft alongside without touching it, both stay put. ──
+{
+  let bad = 0; const notes: string[] = [];
+  for (const h of HOMESTEADS) {
+    const sp = homeSpawn(h.islandId);
+    const w = new SimWorld();
+    const b = createBoat(1, 'raft', sp.bx, sp.bz, sp.byaw); w.boats.set(1, b);
+    const p = createPlayer(1, sp.px, sp.pz, sp.pface); p.y = sp.py; w.players.set(1, p);
+    let touched = false;
+    for (let i = 0; i < 300; i++) {
+      w.applyCmd(p, cmd(i + 1, { yaw: sp.pface })); w.stepBoats();
+    }
+    const drift = Math.hypot(b.x - sp.bx, b.z - sp.bz);
+    const onDock = p.mode === 'ground' && Math.abs(p.y - h.dockEnd[1]) < 0.01;
+    const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw); const L = BOATS.raft.length / 2;
+    for (const t of [-L, 0, L]) if (boatStaticPush(b.x + fx * t, b.z + fz * t, 0.3, b.y - 0.2, b.y + 1)) touched = true;
+    if (!onDock || drift > 1.5 || touched) { bad++; notes.push(`${h.islandId}: ${p.mode} y ${p.y.toFixed(2)}, raft drift ${drift.toFixed(2)} m${touched ? ', touching' : ''}`); }
+  }
+  check(bad === 0, `home spawn: player on the dock, raft alongside clear of it on all 8 homesteads${notes.length ? ' — ' + notes.join('; ') : ''}`);
 }
 
 // ── Rays: a horizontal shot at a fort wall stops at its face. ──
