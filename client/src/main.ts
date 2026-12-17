@@ -245,6 +245,7 @@ renderer.setAnimationLoop((now) => {
   perfHost.beforeEnv(dt); // perf6
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
+  if (game) game.caveLight = world.caveFactor; // play7: cave fill on other characters (next frame)
   { const cf = world.caveFactor; const z = cf > 0.6 ? 'cave' : cf > 0.25 ? 'interior' : 'open'; if (z !== reverbZone) { reverbZone = z; audio.setReverbZone(z); } }
   if (frameStats) renderer.info.reset(); // cave4: whole-frame counts (all post passes)
   env.render(camera);

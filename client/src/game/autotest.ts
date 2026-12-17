@@ -17,6 +17,7 @@ import { ISLANDS } from '@shared/world';
 import { HOMESTEADS, LADDERS, POIS } from '@shared/pois';
 import type { Game } from './game';
 import { eventsAutotest } from './eventsAutotest'; // events6
+import { losClear } from '@shared/ai/los'; // play7
 
 export interface AutotestPlan { debug: DebugJoin; steps: ScriptStep[]; }
 
@@ -47,9 +48,12 @@ function aimAtTarget(game: () => Game | null | undefined, part: 'body' | 'head' 
   const g = game(); const pred = g?.net.predictor; const me = pred?.me; if (!g || !pred || !me) return;
   const sample = g.net.snaps.sample(g.net.serverTime() - 0.1);
   let best: ReturnType<typeof playerHitbox> | null = null; let bd = Infinity;
+  const cam = g.rig.camera.position;
   for (const p of sample.players.values()) {
     if (p.id === me.id || p.hp <= 0) continue;
-    const box = playerHitbox(p, pred.world.boats); const d = Math.hypot(box.ax - g.myPos.x, box.az - g.myPos.z);
+    const box = playerHitbox(p, pred.world.boats); let d = Math.hypot(box.ax - g.myPos.x, box.az - g.myPos.z);
+    // play7: like a player, prefer someone you can actually see (chest in view) over the nearest one behind a crest
+    if (!losClear(cam.x, cam.y, cam.z, (box.ax + box.bx) / 2, (box.ay + box.by) / 2 + 0.1, (box.az + box.bz) / 2)) d += 200;
     if (d < bd) { bd = d; best = box; }
   }
   if (!best) return;
@@ -234,7 +238,8 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     case 'cave_den': return { // [bots] at the den gate with an SMG: the Quartermaster's gunners open up, you return fire
       debug: { at: [27, 3.6, -27, Math.atan2(46 - 27, -44 + 27)], kit: ['ar', 'revolver', 'machete', 'bandage', 'vest_scrap'] },
       steps: [
-        { dur: 0.5, slot: 0 }, { dur: 0.9, slot: 0, btn: BTN.AIM, each: track },
+        // play7: hold the gate a few seconds (the gunners step out over the ramp crest to shoot), then return fire
+        { dur: 0.5, slot: 0 }, { dur: 1.3, slot: 0, btn: BTN.AIM, each: track },
         { dur: 0.4, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.2, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
       ],
     };

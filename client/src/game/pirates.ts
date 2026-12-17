@@ -43,6 +43,29 @@ export function stylePirate(root: THREE.Object3D, role: string, t: number): void
   if (role === 'captain') root.scale.setScalar(1.07);
 }
 
+// ───────────────────────── play7: cave fill on characters ─────────────────────────
+/**
+ * A floor of light on other characters underground: a dim warm emissive term (a uniform every standard material
+ * already has, so no shader recompiles) scaled by the cave factor, so a gunner between two lamps still reads as a
+ * body against the rock instead of vanishing into it. Materials are per-avatar clones (characterAvatar.ts).
+ */
+const liftMats = new WeakMap<THREE.Object3D, { mats: THREE.MeshStandardMaterial[]; k: number; next: number }>();
+const LIFT = new THREE.Color(0.075, 0.062, 0.05);
+export function caveLift(root: THREE.Object3D, k: number): void {
+  let e = liftMats.get(root); const now = performance.now();
+  if (!e || now > e.next) { // (re)collect: the rigged model / wardrobe / weapon swap in later
+    const mats: THREE.MeshStandardMaterial[] = [];
+    root.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined; if (!m) return;
+      for (const x of Array.isArray(m) ? m : [m]) if ((x as THREE.MeshStandardMaterial).isMeshStandardMaterial && !mats.includes(x as THREE.MeshStandardMaterial)) mats.push(x as THREE.MeshStandardMaterial);
+    });
+    e = { mats, k: -1, next: now + 2500 }; liftMats.set(root, e);
+  }
+  const kk = Math.round(k * 20) / 20; if (kk === e.k) return;
+  e.k = kk;
+  for (const m of e.mats) { if (!m.userData.play7Em) m.userData.play7Em = m.emissive.clone(); m.emissive.copy(m.userData.play7Em as THREE.Color); m.emissive.r += LIFT.r * kk; m.emissive.g += LIFT.g * kk; m.emissive.b += LIFT.b * kk; }
+}
+
 // ───────────────────────── scope glint ─────────────────────────
 let glintTex: THREE.Texture | null = null;
 function glintTexture(): THREE.Texture {
