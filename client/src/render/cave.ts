@@ -205,6 +205,26 @@ function lagoonWater(): { mesh: THREE.Mesh; mask: THREE.Mesh; glints: THREE.Vect
   return { mesh, mask, glints, glintCol };
 }
 
+/**
+ * art6: the slot under the rock lip looks out over the roofed sea channel, which the open-sea shader lights like open
+ * water (sky reflection, white bank foam from its coarse depth texture). A one-sided multiply veil just past the lip,
+ * facing the lagoon, puts that channel in the shade the roof would cast; seen from the tunnel side it is back-facing.
+ */
+function lipVeil(): THREE.Mesh {
+  const w = CAVE_LIP.x1 - CAVE_LIP.x0 + 4, y0 = -1.2, y1 = CAVE_LIP.y0 + 0.6;
+  const g = new THREE.PlaneGeometry(w, y1 - y0, 12, 6); g.rotateY(Math.PI); // faces -Z (the lagoon)
+  const pos = g.attributes.position as THREE.BufferAttribute; const col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const ex = Math.abs(pos.getX(i)) / (w / 2), y = pos.getY(i) + (y1 - y0) / 2 + y0;
+    const k = 0.3 + 0.7 * THREE.MathUtils.smoothstep(ex, 0.85, 1.0) + 0.25 * THREE.MathUtils.smoothstep(y, 1.2, y1);
+    const c = Math.min(1, k); col[i * 3] = c; col[i * 3 + 1] = c * 1.02; col[i * 3 + 2] = Math.min(1, c * 1.06);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, blending: THREE.MultiplyBlending, transparent: true, premultipliedAlpha: true, depthWrite: false, toneMapped: false, fog: false, side: THREE.FrontSide }));
+  m.position.set((CAVE_LIP.x0 + CAVE_LIP.x1) / 2, (y0 + y1) / 2, CAVE_LIP.z + 1.6); m.renderOrder = 4; m.name = 'cave_lip_veil';
+  return m;
+}
+
 // ───────────────────────── timber, rails, spans, steps ─────────────────────────
 function woodMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: tex('rough_wood_diff.jpg', true), normalMap: tex('rough_wood_nor.jpg', false), roughness: 0.85, color: new THREE.Color(0.62, 0.56, 0.5) });
@@ -529,6 +549,7 @@ export function createCave(): CaveSystem {
   const rock = rockMaterial();
   const rockMeshes: THREE.Mesh[] = [];
   const water = lagoonWater(); group.add(water.mesh); group.add(water.mask);
+  group.add(lipVeil()); // art6
   buildStructures(group);
   buildGlow(group);
   const mo = motes(); group.add(mo.points);
