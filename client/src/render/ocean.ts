@@ -430,12 +430,12 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         // --- sun glitter ---
         vec3 H = normalize(L + V);
         float NdH = max(dot(N, H), 0.0);
-        float rough = 0.07 + smoothstep(50.0, 1500.0, dist)*0.07 + lostVar*0.09;
+        float rough = 0.065 + smoothstep(50.0, 1500.0, dist)*0.07 + lostVar*0.06;
         float a2 = rough*rough; float dd = NdH*NdH*(a2 - 1.0) + 1.0;
         float D = a2 / (3.14159*dd*dd);
         float spec = D * F * max(dot(N, L), 0.0) * 0.22;
         // sparkle only where the fine ripples are actually resolved (else it is sub-pixel aliasing)
-        float sparkle = pow(NdH, 1800.0) * 12.0 * dfade * (0.25 + 0.75*f2);
+        float sparkle = pow(NdH, 1800.0) * 13.0 * dfade * (0.55 + 0.45*f2);
         vec3 specCol = uSunColor * (spec + sparkle) * (1.0 - uNight) * shadow;
 
         // --- foam ---
@@ -466,8 +466,9 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         surf *= surfZone * (0.35 + 0.65*setN);
         // swash lip: the foamy edge where the water meets the sand (moves with the shoaled waves)
         float lipW = 0.04 + nMid*0.1;
-        float lip = (1.0 - smoothstep(0.0, lipW, depth)) * smoothstep(0.35, 0.55, laceN + 0.1);
-        float residue = smoothstep(0.64, 0.8, laceN) * (1.0 - smoothstep(0.0, 0.7, depth)) * 0.5;
+        // (tied to the shoreline distance too: on near-flat sand flats a shallow film would otherwise foam everywhere)
+        float lip = (1.0 - smoothstep(0.0, lipW, depth)) * smoothstep(0.35, 0.55, laceN + 0.1) * (1.0 - smoothstep(1.5, 4.0, sd));
+        float residue = smoothstep(0.68, 0.84, laceN) * (1.0 - smoothstep(0.0, 0.6, depth)) * (1.0 - smoothstep(3.0, 9.0, sd)) * 0.35;
         float shoreVis = clamp(max(max(surf, lip), residue), 0.0, 1.0);
 
         float foam = max(max(crestVis, shoreVis), max(wakeVis, max(kelvin, bowFoam)));
