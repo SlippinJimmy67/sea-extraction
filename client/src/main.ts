@@ -167,13 +167,17 @@ async function boot(): Promise<void> {
   if (envOnly) return;
   const ls = new LoadingScreen(uiRoot);
   const ui = new URLSearchParams(location.search).get('shot') === 'loading';
-  ls.set('world', 0, 'Charting the islands'); ls.set('assets', 0);
-  let worldDone = false; let fake = 0;
-  const tick = setInterval(() => { if (!worldDone) { fake += (0.92 - fake) * 0.06; ls.set('world', fake); } }, 100);
+  // perf6: weighted parts (world build dominates), world progress from this machine's last boot time, shader warm-up
+  ls.set('world', 0, 'Charting the islands', 6); ls.set('assets', 0, undefined, 2); ls.set('shaders', 0, undefined, 2);
+  let worldDone = false; const tB = performance.now(); const expect = perfHost.expectedWorldMs();
+  const tick = setInterval(() => { if (!worldDone) ls.set('world', Math.min(0.95, (performance.now() - tB) / expect)); }, 100);
   const assets = preload(CRITICAL_ASSETS, (d, n) => ls.set('assets', d / n, worldDone ? 'Mustering the crew' : undefined));
-  await world.ready; worldDone = true; ls.set('world', 1, 'Mustering the crew');
-  await assets; clearInterval(tick);
-  ls.set('assets', 1, 'Casting off');
+  await world.ready; worldDone = true; ls.set('world', 1, 'Mustering the crew'); const tW = performance.now();
+  await assets; clearInterval(tick); const tA = performance.now();
+  ls.set('assets', 1, 'Readying the guns');
+  await perfHost.prepare((f) => ls.set('shaders', f)); // far LODs + shader warm-up (water, cave, gunfire)
+  perfHost.bootDone({ worldMs: tW - tB, assetsMs: tA - tB, shadersMs: performance.now() - tA });
+  ls.set('shaders', 1, 'Casting off');
   if (ui) return; // ?shot=loading: keep the screen up for screenshots
   ls.hide();
 }

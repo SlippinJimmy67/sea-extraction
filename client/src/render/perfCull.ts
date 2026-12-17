@@ -10,6 +10,9 @@
  *    material) are seen from across the map at full detail. Far LODs are made by vertex clustering (snap to a grid,
  *    drop collapsed triangles; shares the vertex buffers, only a new index buffer) in idle time and swapped in by
  *    distance from the mesh's bounds.
+ *  - Map-wide merged meshes (the outer ring's homesteads + cays share one mesh per material, so no part of it was
+ *    ever culled): split into ~300 m spatial chunks (child meshes sharing the vertex buffers, own index + bounds), so
+ *    frustum culling, the far LODs and (for the "small" props cluster) a distance cut-off work per chunk.
  */
 import * as THREE from 'three';
 
@@ -88,7 +91,22 @@ export function clusterIndex(geo: THREE.BufferGeometry, cell: number): THREE.Buf
   return new THREE.BufferAttribute(out.slice(0, k), 1);
 }
 
-interface LodEntry { mesh: THREE.Mesh; levels: { geo: THREE.BufferGeometry; dist: number }[]; base: THREE.BufferGeometry; center: THREE.Vector3; radius: number; cur: number }
+interface LodEntry { mesh: THREE.Mesh; levels: { geo: THREE.BufferGeometry; dist: number }[]; base: THREE.BufferGeometry; center: THREE.Vector3; radius: number; cur: number; cullAt: number }
+
+/** Split an indexed / non-indexed geometry's triangles into `cell`-sized XZ buckets (by centroid). */
+function splitByCell(geo: THREE.BufferGeometry, cell: number): THREE.BufferAttribute[] {
+  const pos = geo.attributes.position as THREE.BufferAttribute; const idx = geo.index;
+  const tri = (idx ? idx.count : pos.count) / 3; const big = pos.count > 65535;
+  const buckets = new Map<number, number[]>();
+  for (let t = 0; t < tri; t++) {
+    const a = idx ? idx.getX(t * 3) : t * 3, b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1, c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3, cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+    const key = (Math.floor(cx / cell) + 512) * 1024 + Math.floor(cz / cell) + 512;
+    let l = buckets.get(key); if (!l) { l = []; buckets.set(key, l); }
+    l.push(a, b, c);
+  }
+  return [...buckets.values()].map((l) => new THREE.BufferAttribute(big ? new Uint32Array(l) : new Uint16Array(l), 1));
+}
 
 export class StaticLod {
   private entries: LodEntry[] = [];
@@ -100,40 +118,81 @@ export class StaticLod {
   /** Register large static meshes under `root` (call once it is built). Clustering runs in idle slices. */
   add(root: THREE.Object3D, minTris = 12000): void {
     root.updateMatrixWorld(true);
-    root.traverse((o) => {
+    const found: THREE.Object3D[] = []; root.traverse((o) => found.push(o)); // (split() adds children while we go)
+    found.forEach((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh || (m as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(m.material)) return;
       const g = m.geometry; if (!g.attributes.position || g.groups.length > 1 || g.morphAttributes.position) return;
       const tris = (g.index ? g.index.count : g.attributes.position.count) / 3;
       if (tris < minTris) return;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      const r = g.boundingSphere!.radius * m.matrixWorld.getMaxScaleOnAxis();
+      if (r > 320) { this.split(m); return; }
       // [cell size m, distance from the bounds m]
       this.queue.push({ mesh: m, cells: [[0.7, 110], [2.2, 380]] });
     });
     this.pump();
   }
 
+  /** Map-wide mesh → child chunk meshes (the parent keeps its visibility / transform, draws nothing itself). */
+  private split(m: THREE.Mesh): void {
+    const base = m.geometry;
+    const parts = splitByCell(base, 300);
+    if (parts.length < 2) return;
+    const small = /_small$/.test(m.name);
+    for (const index of parts) {
+      const g = new THREE.BufferGeometry();
+      for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
+      g.setIndex(index); g.computeBoundingSphere();
+      const c = new THREE.Mesh(g, m.material);
+      c.name = m.name + '_chunk'; c.castShadow = m.castShadow; c.receiveShadow = m.receiveShadow; c.renderOrder = m.renderOrder;
+      c.matrixAutoUpdate = false; c.updateMatrix(); m.add(c); c.updateMatrixWorld(true);
+      c.userData.perfCullAt = small ? 260 : 0; // small props: gone past ~260 m (× lod bias)
+      if (index.count / 3 >= 3000) this.queue.push({ mesh: c, cells: [[0.7, 110], [2.2, 380]] });
+      else this.track(c, []);
+    }
+    const empty = new THREE.BufferGeometry(); empty.setAttribute('position', base.attributes.position); empty.setDrawRange(0, 0);
+    empty.boundingSphere = base.boundingSphere;
+    m.geometry = empty; this.chunked++;
+  }
+  chunked = 0;
+  get entryCount(): number { return this.entries.length; }
+
+  private track(m: THREE.Mesh, levels: LodEntry['levels']): void {
+    const base = m.geometry; if (!base.boundingSphere) base.computeBoundingSphere();
+    const c = base.boundingSphere!.center.clone().applyMatrix4(m.matrixWorld);
+    const s = m.matrixWorld.getMaxScaleOnAxis();
+    this.entries.push({ mesh: m, levels, base, center: c, radius: base.boundingSphere!.radius * s, cur: -1, cullAt: (m.userData.perfCullAt as number) || 0 });
+  }
+
+  private pumping = false;
+  /** Resolves when every queued LOD is built (worked off in ≤ 12 ms slices between frames). */
+  idle: Promise<void> = Promise.resolve();
   private pump(): void {
-    const job = this.queue.shift(); if (!job) return;
-    const run = () => {
-      const m = job.mesh; const base = m.geometry;
-      if (!base.boundingSphere) base.computeBoundingSphere();
-      const levels: LodEntry['levels'] = [];
-      for (const [cell, dist] of job.cells) {
-        const index = clusterIndex(base, cell); if (!index) continue;
-        const g = new THREE.BufferGeometry();
-        for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
-        g.setIndex(index); g.boundingSphere = base.boundingSphere; g.boundingBox = base.boundingBox;
-        levels.push({ geo: g, dist });
-      }
-      if (levels.length) {
-        const c = base.boundingSphere!.center.clone().applyMatrix4(m.matrixWorld);
-        const s = m.matrixWorld.getMaxScaleOnAxis();
-        this.entries.push({ mesh: m, levels, base, center: c, radius: base.boundingSphere!.radius * s, cur: -1 });
-      }
-      this.pump();
-    };
-    const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
-    if (ric) ric(run, { timeout: 500 }); else setTimeout(run, 16);
+    if (this.pumping || !this.queue.length) return;
+    this.pumping = true;
+    this.idle = new Promise<void>((done) => {
+      const slice = () => {
+        const t0 = performance.now();
+        while (this.queue.length && performance.now() - t0 < 12) this.build(this.queue.shift()!);
+        if (this.queue.length) setTimeout(slice, 0); else { this.pumping = false; done(); }
+      };
+      setTimeout(slice, 0);
+    });
+  }
+
+  private build(job: { mesh: THREE.Mesh; cells: [number, number][] }): void {
+    const m = job.mesh; const base = m.geometry;
+    if (!base.boundingSphere) base.computeBoundingSphere();
+    const levels: LodEntry['levels'] = [];
+    for (const [cell, dist] of job.cells) {
+      const index = clusterIndex(base, cell); if (!index) continue;
+      const g = new THREE.BufferGeometry();
+      for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
+      g.setIndex(index); g.boundingSphere = base.boundingSphere; g.boundingBox = base.boundingBox;
+      levels.push({ geo: g, dist });
+    }
+    if (levels.length || m.userData.perfCullAt) this.track(m, levels);
   }
 
   update(dt: number, camera: THREE.Camera): void {
@@ -142,6 +201,7 @@ export class StaticLod {
     for (const e of this.entries) {
       if (e.mesh.geometry !== e.base && !e.levels.some((l) => l.geo === e.mesh.geometry)) continue; // owner swapped it
       const d = Math.max(0, camera.position.distanceTo(e.center) - e.radius);
+      if (e.cullAt) { const vis = d < e.cullAt * bias; if (e.mesh.visible !== vis) e.mesh.visible = vis; }
       let lv = -1;
       for (let i = 0; i < e.levels.length; i++) if (d > e.levels[i].dist * bias) lv = i;
       if (lv !== e.cur) { e.cur = lv; e.mesh.geometry = lv < 0 ? e.base : e.levels[lv].geo; }

@@ -12,6 +12,7 @@ import { perf } from './perf';
 import { PerfOverlay } from './perfOverlay';
 import { Bench } from './perfBench';
 import { SkinnedCuller, StaticLod } from './perfCull';
+import { warmShaders, warmGame } from './perfWarmup';
 import { AdaptiveQuality, PRESETS, QUALITIES, autoInfo, autoPreset, detectGpu, loadAuto, saveAuto, onQualityChange, currentSpec, type GpuInfo, type Quality } from './perfQuality';
 import type { Environment } from './environment';
 import type { WorldVisuals } from './worldVisuals';
@@ -59,6 +60,7 @@ export class PerfHost {
   private autoQ: Quality;
   private nextFrame = 0;
   private lastSetting = '';
+  private lastGame: Game | null = null;
 
   constructor(private o: PerfHostOpts) {
     perf.attach(o.renderer);
@@ -153,6 +155,25 @@ export class PerfHost {
     }
   }
 
+  /** Loading screen: world build time to expect (this machine's last boot, else a guess from the core count). */
+  expectedWorldMs(): number {
+    try { const v = Number(localStorage.getItem('saltwake.bootWorldMs')); if (v > 500) return v * 1.05; } catch { /* ignore */ }
+    return (navigator.hardwareConcurrency || 4) >= 8 ? 6000 : 12000;
+  }
+
+  /** Loading screen, after the world and critical assets: far LODs, then the shader warm-up. */
+  async prepare(onProgress: (f: number) => void): Promise<void> {
+    await this.lod.idle; onProgress(0.25);
+    await warmShaders(this.o.renderer, this.o.scene, this.o.camera, (f) => onProgress(0.25 + 0.75 * f));
+  }
+
+  bootDone(t: { worldMs: number; assetsMs: number; shadersMs: number }): void {
+    try { localStorage.setItem('saltwake.bootWorldMs', String(Math.round(t.worldMs))); } catch { /* ignore */ }
+    const r = { worldMs: Math.round(t.worldMs), assetsMs: Math.round(t.assetsMs), shadersMs: Math.round(t.shadersMs), toMenuMs: Math.round(performance.now()), programs: this.o.renderer.info.programs?.length ?? 0, lodTrisMeshes: this.lod.entryCount, chunked: this.lod.chunked };
+    console.info('[perf] boot ' + JSON.stringify(r));
+    if (TELEMETRY) telemetry.log('boot', r);
+  }
+
   /** Start the bench once the game has its first snapshot and the world is built. */
   startBench(): void { this.bench?.start(); }
 
@@ -187,6 +208,10 @@ export class PerfHost {
     this.adaptive.active = !!g && !BENCH;
     this.adaptive.frame(dt);
     this.overlay.update(dt);
+    if (g !== this.lastGame) { // a match started: compile its avatars / weapons / fx pools once they're in
+      this.lastGame = g;
+      if (g) setTimeout(() => { if (this.o.game() === g) void warmGame(this.o.renderer, this.o.scene, this.o.camera); }, 2500);
+    }
     if (TELEMETRY) {
       telemetry.watch(g, g ? g.net.transport.kind : '');
       telemetry.frame(perf.lastInterval, this.areaName, dt);
