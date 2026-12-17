@@ -10,7 +10,8 @@ import {
 } from '@shared/protocol';
 import { SIM_DT, type InputCmd } from '@shared/sim/types';
 import type { ProgView, BaseView, ProgEvent, VaultView, Station, ProgOp } from '@shared/progression'; // prog3
-import { setSeaState } from '@shared/waves';
+import { setSeaState, setSquall } from '@shared/waves';
+import { syncEventColliders, type WorldEventView, type RadioCall } from '@shared/events'; // events6
 import { Predictor } from './prediction';
 import { SnapshotBuffer } from './interp';
 import type { Transport } from './transport';
@@ -62,6 +63,11 @@ export class NetClient {
   /** Station screen the server just opened (consumed by the UI). */
   progOpen: Station | null = null;
   private progEvents: ProgEvent[] = [];
+  // ── events6: world events (shared/events.ts) ──
+  worldEvents: WorldEventView[] = [];
+  worldEventsVersion = 0;
+  private radioCalls: RadioCall[] = [];
+  takeRadio(): RadioCall[] { const r = this.radioCalls; this.radioCalls = []; return r; }
   takeProgEvents(): ProgEvent[] { const e = this.progEvents; this.progEvents = []; return e; }
   progOp(op: ProgOp): void { if (this.connected) this.transport.send({ t: 'prog', op }); }
   /** Seconds until respawn (0 = alive). */
@@ -187,6 +193,14 @@ export class NetClient {
         if (m.ev) for (const e of m.ev) this.progEvents.push(e);
         if (m.vault !== undefined) this.vault = m.vault;
         if (m.open) this.progOpen = m.open;
+        break;
+      case 'wev': // events6: the squall must reach the waves (prediction + ocean) as soon as it is known
+        if (m.list) {
+          this.worldEvents = m.list; this.worldEventsVersion++;
+          const sq = m.list.find((e) => e.kind === 'squall' && e.sq)?.sq ?? null; setSquall(sq);
+          syncEventColliders(m.list);
+        }
+        if (m.radio) for (const r of m.radio) this.radioCalls.push(r);
         break;
       case 'snap': {
         this.lastSnapAt = this.now();

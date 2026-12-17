@@ -16,6 +16,7 @@ import type { ScriptStep } from './input';
 import { ISLANDS } from '@shared/world';
 import { HOMESTEADS, LADDERS, POIS } from '@shared/pois';
 import type { Game } from './game';
+import { eventsAutotest } from './eventsAutotest'; // events6
 
 export interface AutotestPlan { debug: DebugJoin; steps: ScriptStep[]; }
 
@@ -274,6 +275,6 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       debug: { prog: 'ward', start: 'helm', boat: 'skiff' },
       steps: [{ dur: 1.0 }, { dur: 2.5, mz: 1 }, { dur: 0.6 }],
     };
-    default: return null;
+    default: return eventsAutotest(name, boat, game); // events6: barge | drop | buoy | squall | squall_far | map | events_hud
   }
 }

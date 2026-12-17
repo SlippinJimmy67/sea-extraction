@@ -12,7 +12,7 @@
  *    boat wakes (foam accumulation target + analytic Kelvin arms), underside shading with Snell's window.
  */
 import * as THREE from 'three';
-import { WAVES, GRAVITY, seaState, getShoalGrid, SHOAL_N, SHOAL_CELL, SHOAL_ORIGIN } from '@shared/waves';
+import { WAVES, GRAVITY, seaState, getShoalGrid, SHOAL_N, SHOAL_CELL, SHOAL_ORIGIN, squall } from '@shared/waves'; // events6: squall
 import type { AtmosphereUniforms } from './sky';
 import { SKY_GLSL } from './sky';
 import type { WaterDepthMap } from './waterDepth';
@@ -120,6 +120,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
     ...(atmo as unknown as Record<string, THREE.IUniform>),
     uTime: { value: 0 }, uWaves: { value: waveVec }, uSeaState: { value: 1 },
     uShoalTex: { value: shoalTexture() },
+    uSq0: { value: new THREE.Vector4() }, uSq1: { value: new THREE.Vector4() }, uSqRamp: { value: 1 }, // events6
     uRadius: { value: 5000 }, uAngStep: { value: (Math.PI * 2) / quality.angular }, uCenter: { value: new THREE.Vector2() },
     uEnv: { value: opts.envMap },
     uRipple: { value: opts.rippleNormal }, uFoamTex: { value: opts.foam },
@@ -144,6 +145,15 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
       ${GERSTNER_GLSL}
       uniform float uRadius; uniform float uAngStep; uniform vec2 uCenter;
       uniform sampler2D uShoalTex;
+      uniform vec4 uSq0; uniform vec4 uSq1; uniform float uSqRamp; // events6: squall x0 z0 vx vz | t0 t1 r amp
+      float sqStep(float a, float b, float v){ float k = clamp((v - a)/(b - a), 0.0, 1.0); return k*k*(3.0 - 2.0*k); }
+      float squallAt(vec2 p){
+        if(uSq1.w <= 0.0 || uTime <= uSq1.x || uTime >= uSq1.y) return 1.0;
+        float env = sqStep(uSq1.x, uSq1.x + uSqRamp, uTime) * (1.0 - sqStep(uSq1.y - uSqRamp, uSq1.y, uTime));
+        float dt = uTime - uSq1.x; vec2 c = uSq0.xy + uSq0.zw*dt; float d = length(p - c);
+        if(d >= uSq1.z) return 1.0;
+        return 1.0 + uSq1.w * env * (1.0 - sqStep(0.45, 1.0, d/uSq1.z));
+      }
       varying vec3 vWorld; varying vec2 vBase; varying float vSpacing; varying float vShoal;
       // Exactly shared/waves.ts shoalAt(): bilinear over the baked shoal grid, 1 outside it.
       float shoalAt(vec2 p){
@@ -160,8 +170,8 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         float spacing = max(r * uAngStep, 0.2);
         // Shoaling (waves flatten over beaches) comes from the shared grid, so gameplay floats on this surface.
         float shoal = shoalAt(base);
-        vShoal = shoal;
-        vec3 o = gerstnerDisp(base, spacing, shoal);
+        vShoal = shoal * squallAt(base); // events6: squall cell (shared/waves.ts squallFactor)
+        vec3 o = gerstnerDisp(base, spacing, vShoal);
         vec3 p = vec3(base.x, 0.0, base.y) + o;
         vWorld = p; vBase = base; vSpacing = spacing;
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -524,6 +534,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
     mesh, material,
     update(t, camera) {
       uniforms.uTime.value = t; uniforms.uSeaState.value = seaState;
+      { const q = squall; (uniforms.uSq0.value as THREE.Vector4).set(q?.x0 ?? 0, q?.z0 ?? 0, q?.vx ?? 0, q?.vz ?? 0); (uniforms.uSq1.value as THREE.Vector4).set(q?.t0 ?? 0, q?.t1 ?? 0, q?.r ?? 1, q?.amp ?? 0); uniforms.uSqRamp.value = q?.ramp ?? 1; } // events6
       uniforms.uCenter.value.set(camera.position.x, camera.position.z);
       const far = (camera as THREE.PerspectiveCamera).far ?? 6000;
       uniforms.uRadius.value = Math.min(far * 0.92, 20000);

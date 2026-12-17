@@ -145,16 +145,19 @@ export class Gameplay {
   /** Adjust the buttons of the next command: E → USE when a use target is in reach. */
   mapButtons(btn: number, me: PlayerState): number {
     if (!(btn & BTN.INTERACT)) { this.eLatched = false; return btn; }
-    if (this.useTarget || this.eLatched || this.prog.target) {
+    const evT = this.eventsTarget?.() ?? null; // events6
+    if (this.useTarget || this.eLatched || this.prog.target || evT) {
       // An E press that started as a gameplay use stays a use until released, so finishing a hold-to-unload
       // never falls through to boat INTERACT (taking the helm) while the key is still down.
       this.eLatched = true;
-      btn = (btn & ~BTN.INTERACT) | (this.useTarget || this.prog.target ? BTN.USE : 0); // prog3: stations + vault
+      btn = (btn & ~BTN.INTERACT) | (this.useTarget || this.prog.target || evT ? BTN.USE : 0); // prog3: stations + vault; events6: drop / buoy
       if (this.useTarget && !(me.btn & BTN.USE) && (this.useTarget.kind === 'search' || this.useTarget.kind === 'stash')) this.openOnExt = 1;
     }
     return btn;
   }
   private eLatched = false;
+  /** events6: hold-E world-event target (pry the smugglers' drop / extract at the buoy). */
+  eventsTarget: (() => { kind: string; label: string } | null) | null = null;
 
   /** Per-frame: refresh use target, loot props, inventory, events, HUD bits. */
   update(dt: number): void {
@@ -461,6 +464,7 @@ export class Gameplay {
       return { text: u.label, key: 'E' };
     }
     if (this.prog.target) return { text: this.prog.target.label, key: 'E' }; // prog3
+    { const ev = this.eventsTarget?.(); if (ev) return { text: ev.label, key: 'E' }; } // events6
     return { text: simLabel, key: 'E' };
   }
 
@@ -484,6 +488,7 @@ export class Gameplay {
     if (me.rel > 0 && w) action = { label: 'Reloading', p: 1 - me.rel / Math.round(w.reload * 60) };
     else if (me.use > 0 && ITEMS[me.useId]?.heal) action = { label: `Using ${ITEMS[me.useId].name}`, p: 1 - me.use / Math.round(ITEMS[me.useId].heal!.time * 60) };
     else if (this.net.action?.kind === 'unload') action = { label: 'Unloading to stash', p: this.net.action.p };
+    else if (this.net.action?.kind === 'search' && this.net.action.what === 'drop') action = { label: "Prying open the smugglers' drop", p: this.net.action.p }; // events6
     else if (this.net.inv?.ext?.searching && this.inv.isOpen === false) action = { label: 'Searching', p: 0.5 };
     const dead = this.net.deadFor > 0 ? this.net.deadFor : me.hp <= 0 ? 6 : this.net.deathCountdown;
     return { hotbar, slot: me.slot, weapon, spreadPx, action, dead, carried: this.net.inv?.carriedValue ?? 0 };

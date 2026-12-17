@@ -38,6 +38,8 @@ type PState = 'cruise' | 'engage' | 'flee' | 'derelict' | 'stolen' | 'gone';
 
 interface Director extends Host {
   readonly opts: { respawnS: number };
+  /** events6: a zone to keep out of (squall). */
+  readonly hazard: ((x: number, z: number) => boolean) | null;
   readonly stolen: Map<number, { pid: number; type: string }>;
   registerBot(b: PirateBase): void;
 }
@@ -185,13 +187,18 @@ export class PatrolBoat {
       return;
     }
     if (!crew.helm && !crew.gun) { this.setState('derelict'); this.nobodyNear = 0; this.gunner.engaged = false; return; }
+    // events6: a squall on top of us or the target: break off and run for calm water.
+    if (this.dir.hazard && this.state === 'engage') {
+      const th = this.dir.human(this.target);
+      if (this.dir.hazard(b.x, b.z) || (th && this.dir.hazard(th.x, th.z))) { this.helm.say('boatGiveup', 1); this.cooldown.set(this.target, t + SIM_HZ * 60); this.gunner.target = 0; this.gunner.targetVisible = false; this.target = 0; this.setState('cruise'); this.nearestLanePoint(b); return; }
+    }
     const h = this.gunner.target ? this.dir.human(this.gunner.target) : undefined;
     const hull = b.hull / BOATS[b.type].hull;
     switch (this.state) {
       case 'cruise': {
         this.gunner.engaged = false;
         if (!crew.gun) return; // no shooter: keep sailing
-        if (h && (h.boat || h.p.mode === 'swim') && (this.cooldown.get(h.pid) ?? 0) <= t && this.gunner.targetVisible) {
+        if (h && (h.boat || h.p.mode === 'swim') && (this.cooldown.get(h.pid) ?? 0) <= t && this.gunner.targetVisible && !this.dir.hazard?.(h.x, h.z)) { // events6: not into a squall
           this.target = h.pid; this.engagements++;
           this.orbitDir = this.dir.rng() < 0.5 ? 1 : -1;
           this.setState('engage'); this.helm.say('hail', 1);
@@ -255,6 +262,14 @@ export class PatrolBoat {
       const L = LANES[this.lane]; const q = L[this.laneI % L.length];
       if (Math.hypot(q[0] - b.x, q[1] - b.z) < 28) this.laneI = (this.laneI + 1) % L.length;
       const q2 = L[this.laneI % L.length]; gx = q2[0]; gz = q2[1]; thr = 0.6;
+    }
+    // events6: steer around / out of a squall cell (rough sea): the first heading whose point 120 m out is calm.
+    if (this.dir.hazard && (this.dir.hazard(b.x, b.z) || this.dir.hazard(gx, gz))) {
+      const w0 = Math.atan2(gx - b.x, gz - b.z);
+      for (const off of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.3, -2.3, Math.PI]) {
+        const px = b.x + Math.sin(w0 + off) * 120, pz = b.z + Math.cos(w0 + off) * 120;
+        if (!this.dir.hazard(px, pz) && !this.dir.hazard((b.x + px) / 2, (b.z + pz) / 2)) { gx = px; gz = pz; thr = Math.max(thr, 0.9); break; }
+      }
     }
     // Stay inside the soft boundary.
     const rr = Math.hypot(gx, gz); if (rr > BOUNDARY_RADIUS - 80) { gx *= (BOUNDARY_RADIUS - 80) / rr; gz *= (BOUNDARY_RADIUS - 80) / rr; }
