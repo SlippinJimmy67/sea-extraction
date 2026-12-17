@@ -28,8 +28,13 @@ export const BENCH = q.get('bench') === '1';
 const HIDE = (q.get('hide') ?? '').split(',').filter(Boolean);
 /** ?quality= pins a preset (tests, screenshots): no auto picks, no dynamic resolution. */
 const PINNED = QUALITIES.find((x) => x === q.get('quality')) ?? null;
+/**
+ * Automation (headless screenshots, autotests): Auto means the old default (medium) and nothing adapts, so every
+ * worker's screenshots keep one look whatever SwiftShader's frame rate. `?autoq=1` opts back in (testing Auto).
+ */
+const AUTOMATED = !!navigator.webdriver && q.get('autoq') !== '1';
 /** Playtest telemetry only for real play sessions (not automation, autotests, benches). */
-const TELEMETRY = !BENCH && !q.has('autotest') && !q.has('lab') && !navigator.webdriver && q.get('telemetry') !== '0';
+const TELEMETRY = q.get('telemetry') === '1' || (!BENCH && !q.has('autotest') && !q.has('lab') && !navigator.webdriver && q.get('telemetry') !== '0');
 
 /** Coarse area name for a world position (telemetry, overlay). */
 export function areaAt(x: number, z: number, caveK: number): string {
@@ -65,7 +70,7 @@ export class PerfHost {
   constructor(private o: PerfHostOpts) {
     perf.attach(o.renderer);
     this.gpu = detectGpu(o.renderer);
-    this.autoQ = autoPreset(this.gpu, innerWidth * innerHeight * devicePixelRatio * devicePixelRatio);
+    this.autoQ = AUTOMATED ? 'medium' : autoPreset(this.gpu, innerWidth * innerHeight * devicePixelRatio * devicePixelRatio);
     Object.assign(autoInfo, { preset: this.autoQ, gpu: this.gpu.renderer.replace(/^ANGLE \((.*)\)$/, '$1'), kind: this.gpu.kind });
     console.info(`[quality] GPU "${this.gpu.renderer}" (${this.gpu.kind}, tier ${this.gpu.tier}) → auto preset ${this.autoQ}${this.gpu.timerQuery ? ', GPU timer available' : ''}`);
     if (BENCH || q.has('perf')) Object.assign(window, { __perfScene: o.scene, __perfCam: o.camera, __perfRenderer: o.renderer });
@@ -90,8 +95,8 @@ export class PerfHost {
 
     this.adaptive = new AdaptiveQuality({
       targetFps: () => (this.settings?.fpsCap === 120 ? 120 : 60),
-      dynamic: () => !PINNED && !!this.settings?.dynamicRes,
-      autoDrop: () => !PINNED && this.settings?.quality === 'auto',
+      dynamic: () => !PINNED && !AUTOMATED && !!this.settings?.dynamicRes,
+      autoDrop: () => !PINNED && !AUTOMATED && this.settings?.quality === 'auto',
       onScale: (sc) => { this.applyPixelRatio(); if (TELEMETRY) telemetry.quality({ scale: sc, preset: o.env.quality, why: 'dynamic' }); },
       onDrop: () => {
         const i = QUALITIES.indexOf(o.env.quality); if (i <= 0) return false;
@@ -149,7 +154,7 @@ export class PerfHost {
   applyPixelRatio(): void {
     const r = this.o.renderer; const s = this.settings;
     const cap = PRESETS[this.o.env.quality].dprCap;
-    const pr = Math.min(devicePixelRatio, cap) * (s?.resScale ?? 1) * (s?.dynamicRes && !PINNED ? this.adaptive.scale : 1);
+    const pr = Math.min(devicePixelRatio, cap) * (s?.resScale ?? 1) * (s?.dynamicRes && !PINNED && !AUTOMATED ? this.adaptive.scale : 1);
     if (Math.abs(r.getPixelRatio() - pr) > 1e-3) {
       r.setPixelRatio(pr); r.setSize(innerWidth, innerHeight); this.o.env.resize(innerWidth, innerHeight);
     }

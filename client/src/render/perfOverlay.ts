@@ -36,8 +36,8 @@ export class PerfOverlay {
     const sceneOnly = Math.max(0, gp.scene - gp.shadow);
     const lines = [
       `FPS ${f(s.fps, 0)}   ${this.info.preset()}  scale ${(this.info.scale() * 100).toFixed(0)}%`,
-      `frame ms  p50${f(s.p50)} p95${f(s.p95)} p99${f(s.p99)}`,
-      `cpu loop  p50${f(s.cpu50)} p95${f(s.cpu95)}`,
+      `frame ms  p50 ${s.p50.toFixed(1)}  p95 ${s.p95.toFixed(1)}  p99 ${s.p99.toFixed(1)}`,
+      `cpu loop  p50 ${s.cpu50.toFixed(1)}  p95 ${s.cpu95.toFixed(1)}`,
       `draws ${String(s.calls).padStart(5)}  tris ${(s.tris / 1000).toFixed(0).padStart(6)}k`,
       `tex ${mem.textures}  geo ${mem.geometries}  progs ${progs}`,
       perf.heapUsed ? `heap ${(perf.heapUsed / 1048576).toFixed(0)} MB  alloc ${perf.allocMBs.toFixed(1)} MB/s  gc ${perf.gcCount}` : 'heap n/a',

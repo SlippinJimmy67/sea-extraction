@@ -215,7 +215,9 @@ let avatarLab: AvatarLab | null = null;
 function markReady(): void {
   world.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => { window.__ready = true; })), () => { window.__ready = true; });
 }
-boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
+const booting = boot(); // perf6: keep holding frames until the loading screen is done (assets, LODs, shader warm-up)
+env.holdRender(Promise.all([world.ready, booting])); // (frames behind the loading screen only slowed the boot down)
+booting.then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); });
 
 // ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });

@@ -251,7 +251,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   }
 
   let underwater = false;
-  let held = false;
+  let held = false; let holds = 0; // perf6
   let lastT = 0;
   let contextLost = false;
   installContextLossHandling(renderer, () => { contextLost = true; }, () => {
@@ -314,7 +314,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       updateShadowFrustum(camera);
       underwater = camera.position.y < waveHeight(camera.position.x, camera.position.z, t) + 0.05;
     },
-    holdRender(p) { held = true; const done = () => { held = false; }; p.then(done, done); },
+    holdRender(p) { holds++; held = true; const done = () => { held = --holds > 0; }; p.then(done, done); }, // perf6: nested holds
     render(camera) {
       if (contextLost || held) { wakes.endFrame(); return; }
       if (camera !== currentCam) { post.setCamera(camera); currentCam = camera; }
