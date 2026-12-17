@@ -10,7 +10,7 @@ Guns, not cannons: boats are transport, cover and cargo. Fights are won with wel
 
 The Windows build is made automatically by GitHub Actions on every push to `main`.
 
-- **Releases** (tagged versions): open the repo's **Releases** page and download either
+- **Releases** (tagged versions; the repo is private, so you need access to it): open the repo's **Releases** page and download either
   - `Saltwake-Setup-<version>.exe`: installer (lets you pick a folder, adds Desktop and Start-menu shortcuts), or
   - `Saltwake-<version>-win-x64.zip`: portable; unzip anywhere and run `Saltwake.exe`.
 - **Latest build from `main`**: open **Actions → Build Windows**, click the newest green run, and scroll to **Artifacts**. Download `Saltwake-Setup-windows` (installer) or `Saltwake-portable-windows` (zip). You need to be signed in to GitHub with access to the repo. Artifacts come zipped by GitHub, so unzip first.
@@ -45,7 +45,7 @@ Run a server with no game window:
 "C:\Program Files\Saltwake\Saltwake.exe" --server-only --port=7777
 ```
 
-(Use your install folder, or the unzipped portable folder.) Logs go to `%APPDATA%\Saltwake\dedicated-server.log`. Stop it from Task Manager or with Ctrl+C. On any machine with Node 22 you can also run the bundled server from source (see below): `PORT=7777 node dist-server/server.cjs`.
+(Use your install folder, or the unzipped portable folder.) Saltwake.exe is a windowed app, so the command returns immediately and prints nothing; logs go to `%APPDATA%\Saltwake\dedicated-server.log`. Stop it by ending the `Saltwake` processes in Task Manager (the server saves profiles as it shuts down). A desktop shortcut with `--server-only` added to its Target works too. On any machine with Node 22 you can also run the bundled server from source (see below): `PORT=7777 node dist-server/server.cjs`.
 
 ### Controls
 
