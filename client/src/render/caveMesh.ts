@@ -60,12 +60,38 @@ function prepare(): void {
     D[k] = v;
   }
 }
-/** Distance (m) from (x, z) to the nearest column open to the sky (for consumers: the terrain hole mask etc.). */
+let GEO: Float32Array | null = null;     // walking distance (m) through the void to the nearest open column
+/**
+ * Distance (m) from (x, z) to the nearest column open to the sky, measured through the cave (in plan, around the
+ * rock, not through it): how far daylight is. Infinity-ish (1e6) outside the cave's grid.
+ */
 export function caveSkyDistance(x: number, z: number): number {
   prepare();
+  if (!GEO) {
+    // chamfer passes restricted to void columns, repeated until settled (the tunnels bend and loop)
+    const D = GEO = new Float32Array(NX * NZ); const BIG = 1e6;
+    for (let k = 0; k < D.length; k++) D[k] = SKY![k] ? 0 : BIG;
+    const pass = (k: number, o: number, w: number): number => D[k + o] + w;
+    for (let it = 0; it < 12; it++) {
+      let changed = false;
+      for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+        const k = j * NX + i; if (GDV[k] > 0.6 || SKY![k]) continue; let v = D[k];
+        if (i > 0) v = Math.min(v, pass(k, -1, 1)); if (j > 0) v = Math.min(v, pass(k, -NX, 1));
+        if (i > 0 && j > 0) v = Math.min(v, pass(k, -NX - 1, 1.4142)); if (i < NX - 1 && j > 0) v = Math.min(v, pass(k, -NX + 1, 1.4142));
+        if (v < D[k]) { D[k] = v; changed = true; }
+      }
+      for (let j = NZ - 1; j >= 0; j--) for (let i = NX - 1; i >= 0; i--) {
+        const k = j * NX + i; if (GDV[k] > 0.6 || SKY![k]) continue; let v = D[k];
+        if (i < NX - 1) v = Math.min(v, pass(k, 1, 1)); if (j < NZ - 1) v = Math.min(v, pass(k, NX, 1));
+        if (i < NX - 1 && j < NZ - 1) v = Math.min(v, pass(k, NX + 1, 1.4142)); if (i > 0 && j < NZ - 1) v = Math.min(v, pass(k, NX - 1, 1.4142));
+        if (v < D[k]) { D[k] = v; changed = true; }
+      }
+      if (!changed) break;
+    }
+  }
   const i = Math.round(x - CAVE_X0), j = Math.round(z - CAVE_Z0);
   if (i < 0 || j < 0 || i >= NX || j >= NZ) return 1e6;
-  return SKYD![j * NX + i];
+  return GEO[j * NX + i];
 }
 
 // bilinear sample of the 4 grids at (x, z) into fdv / ff / fc / ft
@@ -259,7 +285,9 @@ export function buildCaveMesh(): CaveMeshResult {
       sample(x, z);
       // mountain-surface rim (only drawn where the terrain has holes): sit just under the terrain
       const cap = fdv > 0.6 && Math.abs(y - ft) < 0.7 && gy > 0.3;
-      if (cap) y -= 0.12;
+      // continuous version for shading (a 0/1 flag interpolated over triangles made polygon patches of moss / rock)
+      const capW = Math.max(0, Math.min(1, (1 - Math.abs(y - ft) / 1.2) * 1.6)) * Math.max(0, Math.min(1, (fdv - 0.1) / 0.8)) * Math.max(0, Math.min(1, (gy - 0.1) / 0.4));
+      if (cap) y = Math.min(y, ft) - 0.15; // snapped under the terrain surface (iso-surface vertices bulge up to ~0.4 m)
       const sd = SD[Math.min(NZ - 1, Math.max(0, Math.round(z - CAVE_Z0))) * NX + Math.min(NX - 1, Math.max(0, Math.round(x - CAVE_X0)))];
       pos[o * 3] = x; pos[o * 3 + 1] = y; pos[o * 3 + 2] = z;
       nor[o * 4] = gx * 127; nor[o * 4 + 1] = gy * 127; nor[o * 4 + 2] = gz * 127;
@@ -314,7 +342,7 @@ export function buildCaveMesh(): CaveMeshResult {
       }
       lamp[o * 3] = lr * ao; lamp[o * 3 + 1] = lg * ao; lamp[o * 3 + 2] = lb * ao;
       aux[o * 4] = Math.round(ao * 255); aux[o * 4 + 1] = Math.round(Math.min(1, sky) * 255); aux[o * 4 + 2] = Math.round(sun * 255);
-      aux[o * 4 + 3] = cap ? 255 : 0;
+      aux[o * 4 + 3] = Math.round(Math.max(cap ? 0.85 : 0, capW) * 255);
     }
     const idx = new Uint32Array(I.length); for (let q = 0; q < I.length; q++) idx[q] = remap[I[q]];
     const cxm = (bx0 + bx1) / 2, cym = (by0 + by1) / 2, czm = (bz0 + bz1) / 2;

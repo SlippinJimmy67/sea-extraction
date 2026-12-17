@@ -674,7 +674,7 @@ function buildHollow(isl: IslandDef): void {
   // shaft in the sinkhole floor (dark box laid on its back, opening flush with the floor) with the hoist straddling it
   // cave4: the shaft is real now (shared/cave.ts CAVE_SHAFT): it drops through the rock into the underground lagoon
   const sh = rotAround(sink, 7, face(0.3, 1)); const fy = terrainTopHeight(sh[0], sh[1] + 4.6);
-  for (let k = 0; k < 6; k++) { const a = (k / 6) * TAU + 0.4; const rx0 = sh[0] + Math.sin(a) * 6.8, rz0 = sh[1] + Math.cos(a) * 6.8; S.put('@rubble', rx0, rz0, a, { s: 1.1 + (k % 3) * 0.35, y: terrainTopHeight(rx0, rz0) - 0.25 }); }
+  // cave4: no rubble ring on the rim (flat mounds on the slope read as patchwork): the rim is the terrain's own edge
   const hs = rotAround(sh, 1.6, face(0.3, 1)); S.put('hoist', hs[0], hs[1], face(-0.3, -1), { y: fy + 0.05 });
   S.put('rig_scaffold', hp[0] + 3.4, hp[1] + 1.6, 0.4, { ground: 'min', noCol: true });
   S.put('crate_wood', hp[0] - 3, hp[1] + 2.5, 0.6); S.put('lantern_post', hp[0] + 2.6, hp[1] - 1.2, face(-0.3, -1));
@@ -698,7 +698,7 @@ function buildHollow(isl: IslandDef): void {
   // rock jambs + lintel wrap the cave box into a scarp; the fall drops from the lintel in front of the door
   S.put('@outcrop', -176.2, 30.8, 0.4, { s: 4.6, sy: 2.3, y: -1.2, clear: 4 }); S.put('@outcrop', -176.2, 41.2, 2.6, { s: 4.6, sy: 2.1, y: -1.2, clear: 4 });
   S.put('@outcrop', -174.4, 36, 1.3, { s: 4.4, sy: 1.1, y: 5.2, noCol: true, clear: 4 });
-  S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0, sy: 8.6 / 10.5, clear: 6 });
+  S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0.5, sy: 8.1 / 10.5, clear: 6 }); // cave4: lands on the door ledge (cave floor ~0.55), foam and spray visible
   S.put('lantern_post', -186, 44, face(1, 0)); S.put('lantern_post', -186, 28, face(1, 0));
   const [ax, az] = HOLLOW_STAIR.a; const [bx2] = HOLLOW_STAIR.b;
   const flights = Math.round((bx2 - ax) / 3.6);

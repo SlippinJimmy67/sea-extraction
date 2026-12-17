@@ -107,9 +107,12 @@ function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('#include <lights_fragment_begin>', lightsBegin)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
         // baked: lanterns + sky through the openings (+ a faint fill so nothing is pure black); env limited to the sky seen
-        irradiance = (vLamp * uLampK * PI + uSkyIrr * vAux.y * (0.55 + 0.45 * N.y * 0.5 + 0.225) + uFill * PI) * mix(1.0, vAux.x, 0.6);
+        // out in the open (the mouth rims, fully sky-lit rock) use the scene's own sky light, like the terrain around it
+        float outK = max(vAux.w, smoothstep(0.75, 1.0, vAux.y));
+        vec3 bakedIrr = (vLamp * uLampK * PI + uSkyIrr * vAux.y * (0.55 + 0.45 * N.y * 0.5 + 0.225) + uFill * PI) * mix(1.0, vAux.x, 0.6);
+        irradiance = mix(bakedIrr, irradiance + vLamp * uLampK * PI, outK);
         #if defined( USE_ENVMAP )
-        iblIrradiance *= vAux.y; radiance *= vAux.y * vAux.y;
+        iblIrradiance *= mix(vAux.y, 1.0, outK); radiance *= mix(vAux.y * vAux.y, 1.0, outK);
         #endif`);
   };
   m.customProgramCacheKey = () => 'cave-rock-v1';
@@ -444,7 +447,7 @@ export function createCave(): CaveSystem {
     group, ready,
     get caveFactor() { return factor; },
     get deep() { return deep; },
-    enableSkyField() { skyField = true; caveSkyDistance(0, 0); },
+    enableSkyField() { setTimeout(() => { caveSkyDistance(0, 0); skyField = true; }, 1500); }, // ~1 s of grid work, after the first frames
     stats() {
       let draws = 0, tris = 0;
       group.traverseVisible((o) => { const m = o as THREE.Mesh; if (!m.isMesh && !(o as THREE.Points).isPoints) return; draws++; const g = m.geometry; const t = (g.index ? g.index.count : g.attributes.position.count) / 3; tris += t * ((o as THREE.InstancedMesh).isInstancedMesh ? (o as THREE.InstancedMesh).count : 1); });
