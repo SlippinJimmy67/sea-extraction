@@ -112,7 +112,7 @@ interface Client {
   priv: GameEvent[];
   trip: ItemStack[];
   applied: number;
-  npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[]; role?: string; noRespawn?: boolean } | null;
+  npc: { brain: NpcBrain; spawn: [number, number, number]; face?: number; kit: string[]; role?: string; noRespawn?: boolean } | null;
   /** Debug kit given on (re)spawn. */
   kit: string[] | null;
   /** feel3: server-measured round trip (lag-compensation cap). */
@@ -518,11 +518,14 @@ export class GameServer {
   }
 
   /** Add an NPC (bots, target dummies). Returns its player id. */
-  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = [], opts: { role?: string; noRespawn?: boolean } = {}): number {
+  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = [], opts: { role?: string; noRespawn?: boolean; y?: number } = {}): number {
     const pid = this.nextPlayerId++;
     const c = this.newClient(pid, name, null);
-    c.npc = { brain, spawn: [x, 0, z], kit, ...opts };
+    const { y, ...rest } = opts;
+    c.npc = { brain, spawn: [x, 0, z], face, kit, ...rest };
     const p = createPlayer(pid, x, z, face);
+    // On the structure surface at that height (dock, deck, floor), not the terrain under it.
+    if (y !== undefined && Number.isFinite(y)) p.y = groundHeight(x, z, y + 0.3);
     c.npc.spawn[1] = p.y;
     this.world.players.set(pid, p); this.clients.set(pid, c);
     this.giveKit(c, kit); this.syncEqToPlayer(c, p);
@@ -541,7 +544,7 @@ export class GameServer {
     if (dist < 0) { yaw += Math.PI; dist = -dist; }
     const x = wp[0] + Math.sin(yaw) * dist, z = wp[2] + Math.cos(yaw) * dist;
     let k = 0;
-    return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap']);
+    return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap'], { y: wp[1] });
   }
 
   // ───────────────────────── [bots] hooks for server/src/ai ─────────────────────────
@@ -668,7 +671,8 @@ export class GameServer {
     if (c.npc?.noRespawn) { this.removeNpc(c.pid); return; } // [bots]
     if (c.npc) {
       w.removePlayer(c.pid);
-      const p = createPlayer(c.pid, c.npc.spawn[0], c.npc.spawn[2], 0); w.players.set(c.pid, p);
+      const [sx, sy, sz] = c.npc.spawn;
+      const p = createPlayer(c.pid, sx, sz, c.npc.face ?? 0); p.y = groundHeight(sx, sz, sy + 0.3); w.players.set(c.pid, p); // feel3 note: on the structure, not under it
       this.giveKit(c, c.npc.kit); this.syncEqToPlayer(c, p);
       return;
     }
