@@ -9,7 +9,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { createWaterfall } from './caveFalls'; // cave4
+import { createWaterfall, createPond } from './caveFalls'; // cave4 (art6: pond)
 import { buildRockGeos, unpackGeo, type PackedGeo } from './poiRocks';
 import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
@@ -268,7 +268,10 @@ export function createPois(): PoiSystem {
       const buckets = groups.get(gk) ?? { big: new Map(), small: new Map() }; groups.set(gk, buckets);
       for (const p of list) {
         if (p.key === '@waterfall') {
-          const w = createWaterfall(3.6 * p.scale, 10.5 * (p.sy ?? 1), poiUniforms.uTime); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; group.add(w); waterfalls.push(w); continue; // cave4: layered falling water
+          const w = createWaterfall(3.6 * p.scale, 10.5 * (p.sy ?? 1), poiUniforms.uTime); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; group.add(w); waterfalls.push(w);
+          // art6: still water over the Smugglers' Stair plunge pool (HOLLOW_POOL in shared/world.ts), hides the sea's surf lip there
+          if (Math.hypot(p.x + 178.4, p.z - 36) < 1) { const pond = createPond(5.2, 4.6, poiUniforms.uTime); pond.position.set(-185, 0.14, 37.5); group.add(pond); }
+          continue; // cave4: layered falling water
         }
         if (p.key === '@lamp') {
           // hanging lantern: glass body + cap on a rope running `sy` metres up to whatever it hangs from

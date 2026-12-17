@@ -118,6 +118,34 @@ function spray(W: number, H: number, uTime: { value: number }): THREE.Points {
   return pts;
 }
 
+/**
+ * art6: a still pond surface for a small plunge pool cut below sea level. The open-sea shader reads its depth from a
+ * 2.5 m texture, so in a pool a few texels wide it sees ~zero depth all round the bank and paints a solid white
+ * surf lip. This opaque, glassy disc sits just above the sea there and hides it; the terrain bank clips its edge.
+ */
+export function createPond(rx: number, rz: number, uTime: { value: number }): THREE.Mesh {
+  const g = new THREE.CircleGeometry(1, 48); g.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x173a33, roughness: 0.12, metalness: 0.0, envMapIntensity: 0.55 });
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.uTime = uTime;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPw;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPw = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vPw; uniform float uTime;${NOISE}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        { // slow rings off the fall + fine wind ripple, as a view-space normal tilt
+          vec2 p = vPw.xz; float e = 0.06;
+          float h0 = n2(p * 2.3 + uTime * vec2(0.21, 0.13)) + 0.5 * n2(p * 5.1 - uTime * vec2(0.17, 0.29));
+          float hx = n2((p + vec2(e, 0.0)) * 2.3 + uTime * vec2(0.21, 0.13)) + 0.5 * n2((p + vec2(e, 0.0)) * 5.1 - uTime * vec2(0.17, 0.29));
+          float hz = n2((p + vec2(0.0, e)) * 2.3 + uTime * vec2(0.21, 0.13)) + 0.5 * n2((p + vec2(0.0, e)) * 5.1 - uTime * vec2(0.17, 0.29));
+          vec3 nw = normalize(vec3(-(hx - h0) / e * 0.025, 1.0, -(hz - h0) / e * 0.025));
+          normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'a6-pond';
+  const m = new THREE.Mesh(g, mat); m.scale.set(rx, 1, rz); m.name = 'plunge_pond'; m.receiveShadow = true;
+  return m;
+}
+
 /** A waterfall W m wide dropping H m (see the file header for the frame). */
 export function createWaterfall(W: number, H: number, uTime: { value: number }): THREE.Group {
   const grp = new THREE.Group(); grp.name = 'waterfall';
