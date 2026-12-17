@@ -58,6 +58,25 @@ function aimAtTarget(game: () => Game | null | undefined, part: 'body' | 'head' 
   g.rig.yaw = yaw; g.rig.pitch = pitch;
 }
 
+/** [bots] Turn the camera toward the nearest boat other than our own (patrol autotest). */
+function lookAtOtherBoat(game: () => Game | null | undefined): void {
+  const g = game(); const me = g?.net.predictor?.me; if (!g || !me) return;
+  let best: { x: number; z: number } | null = null; let bd = Infinity;
+  for (const b of g.net.snaps.sample(g.net.serverTime() - 0.1).boats.values()) {
+    if (b.id === me.boat) continue;
+    const d = Math.hypot(b.x - g.myPos.x, b.z - g.myPos.z); if (d < bd) { bd = d; best = b; }
+  }
+  if (!best) return;
+  const want = Math.atan2(best.x - g.myPos.x, best.z - g.myPos.z);
+  let d = want - g.rig.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+  g.rig.yaw += d * 0.08; g.rig.pitch = -0.12;
+}
+/** [bots] Palm Cay pirates: island pose (world) ~26 m from the deckhand pair's spawn, facing them. */
+function cayPose(): number[] {
+  const sx = 694.1, sz = 85.4; const x = 706, z = 62;
+  return [x, 2.5, z, Math.atan2(sx - x, sz - z)];
+}
+
 export function autotestPlan(name: string, boat: BoatType | null, game: () => Game | null | undefined = () => null): AutotestPlan | null {
   const track = () => aimAtTarget(game);
   switch (name) {
@@ -98,6 +117,18 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     case 'village': return { // Saltmarsh Village cache: E → search (ends mid-search)
       debug: { start: 'loot', lootAt: 'village' },
       steps: [{ dur: 1.2 }, { dur: 0.2, tap: BTN.INTERACT }, { dur: 1.3 }],
+    };
+    case 'pirates': return { // [bots] Palm Cay: two deckhands spot you, call out, open fire; you shoot back (ends mid-fight)
+      debug: { at: cayPose(), kit: ['smg', 'revolver', 'machete', 'bandage', 'vest_scrap'] },
+      steps: [
+        { dur: 0.8, slot: 0 }, { dur: 4.5, slot: 0, btn: BTN.AIM, each: track },
+        { dur: 0.6, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.8, btn: BTN.AIM, each: track, slot: 0 },
+        { dur: 0.35, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
+      ],
+    };
+    case 'patrol': return { // [bots] at the helm of a skiff off Palm Cay; a pirate patrol hails, closes in and circles, gunner firing
+      debug: { start: 'helm', boat: boat ?? 'skiff', near: 'cay_b', patrol: 110 },
+      steps: [{ dur: 1.0 }, { dur: 3.0, mz: 0.5 }, { dur: 9.0, mz: 0.3, mx: 0.2, each: () => lookAtOtherBoat(game) }, { dur: 2.0, each: () => lookAtOtherBoat(game) }],
     };
     case 'walk': return {
       debug: { start: 'shore' },

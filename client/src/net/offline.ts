@@ -28,7 +28,11 @@ class LocalStore implements PlayerStore {
 let server: GameServer | null = null;
 export function getOfflineServer(): GameServer {
   if (!server) {
-    server = new GameServer({ store: new LocalStore(), allowDebug: true, log: (s) => console.info(`[offline] ${s}`) });
+    // [bots] Pirates on in solo play (?pirates=0 turns them off); autotests other than pirates / patrol run without them.
+    const q = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+    const at = q.get('autotest');
+    const pirates = q.get('pirates') !== '0' && (!at || at === 'pirates' || at === 'patrol');
+    server = new GameServer({ store: new LocalStore(), allowDebug: true, log: (s) => console.info(`[offline] ${s}`), pirates });
     server.start();
   }
   return server;

@@ -114,6 +114,8 @@ class AudioSystem {
 
   /** Preload combat sounds (call once a game starts). */
   warmCombat(keys: AssetKey[]): void { for (const k of keys) this.buf(k); }
+  /** [bots] Output for synthesized positional cues (pirate whistles / horns); null until audio is unlocked. */
+  get synthOut(): { ctx: AudioContext; master: GainNode } | null { return this.ctx && this.master && this.ctx.state === 'running' ? { ctx: this.ctx, master: this.master } : null; }
 
   ui(kind: 'click' | 'hover'): void { this.play(kind === 'click' ? 'sfx_ui_click' : 'sfx_ui_hover', { vol: kind === 'click' ? 0.6 : 0.25 }); }
 

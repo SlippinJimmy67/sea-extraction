@@ -11,8 +11,8 @@ export class Harness {
   tick = 0;
   readonly server: GameServer;
   private links: Link[] = [];
-  constructor(opts: { store?: PlayerStore; seed?: number } = {}) {
-    this.server = new GameServer({ store: opts.store ?? new MemoryStore(), allowDebug: true, seed: opts.seed ?? 7 });
+  constructor(opts: { store?: PlayerStore; seed?: number; pirates?: ConstructorParameters<typeof GameServer>[0]['pirates'] } = {}) {
+    this.server = new GameServer({ store: opts.store ?? new MemoryStore(), allowDebug: true, seed: opts.seed ?? 7, pirates: opts.pirates });
   }
   now = () => this.tick * SIM_DT;
   /** Connect a NetClient with `rttTicks` round trip. */
