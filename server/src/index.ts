@@ -33,7 +33,7 @@ export function startServer(opts: { port: number; dataDir: string; debug?: boole
     });
     ws.on('message', (data) => {
       const m = decodeClient(data.toString());
-      if (m) handle.message(m);
+      if (m) { try { handle.message(m); } catch (e) { console.error('[net] handler error', e); } }
     });
     ws.on('close', () => handle.close());
     ws.on('error', () => handle.close());

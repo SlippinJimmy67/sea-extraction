@@ -67,7 +67,7 @@ export class Game {
   private fpsAcc = 0; private fpsN = 0; private fps = 0;
 
   constructor(private o: GameOptions) {
-    this.net = new NetClient(o.transport, o.name, o.token, o.debug);
+    this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug });
     this.rig = new CameraRig(o.camera);
     o.scene.add(this.root);
     this.tagLayer = document.createElement('div');

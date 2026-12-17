@@ -2,7 +2,7 @@
  * Runs the real GameServer and the real client NetClient/Predictor against each other over a fake
  * transport with latency (in sim ticks) and checks how much reconciliation has to correct.
  */
-import { GameServer, type Profile } from '../../server/src/game';
+import { GameServer, MemoryStore } from '../../server/src/game';
 import { NetClient } from '../../client/src/net/netClient';
 import type { Transport } from '../../client/src/net/transport';
 import type { ClientMsg, DebugJoin, ServerMsg } from '../../shared/protocol';
@@ -12,8 +12,7 @@ import { check, finish } from './_util';
 type Q<T> = { at: number; m: T }[];
 
 function run(name: string, debug: DebugJoin, latencyTicks: number, jitter: number, seconds: number, drive: (i: number, c: NetClient) => { mx: number; mz: number; yaw: number; btn: number }) {
-  const store = new Map<string, Profile>();
-  const server = new GameServer({ store: { load: (id) => store.get(id) ?? null, save: (p) => store.set(p.id, p) }, allowDebug: true });
+  const server = new GameServer({ store: new MemoryStore(), allowDebug: true });
   let tick = 0;
   const c2s: Q<ClientMsg> = [], s2c: Q<ServerMsg> = [];
   const half = Math.round(latencyTicks / 2);
@@ -27,7 +26,7 @@ function run(name: string, debug: DebugJoin, latencyTicks: number, jitter: numbe
     close: () => {}, onOpen: () => {}, onMessage: () => {}, onClose: () => {},
   };
   const handle = server.connect({ send: (m) => s2c.push({ at: atS(), m: JSON.parse(JSON.stringify(m)) }), close: () => {} });
-  const client = new NetClient(transport, 'tester', 'test-token-0001', debug, () => tick * SIM_DT);
+  const client = new NetClient(transport, 'tester', '', { debug, now: () => tick * SIM_DT });
   transport.onOpen();
   let maxCorr = 0, sumCorr = 0, nCorr = 0, snaps = 0;
   const total = Math.round(seconds / SIM_DT);

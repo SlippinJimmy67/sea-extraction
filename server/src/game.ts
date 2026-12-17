@@ -2,34 +2,61 @@
  * OWNER: gameplay worker. Transport-agnostic authoritative game server.
  * Runs in Node (server/src/index.ts, over `ws`) and in the browser for ?offline=1 (client/src/net/offline.ts).
  * Must not import Node-only modules.
+ *
+ * Netcode hardening (v2):
+ *  - Commands are applied against a time budget: one credit per sim tick (burst cap CREDIT_CAP), so flooding
+ *    commands never moves a player faster than real time. Overflowing queues drop the oldest commands.
+ *  - Every numeric input is validated (finite, clamped); unknown fields are ignored; handlers never throw.
+ *  - Identity: the server issues a random secret token on first join; the store maps token → profile.
+ *  - Heartbeat: sessions silent for SERVER_TIMEOUT_S are closed. A disconnected player stays in the world for
+ *    RECONNECT_HOLD_S and is resumed by a hello with the same token; after that their gear drops as a sack.
  */
 import { SimWorld } from '../../shared/sim/world';
-import { SIM_DT, NET_TICK_EVERY, type InputCmd, type PlayerState } from '../../shared/sim/types';
-import { createPlayer, playerWorldPos } from '../../shared/sim/player';
+import { SIM_HZ, NET_TICK_EVERY, BTN, BTN_MASK, type InputCmd, type PlayerState, type BoatState } from '../../shared/sim/types';
+import { createPlayer, playerWorldPos, PLAYER, clonePlayer } from '../../shared/sim/player';
 import { createBoat } from '../../shared/sim/boat';
-import { sitInSeat } from '../../shared/sim/interact';
-import { attachToBoat } from '../../shared/sim/player';
+import { sitInSeat, leaveSeat } from '../../shared/sim/interact';
+import { attachToBoat, detachFromBoat } from '../../shared/sim/player';
 import { homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
 import { BOATS, type BoatType, BOAT_TYPES } from '../../shared/boats';
 import { ISLANDS } from '../../shared/world';
 import { seaState } from '../../shared/waves';
-import { localToWorld } from '../../shared/sim/math';
+import { localToWorld, wrapAngle, clamp, type Vec3 } from '../../shared/sim/math';
+import { lootProvider } from '../../shared/sim/lootSpots';
+import { findUse, UNLOAD_TIME } from '../../shared/sim/use';
+import { ITEMS, RESERVE_IDS, totalValue, weaponOf, isItem, itemDef, type ItemStack } from '../../shared/items';
 import {
-  PROTOCOL_VERSION, INTEREST_RADIUS, MAX_PLAYERS, roundState,
-  type ClientMsg, type ServerMsg, type ProfileView, type DebugJoin,
+  PROTOCOL_VERSION, INTEREST_RADIUS, MAX_PLAYERS, SERVER_TIMEOUT_S, RECONNECT_HOLD_S, roundState,
+  type ClientMsg, type ServerMsg, type ProfileView, type DebugJoin, type GameEvent, type InvOp, type InvLoc,
+  type InvView, type ExtView, type LootableView, type TripSummary,
 } from '../../shared/protocol';
-import type { ItemStack } from '../../shared/items';
+import { Inventory, cleanStack, fitsEq, eqSlotFor, moveStack, slotFor, addTo, addToList, makeSlots, countIn, removeFrom, type Slots } from './inventory';
+import { Combat } from './combat';
+import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, RESPAWN_TICKS, type Container } from './loot';
 
 export interface Profile {
   id: string; name: string; home: string;
   stash: ItemStack[]; boats: BoatType[];
   created: number; lastSeen: number;
+  /** Server-issued secret (never sent to other players). */
+  token?: string;
+  stats?: { trips: number; extracted: number; deaths: number; kills: number };
 }
 /** Persistence backend (Node: JSON files with atomic writes; browser: localStorage). */
 export interface PlayerStore {
   load(id: string): Profile | null;
   save(p: Profile): void;
+  /** Profile owning a secret token (or a legacy profile whose id equals the token). */
+  findByToken(token: string): Profile | null;
 }
+/** In-memory store (tests, fallback). */
+export class MemoryStore implements PlayerStore {
+  readonly map = new Map<string, Profile>();
+  load(id: string): Profile | null { const p = this.map.get(id); return p ? structuredClone(p) : null; }
+  save(p: Profile): void { this.map.set(p.id, structuredClone(p)); }
+  findByToken(token: string): Profile | null { for (const p of this.map.values()) if (p.token === token) return structuredClone(p); return null; }
+}
+
 export interface Conn { send(msg: ServerMsg): void; close(): void; }
 export interface ConnHandle { message(m: ClientMsg): void; close(): void; }
 
@@ -38,44 +65,122 @@ export interface GameServerOptions {
   /** Honour DebugJoin options (offline / dev only). */
   allowDebug?: boolean;
   log?: (s: string) => void;
+  /** Seed for loot rolls (tests). */
+  seed?: number;
 }
 
+/** A bot / NPC brain: produce this tick's command (seq/tick are filled in). Round 3 pirates plug in here. */
+export type NpcBrain = (p: PlayerState, server: GameServer) => Omit<InputCmd, 'seq'>;
+
+interface Session { conn: Conn; client: Client | null; lastHeard: number; open: boolean; }
+interface OpenExt { kind: 'cont' | 'sack' | 'hold' | 'stash'; id: number; }
 interface Client {
-  conn: Conn;
-  pid: number;       // 0 until welcomed
+  session: Session | null;
+  pid: number;
   profile: Profile | null;
   name: string;
   queue: InputCmd[];
   lastSeq: number;   // last applied seq (ack)
   lastQueued: number;
+  credit: number;
   idleTicks: number;
   homeBoat: number;
+  /** Tick until which a disconnected player is held in the world (0 = connected). */
+  heldUntil: number;
+  inv: Inventory;
+  open: OpenExt | null;
+  nextReveal: number;
+  action: { kind: 'unload'; ticks: number } | null;
+  deadUntil: number;
+  invDirty: boolean;
+  priv: GameEvent[];
+  trip: ItemStack[];
+  npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[] } | null;
+  /** Debug kit given on (re)spawn. */
+  kit: string[] | null;
 }
 
-const STARTER_STASH: ItemStack[] = [{ id: 'pipe_pistol', n: 1 }, { id: 'ammo_pistol', n: 24 }, { id: 'bandage', n: 2 }];
+/** Command budget: one per sim tick, plus this much burst for jitter recovery. */
+export const CREDIT_CAP = 6;
+export const MAX_QUEUE = 30;
+const MAX_CMDS_PER_TICK = 2;
+export const RESPAWN_S = 6;
+const NEW_PLAYER_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 4 }, { id: 'ammo_pistol', n: 16 }, { id: 'bandage', n: 1 }];
+const PITY_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 4 }, { id: 'ammo_pistol', n: 12 }];
+
+function randomHex(bytes: number): string {
+  const a = new Uint8Array(bytes);
+  const c = (globalThis as { crypto?: { getRandomValues(a: Uint8Array): Uint8Array } }).crypto;
+  if (c?.getRandomValues) c.getRandomValues(a); else for (let i = 0; i < bytes; i++) a[i] = (Math.random() * 256) | 0;
+  return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+
+/** Validate an untrusted input command. Returns null if unusable. */
+export function sanitizeCmd(raw: unknown): InputCmd | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  const seq = c.seq;
+  if (typeof seq !== 'number' || !Number.isInteger(seq) || seq <= 0 || seq > 2 ** 31) return null;
+  let mx = clamp(num(c.mx), -1, 1), mz = clamp(num(c.mz), -1, 1);
+  const l = Math.hypot(mx, mz); if (l > 1) { mx /= l; mz /= l; }
+  const out: InputCmd = {
+    seq, mx, mz,
+    yaw: wrapAngle(num(c.yaw)), pitch: clamp(num(c.pitch), -1.45, 1.45),
+    btn: (typeof c.btn === 'number' && Number.isFinite(c.btn) ? c.btn | 0 : 0) & BTN_MASK,
+  };
+  if (typeof c.tick === 'number' && Number.isFinite(c.tick)) out.tick = Math.floor(c.tick);
+  if (typeof c.slot === 'number' && Number.isInteger(c.slot)) out.slot = clamp(c.slot, 0, 3);
+  if (typeof c.vt === 'number' && Number.isFinite(c.vt)) out.vt = c.vt;
+  return out;
+}
 
 export class GameServer {
   readonly world = new SimWorld();
-  private clients = new Set<Client>();
+  readonly combat: Combat;
+  private sessions = new Set<Session>();
+  private clients = new Map<number, Client>();
+  private byProfile = new Map<string, Client>();
   private nextPlayerId = 1;
   private nextBoatId = 1;
+  private nextContId = 1;
   private timer: ReturnType<typeof setInterval> | null = null;
   private acc = 0;
   private last = 0;
   private log: (s: string) => void;
+  private events: { ev: GameEvent; x: number; z: number }[] = [];
+  readonly containers = new Map<number, Container>();
+  readonly holds = new Map<number, Slots>();
+  private lootDirty = true;
+  private lootSentTick = -999;
+  private rng: () => number;
 
   constructor(private opts: GameServerOptions) {
     this.log = opts.log ?? (() => {});
+    this.rng = mulberry(opts.seed ?? (Date.now() & 0x7fffffff));
+    this.combat = new Combat(this.world, {
+      damagePlayer: (v, d, by, head, from, w) => this.damagePlayer(v, d, by, head, from, w),
+      damageBoat: (b, d, by) => this.damageBoat(b, d, by),
+      emit: (ev, x, z) => this.events.push({ ev, x, z }),
+    });
+    this.world.onFire = (p, cmd, ev) => this.combat.fire(p, cmd, ev);
+    for (const spot of lootProvider().lootSpots()) { const c = makeContainer(this.nextContId++, spot, this.rng); this.containers.set(c.id, c); }
   }
 
-  get playerCount(): number { let n = 0; for (const c of this.clients) if (c.pid) n++; return n; }
+  get playerCount(): number { let n = 0; for (const c of this.clients.values()) if (!c.npc) n++; return n; }
+  get tick(): number { return this.world.tick; }
 
   connect(conn: Conn): ConnHandle {
-    const c: Client = { conn, pid: 0, profile: null, name: '', queue: [], lastSeq: 0, lastQueued: 0, idleTicks: 0, homeBoat: 0 };
-    this.clients.add(c);
+    const s: Session = { conn, client: null, lastHeard: this.world.tick, open: true };
+    this.sessions.add(s);
     return {
-      message: (m) => this.onMessage(c, m),
-      close: () => this.onClose(c),
+      message: (m) => {
+        if (!s.open) return;
+        s.lastHeard = this.world.tick;
+        try { this.onMessage(s, m); } catch (e) { this.log(`bad message from session: ${String(e)}`); }
+      },
+      close: () => this.onSessionClose(s),
     };
   }
 
@@ -91,66 +196,184 @@ export class GameServer {
   pump(): void {
     const t = now(); this.acc += (t - this.last) / 1000; this.last = t;
     let steps = 0;
-    while (this.acc >= SIM_DT && steps < 12) { this.step(); this.acc -= SIM_DT; steps++; }
+    while (this.acc >= 1 / SIM_HZ && steps < 12) { this.step(); this.acc -= 1 / SIM_HZ; steps++; }
     if (this.acc > 0.25) this.acc = 0; // too far behind: drop time rather than spiral
   }
 
+  // ───────────────────────── tick ─────────────────────────
   /** One fixed sim tick. */
   step(): void {
     const w = this.world;
-    for (const c of this.clients) {
-      if (!c.pid) continue;
+    for (const c of this.clients.values()) {
       const p = w.players.get(c.pid); if (!p) continue;
-      if (c.queue.length > 24) c.queue.splice(0, c.queue.length - 3);
-      const n = c.queue.length > 3 ? 2 : c.queue.length > 0 ? 1 : 0;
-      for (let i = 0; i < n; i++) {
+      this.syncReserves(c, p);
+      if (c.npc) {
+        const cmd = c.npc.brain(p, this);
+        this.applyOne(c, p, { ...cmd, seq: c.lastSeq + 1, tick: w.tick });
+        continue;
+      }
+      c.credit = Math.min(CREDIT_CAP, c.credit + 1);
+      if (c.queue.length > MAX_QUEUE) { const drop = c.queue.splice(0, c.queue.length - MAX_QUEUE); c.lastSeq = drop[drop.length - 1].seq; }
+      // One command per tick; catch up (2/tick) only while a backlog builds (keeps a small jitter buffer), and never
+      // beyond the time budget.
+      const want = c.queue.length > 3 ? MAX_CMDS_PER_TICK : c.queue.length > 0 ? 1 : 0;
+      let n = 0;
+      while (n < want && c.queue.length && c.credit >= 1) {
         const cmd = c.queue.shift()!;
-        w.applyCmd(p, cmd);
-        c.lastSeq = cmd.seq;
+        this.applyOne(c, p, cmd);
+        c.credit -= 1; n++;
       }
       if (n === 0) {
         c.idleTicks++;
-        if (c.idleTicks > 15 && p.mode === 'seat' && p.seat === 0) {
-          const b = w.boats.get(p.boat); if (b) { b.inThrottle = 0; b.inSteer = 0; }
+        if (c.idleTicks > 15) {
+          if (p.mode === 'seat' && p.seat === 0) { const b = w.boats.get(p.boat); if (b) { b.inThrottle = 0; b.inSteer = 0; } }
+          if (c.action) c.action = null;
         }
       } else c.idleTicks = 0;
     }
     w.stepBoats();
+    this.combat.stepProjectiles();
+    this.combat.history.record(w);
+    this.housekeeping();
+    for (const c of this.clients.values()) if (c.invDirty) this.pushInv(c);
+    if (this.lootDirty && w.tick - this.lootSentTick >= 6) this.broadcastLoot();
     if (w.tick % NET_TICK_EVERY === 0) this.broadcastSnapshots();
   }
 
-  private send(c: Client, m: ServerMsg): void { try { c.conn.send(m); } catch { /* ignore */ } }
-
-  private onMessage(c: Client, m: ClientMsg): void {
-    switch (m.t) {
-      case 'hello': return this.onHello(c, m.v, m.name, m.token, m.debug);
-      case 'input': {
-        if (!c.pid || !Array.isArray(m.cmds)) return;
-        for (const cmd of m.cmds.slice(0, 64)) {
-          if (!cmd || typeof cmd.seq !== 'number' || cmd.seq <= c.lastQueued) continue;
-          c.lastQueued = cmd.seq;
-          c.queue.push({ seq: cmd.seq, mx: +cmd.mx || 0, mz: +cmd.mz || 0, yaw: +cmd.yaw || 0, pitch: +cmd.pitch || 0, btn: (cmd.btn | 0) & 0xff, tick: typeof cmd.tick === 'number' ? cmd.tick | 0 : undefined });
-        }
-        return;
-      }
-      case 'ping': return this.send(c, { t: 'pong', c: m.c, tick: this.world.tick });
+  private applyOne(c: Client, p: PlayerState, cmd: InputCmd): void {
+    const prev = p.btn;
+    this.world.applyCmd(p, cmd);
+    c.lastSeq = cmd.seq;
+    this.consumeReserves(c, p);
+    if (p.hp <= 0) return;
+    const edge = cmd.btn & ~prev;
+    if (edge & BTN.USE) this.onUse(c, p);
+    if (c.action) {
+      if (!(cmd.btn & BTN.USE)) c.action = null;
+      else if (++c.action.ticks >= UNLOAD_TIME * SIM_HZ) { c.action = null; this.unload(c, p); }
     }
   }
 
-  private onHello(c: Client, v: number, rawName: string, rawToken: string, debug?: DebugJoin): void {
-    if (c.pid) return;
-    if (v !== PROTOCOL_VERSION) { this.send(c, { t: 'reject', reason: `Version mismatch (server ${PROTOCOL_VERSION}, client ${v})` }); c.conn.close(); return; }
-    if (this.playerCount >= MAX_PLAYERS) { this.send(c, { t: 'reject', reason: 'Server full' }); c.conn.close(); return; }
-    const token = String(rawToken ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40);
-    if (token.length < 8) { this.send(c, { t: 'reject', reason: 'Bad player token' }); c.conn.close(); return; }
-    for (const o of this.clients) if (o.profile?.id === token) { this.send(c, { t: 'reject', reason: 'Already connected' }); c.conn.close(); return; }
+  /** Ammo + meds counts from the bag into the sim's reserve counters. */
+  private syncReserves(c: Client, p: PlayerState): void { c.inv.reserves(p.res); }
+  /** The sim spent reserves (reload / meds): take them out of the bag. */
+  private consumeReserves(c: Client, p: PlayerState): void {
+    for (const id of RESERVE_IDS) {
+      const have = c.inv.count(id); const want = p.res[id] ?? 0;
+      if (want < have) { removeFrom(c.inv.bag, id, have - want); c.invDirty = true; }
+    }
+  }
+
+  private housekeeping(): void {
+    const w = this.world; const t = w.tick;
+    // Deaths → respawn; disconnected holds expire.
+    for (const c of [...this.clients.values()]) {
+      if (c.deadUntil && t >= c.deadUntil) this.respawn(c);
+      if (c.heldUntil && t >= c.heldUntil) this.expire(c);
+    }
+    // Heartbeat timeouts (every half second).
+    if (t % 30 === 0) {
+      for (const s of [...this.sessions]) if (t - s.lastHeard > SERVER_TIMEOUT_S * SIM_HZ) { this.log('session timed out'); try { s.conn.close(); } catch { /* */ } this.onSessionClose(s); }
+    }
+    // Open containers: proximity, search reveal.
+    for (const c of this.clients.values()) {
+      if (!c.open) continue;
+      const p = w.players.get(c.pid);
+      if (!p || p.hp <= 0 || !this.extValid(c, p, c.open)) { c.open = null; c.invDirty = true; continue; }
+      if (c.open.kind === 'cont' && t >= c.nextReveal) {
+        const cont = this.containers.get(c.open.id)!;
+        const r = cont.revealed.get(c.pid) ?? 0;
+        if (r < cont.items.length) {
+          let k = r; while (k < cont.items.length && !cont.items[k]) k++;
+          const it = cont.items[k] ?? null;
+          cont.revealed.set(c.pid, Math.min(cont.items.length, k + 1));
+          if (it) c.priv.push({ e: 'reveal', rarity: ITEMS[it.id].rarity });
+          let nx = k + 1; while (nx < cont.items.length && !cont.items[nx]) nx++;
+          c.nextReveal = t + revealDelayTicks(cont.items[nx] ?? null, false);
+          c.invDirty = true;
+        }
+      }
+    }
+    // Container respawn + sack expiry (once a second).
+    if (t % 60 === 0) {
+      for (const cont of [...this.containers.values()]) {
+        if (cont.kind === 'sack') {
+          if (t >= cont.expiresAt || (cont.items.every((s) => !s) && !this.anyOpen(cont.id))) { this.containers.delete(cont.id); this.lootDirty = true; }
+          continue;
+        }
+        if (cont.respawnAt && t >= cont.respawnAt) {
+          if (this.anyoneNear(cont.x, cont.z, 25)) cont.respawnAt = t + 600;
+          else { refill(cont, this.rng); this.lootDirty = true; }
+        }
+      }
+      // Ownerless, unoccupied boats drift away after 10 minutes.
+      for (const b of [...w.boats.values()]) {
+        const meta = this.boatAge.get(b.id) ?? t; this.boatAge.set(b.id, meta);
+        if (b.owner === 0 && b.seats.every((s) => !s) && ![...w.players.values()].some((p) => p.boat === b.id) && t - meta > SIM_HZ * 600) this.removeBoatSpill(b);
+      }
+    }
+  }
+  private boatAge = new Map<number, number>();
+
+  private anyoneNear(x: number, z: number, r: number): boolean {
+    for (const p of this.world.players.values()) { const q = playerWorldPos(p, this.world.boats); if (Math.hypot(q[0] - x, q[2] - z) < r) return true; }
+    return false;
+  }
+  private anyOpen(id: number): boolean { for (const c of this.clients.values()) if (c.open && (c.open.kind === 'cont' || c.open.kind === 'sack') && c.open.id === id) return true; return false; }
+
+  // ───────────────────────── messages ─────────────────────────
+  private send(c: Client, m: ServerMsg): void { const s = c.session; if (!s) return; try { s.conn.send(m); } catch { /* ignore */ } }
+  private sendS(s: Session, m: ServerMsg): void { try { s.conn.send(m); } catch { /* ignore */ } }
+
+  private onMessage(s: Session, m: ClientMsg): void {
+    if (!m || typeof m !== 'object') return;
+    switch (m.t) {
+      case 'hello': return this.onHello(s, m.v, m.name, m.token, m.debug);
+      case 'input': {
+        const c = s.client; if (!c || !Array.isArray(m.cmds)) return;
+        for (const raw of m.cmds.slice(0, 64)) {
+          const cmd = sanitizeCmd(raw);
+          if (!cmd || cmd.seq <= c.lastQueued) continue;
+          c.lastQueued = cmd.seq;
+          c.queue.push(cmd);
+        }
+        return;
+      }
+      case 'ping': return this.sendS(s, { t: 'pong', c: num(m.c), tick: this.world.tick });
+      case 'inv': { const c = s.client; if (c && m.op && typeof m.op === 'object') this.onInvOp(c, m.op); return; }
+    }
+  }
+
+  private onHello(s: Session, v: unknown, rawName: unknown, rawToken: unknown, debug?: DebugJoin): void {
+    if (s.client) return;
+    const reject = (reason: string) => { this.sendS(s, { t: 'reject', reason }); s.open = false; try { s.conn.close(); } catch { /* */ } this.sessions.delete(s); };
+    if (v !== PROTOCOL_VERSION) return reject(`Version mismatch (server ${PROTOCOL_VERSION}, client ${String(v)})`);
+    const token = String(rawToken ?? '').toLowerCase().replace(/[^a-f0-9-]/g, '').slice(0, 64);
     const name = String(rawName ?? '').replace(/[^\w .\-']/g, '').trim().slice(0, 20) || 'Sailor';
 
-    // Profile + homestead
-    let profile = this.opts.store.load(token);
-    const used = new Set([...this.clients].filter((o) => o.profile).map((o) => o.profile!.home));
-    if (!profile) profile = { id: token, name, home: '', stash: STARTER_STASH.map((s) => ({ ...s })), boats: ['raft'], created: Date.now(), lastSeen: Date.now() };
+    let profile = token.length >= 16 ? this.opts.store.findByToken(token) : null;
+    // Resume a held (or still connected: takeover) player.
+    const existing = profile ? this.byProfile.get(profile.id) : undefined;
+    if (existing) {
+      if (existing.session) { const old = existing.session; old.client = null; old.open = false; this.sessions.delete(old); try { old.conn.close(); } catch { /* */ } }
+      existing.session = s; s.client = existing; existing.heldUntil = 0; existing.credit = 0; existing.queue = []; existing.lastQueued = existing.lastSeq;
+      const p = existing.profile!;
+      const view: ProfileView = { id: p.id, name: p.name, home: p.home, stash: p.stash, boats: p.boats };
+      this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: existing.pid, tick: this.world.tick, home: p.home, seaState, profile: view, token: p.token!, resumed: true });
+      this.broadcastRoster(); this.sendLoot(existing); this.pushInv(existing);
+      this.log(`resume #${existing.pid} ${p.name}`);
+      return;
+    }
+    if (this.playerCount >= MAX_PLAYERS) return reject('Server full');
+    let fresh = false;
+    if (!profile) {
+      fresh = true;
+      profile = { id: `p${randomHex(6)}`, name, home: '', stash: [], boats: ['raft'], created: Date.now(), lastSeen: Date.now(), token: randomHex(16), stats: { trips: 0, extracted: 0, deaths: 0, kills: 0 } };
+    } else if (!profile.token) profile.token = randomHex(16); // legacy (client-chosen) id: issue a real secret
     profile.name = name;
+    profile.stash = (profile.stash ?? []).map(cleanStack).filter((x): x is ItemStack => !!x);
+    profile.stats ??= { trips: 0, extracted: 0, deaths: 0, kills: 0 };
+    const used = new Set([...this.clients.values()].filter((o) => o.profile).map((o) => o.profile!.home));
     if (!profile.home || used.has(profile.home) || !HOME_ISLANDS.some((h) => h.id === profile!.home)) {
       const free = HOME_ISLANDS.find((h) => !used.has(h.id)) ?? HOME_ISLANDS[0];
       profile.home = free.id;
@@ -159,68 +382,472 @@ export class GameServer {
     this.opts.store.save(profile);
 
     const pid = this.nextPlayerId++;
-    c.pid = pid; c.profile = profile; c.name = name;
-    const sp = homeSpawn(profile.home);
-    const p = createPlayer(pid, sp.px, sp.pz, sp.pface);
-    this.world.players.set(pid, p);
-
+    const c = this.newClient(pid, name, profile);
+    c.session = s; s.client = c;
+    this.clients.set(pid, c); this.byProfile.set(profile.id, c);
     const dbg = this.opts.allowDebug ? debug : undefined;
+    if (dbg?.kit && Array.isArray(dbg.kit)) c.kit = dbg.kit.filter(isItem).slice(0, 12);
+    this.spawn(c, dbg, fresh);
+
+    const view: ProfileView = { id: profile.id, name, home: profile.home, stash: profile.stash, boats: profile.boats };
+    this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: pid, tick: this.world.tick, home: profile.home, seaState, profile: view, token: profile.token!, resumed: false });
+    this.broadcastRoster(); this.sendLoot(c); this.pushInv(c);
+    if (dbg?.dummy) this.addDummy(pid, dbg.dummy);
+    this.log(`join #${pid} ${name} (${profile.id}) home=${profile.home}`);
+  }
+
+  private newClient(pid: number, name: string, profile: Profile | null): Client {
+    return {
+      session: null, pid, profile, name, queue: [], lastSeq: 0, lastQueued: 0, credit: CREDIT_CAP, idleTicks: 0, homeBoat: 0, heldUntil: 0,
+      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, priv: [], trip: [], npc: null, kit: null,
+    };
+  }
+
+  /** Place a client's player at their homestead (join / respawn), with a boat at the mooring. */
+  private spawn(c: Client, dbg: DebugJoin | undefined, fresh: boolean): void {
+    const w = this.world; const profile = c.profile!;
+    const sp = homeSpawn(profile.home);
+    const p = createPlayer(c.pid, sp.px, sp.pz, sp.pface);
+    w.players.set(c.pid, p);
+    // Loadout
+    c.inv.clear();
+    if (c.kit) this.giveKit(c, c.kit);
+    else if (fresh) for (const s of NEW_PLAYER_KIT) c.inv.give({ ...s });
+    this.syncEqToPlayer(c, p);
+    const ammoFor = (slot: number) => { const wpn = weaponOf(p.eq[slot]); return wpn ? wpn.mag : 0; };
+    if (c.kit) for (let i = 0; i < 3; i++) p.mags[i] = ammoFor(i);
+    p.slot = p.eq[0] ? 0 : p.eq[1] ? 1 : p.eq[2] ? 2 : 1;
+
+    // Boat: keep a home boat near the mooring, else launch a fresh raft.
+    let boat = w.boats.get(c.homeBoat);
+    if (boat && (boat.owner !== c.pid || Math.hypot(boat.x - sp.bx, boat.z - sp.bz) > 80)) { if (boat.owner === c.pid) boat.owner = 0; boat = undefined; }
     const btype: BoatType = dbg?.boat && BOAT_TYPES.includes(dbg.boat) ? dbg.boat : 'raft';
     let bx = sp.bx, bz = sp.bz, byaw = sp.byaw;
     if (dbg?.near && ISLANDS.some((i) => i.id === dbg.near)) {
-      const ns = homeSpawn(dbg.near); const a = sp.byaw + (pid % 4) * 1.3;
+      const ns = homeSpawn(dbg.near); const a = sp.byaw + (c.pid % 4) * 1.3;
       bx = ns.bx + Math.sin(ns.byaw) * 30 + Math.cos(a) * 12; bz = ns.bz + Math.cos(ns.byaw) * 30 + Math.sin(a) * 12; byaw = a;
     }
-    const boat = createBoat(this.nextBoatId++, btype, bx, bz, byaw, this.world.time);
-    boat.owner = pid;
-    this.world.boats.set(boat.id, boat);
-    c.homeBoat = boat.id;
-    if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
-    else if (dbg?.start === 'deck') { attachToBoat(p, boat, 0, BOATS[btype].deckY, 0, 0, 0, 0); }
-    else if (dbg?.start === 'water') {
-      const def = BOATS[btype]; const wp = localToWorld(boat, def.beam / 2 + 1.6, 0, -def.length * 0.15);
-      p.x = wp[0]; p.z = wp[2]; p.y = boat.y - 1.2; p.mode = 'swim'; p.face = p.yaw = boat.yaw - Math.PI / 2; // facing the hull
+    if (!boat) {
+      boat = createBoat(this.nextBoatId++, btype, bx, bz, byaw, w.time);
+      boat.owner = c.pid; w.boats.set(boat.id, boat); c.homeBoat = boat.id;
+      this.holds.set(boat.id, makeSlots(BOATS[btype].hold));
     }
-
-    const view: ProfileView = { id: profile.id, name, home: profile.home, stash: profile.stash, boats: profile.boats };
-    this.send(c, { t: 'welcome', v: PROTOCOL_VERSION, id: pid, tick: this.world.tick, home: profile.home, seaState, profile: view });
-    this.broadcastRoster();
-    this.log(`join #${pid} ${name} (${token.slice(0, 8)}) home=${profile.home}`);
+    if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
+    else if (dbg?.start === 'deck' || dbg?.start === 'dock') attachToBoat(p, boat, 0, BOATS[boat.type].deckY, 0, 0, 0, 0);
+    else if (dbg?.start === 'water') {
+      const def = BOATS[boat.type]; const wp = localToWorld(boat, def.beam / 2 + 1.6, 0, -def.length * 0.15);
+      p.x = wp[0]; p.z = wp[2]; p.y = boat.y - 1.2; p.mode = 'swim'; p.face = p.yaw = boat.yaw - Math.PI / 2;
+    } else if (dbg?.start === 'loot') {
+      // Next to the first loot container on Palm Cay, facing it.
+      const cont = [...this.containers.values()].find((k) => k.spot?.island === 'cay_b') ?? [...this.containers.values()][0];
+      if (cont) {
+        const a = cont.yaw + 0.8; p.x = cont.x + Math.sin(a) * 1.6; p.z = cont.z + Math.cos(a) * 1.6;
+        p.y = cont.y; p.face = p.yaw = Math.atan2(cont.x - p.x, cont.z - p.z);
+        // Bring the raft along (moored off Palm Cay).
+        const ns = homeSpawn('cay_b'); boat.x = ns.bx; boat.z = ns.bz; boat.yaw = ns.byaw;
+      }
+    }
   }
 
-  private onClose(c: Client): void {
-    if (!this.clients.has(c)) return;
-    this.clients.delete(c);
-    if (!c.pid) return;
-    const w = this.world;
-    w.removePlayer(c.pid);
+  private giveKit(c: Client, kit: string[]): void {
+    for (const id of kit) {
+      const def = itemDef(id); if (!def) continue;
+      if (def.weapon) { c.inv.give({ id, n: 1, m: def.weapon.mag }); if (def.weapon.ammo) addTo(c.inv.bag, { id: def.weapon.ammo, n: Math.min(ITEMS[def.weapon.ammo].stack, def.weapon.mag * 4) }); }
+      else c.inv.give({ id, n: def.category === 'ammo' ? def.stack : Math.min(def.stack, 2) });
+    }
+  }
+
+  /** Add an NPC (bots, target dummies). Returns its player id. */
+  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = []): number {
+    const pid = this.nextPlayerId++;
+    const c = this.newClient(pid, name, null);
+    c.npc = { brain, spawn: [x, 0, z], kit };
+    const p = createPlayer(pid, x, z, face);
+    c.npc.spawn[1] = p.y;
+    this.world.players.set(pid, p); this.clients.set(pid, c);
+    this.giveKit(c, kit); this.syncEqToPlayer(c, p);
+    this.broadcastRoster();
+    return pid;
+  }
+
+  /** A strafing target dummy `dist` m in front of player `pid` (debug / autotests / tests). */
+  addDummy(pid: number, dist: number): number {
+    const p = this.world.players.get(pid); if (!p) return 0;
+    const wp = playerWorldPos(p, this.world.boats);
+    const yaw = p.yaw + (p.boat ? this.world.boats.get(p.boat)?.yaw ?? 0 : 0);
+    const x = wp[0] + Math.sin(yaw) * dist, z = wp[2] + Math.cos(yaw) * dist;
+    let k = 0;
+    return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap']);
+  }
+
+  private onSessionClose(s: Session): void {
+    if (!this.sessions.has(s)) return;
+    this.sessions.delete(s); s.open = false;
+    const c = s.client; if (!c || c.session !== s) return;
+    c.session = null; c.queue = []; c.action = null;
+    c.heldUntil = this.world.tick + RECONNECT_HOLD_S * SIM_HZ;
+    if (c.open) c.open = null;
+    this.log(`lost #${c.pid} ${c.name} (held ${RECONNECT_HOLD_S} s)`);
+  }
+
+  /** A held player was not reclaimed in time: drop their gear, remove them. */
+  private expire(c: Client): void {
+    const w = this.world; const p = w.players.get(c.pid);
+    if (p && p.hp > 0) this.dropAll(c, p, `${c.name}'s gear`);
+    if (p) { if (p.mode === 'seat') leaveSeat(p, w.boats.get(p.boat)); w.removePlayer(c.pid); }
     const b = w.boats.get(c.homeBoat);
-    if (b && b.seats.every((s) => s === 0) && ![...w.players.values()].some((p) => p.boat === b.id)) w.removeBoat(b.id);
-    else if (b) b.owner = 0;
-    if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); }
+    if (b && b.owner === c.pid) {
+      if (b.seats.every((s) => s === 0) && ![...w.players.values()].some((q) => q.boat === b.id)) this.removeBoatSpill(b);
+      else b.owner = 0;
+    }
+    if (c.profile) { c.profile.lastSeen = Date.now(); this.opts.store.save(c.profile); this.byProfile.delete(c.profile.id); }
+    this.clients.delete(c.pid);
     this.broadcastRoster();
     this.log(`leave #${c.pid} ${c.name}`);
   }
 
+  /** Immediately remove a client (tests / admin). */
+  kick(pid: number): void { const c = this.clients.get(pid); if (!c) return; if (c.session) { try { c.session.conn.close(); } catch { /* */ } this.onSessionClose(c.session); } this.expire(c); }
+
+  // ───────────────────────── combat outcomes ─────────────────────────
+  private damagePlayer(victim: number, raw: number, by: number, head: boolean, from: Vec3, weapon: string): void {
+    const w = this.world; const p = w.players.get(victim); if (!p || p.hp <= 0) return;
+    const dmg = Math.max(1, Math.round(raw * Combat.armorScale(p, head)));
+    p.hp = Math.max(0, p.hp - dmg);
+    const vc = this.clients.get(victim); const kill = p.hp <= 0;
+    if (vc?.action) vc.action = null; // damage interrupts unloading
+    const ev: GameEvent = { e: 'hit', tgt: victim, by, dmg, head, kill, from: [Math.round(from[0] * 10) / 10, Math.round(from[1] * 10) / 10, Math.round(from[2] * 10) / 10], boat: false };
+    this.clients.get(by)?.priv.push(ev);
+    if (vc && by !== victim) vc.priv.push(ev);
+    if (kill) this.kill(victim, by, weapon);
+  }
+
+  private damageBoat(id: number, dmg: number, by: number): void {
+    const b = this.world.boats.get(id); if (!b) return;
+    b.hull = Math.max(0, b.hull - dmg);
+    this.clients.get(by)?.priv.push({ e: 'hit', tgt: id, by, dmg: Math.round(dmg), head: false, kill: b.hull <= 0, from: [0, 0, 0], boat: true });
+    if (b.hull <= 0) this.removeBoatSpill(b);
+  }
+
+  /** Boat lost: occupants into the sea, cargo hold spills as a floating sack. */
+  private removeBoatSpill(b: BoatState): void {
+    const hold = this.holds.get(b.id);
+    if (hold && hold.some((s) => s)) {
+      const sack = makeSack(this.nextContId++, b.x, 0, b.z, hold.filter((s): s is ItemStack => !!s), this.world.tick, 'Spilled cargo');
+      sack.floating = true; this.containers.set(sack.id, sack); this.lootDirty = true;
+    }
+    this.holds.delete(b.id); this.boatAge.delete(b.id);
+    this.world.removeBoat(b.id);
+    for (const c of this.clients.values()) if (c.open?.kind === 'hold' && c.open.id === b.id) { c.open = null; c.invDirty = true; }
+  }
+
+  private kill(pid: number, by: number, weapon: string): void {
+    const w = this.world; const p = w.players.get(pid); const c = this.clients.get(pid); if (!p || !c) return;
+    if (p.mode === 'seat') leaveSeat(p, w.boats.get(p.boat));
+    const wp = playerWorldPos(p, w.boats);
+    this.dropAll(c, p, `${c.name}'s body`);
+    p.vx = p.vy = p.vz = 0; p.rel = 0; p.use = 0; p.useId = '';
+    c.deadUntil = w.tick + RESPAWN_S * SIM_HZ; c.open = null; c.action = null; c.invDirty = true;
+    this.events.push({ ev: { e: 'death', id: pid, by, x: Math.round(wp[0] * 10) / 10, y: Math.round(wp[1] * 10) / 10, z: Math.round(wp[2] * 10) / 10 }, x: wp[0], z: wp[2] });
+    if (c.profile?.stats) c.profile.stats.deaths++;
+    const killer = this.clients.get(by); if (killer?.profile?.stats && by !== pid) killer.profile.stats.kills++;
+    this.log(`#${pid} ${c.name} killed by #${by} (${weapon})`);
+  }
+
+  /** Everything carried goes into a sack at the player's feet. */
+  private dropAll(c: Client, p: PlayerState, name: string): void {
+    this.syncMagsToStacks(c, p);
+    const items = c.inv.all();
+    c.inv.clear(); this.syncEqToPlayer(c, p); p.res = {};
+    if (!items.length) return;
+    const wp = playerWorldPos(p, this.world.boats);
+    const sack = makeSack(this.nextContId++, wp[0], wp[1], wp[2], items, this.world.tick, name);
+    sack.floating = p.mode === 'swim';
+    this.containers.set(sack.id, sack); this.lootDirty = true;
+  }
+
+  private respawn(c: Client): void {
+    c.deadUntil = 0;
+    const w = this.world;
+    if (c.npc) {
+      w.removePlayer(c.pid);
+      const p = createPlayer(c.pid, c.npc.spawn[0], c.npc.spawn[2], 0); w.players.set(c.pid, p);
+      this.giveKit(c, c.npc.kit); this.syncEqToPlayer(c, p);
+      return;
+    }
+    w.removePlayer(c.pid);
+    // Nothing equipped on respawn: gear up at the stash. Never leave someone with no gun at all.
+    const prof = c.profile!;
+    if (!prof.stash.some((s) => weaponOf(s.id)?.ammo)) { for (const s of PITY_KIT) addToList(prof.stash, { ...s }); this.opts.store.save(prof); }
+    this.spawn(c, undefined, false);
+    c.priv.push({ e: 'pickup', id: '' });
+    c.invDirty = true;
+  }
+
+  // ───────────────────────── use: search / stash / unload ─────────────────────────
+  private lootViews(): LootableView[] {
+    const out: LootableView[] = [];
+    for (const k of this.containers.values()) out.push({ id: k.id, kind: k.kind, x: Math.round(k.x * 100) / 100, y: Math.round(k.y * 100) / 100, z: Math.round(k.z * 100) / 100, yaw: Math.round(k.yaw * 100) / 100, empty: k.items.every((s) => !s) });
+    return out;
+  }
+
+  private canUnload(c: Client, p: PlayerState): boolean {
+    if (this.unloadables(c).length) return true;
+    const hold = this.ownHold(c, p);
+    return !!hold && hold.some((s) => s);
+  }
+  /** The hold of the boat this player stands on, if they may use it (own boat, or an abandoned / dead owner's). */
+  private ownHold(c: Client, p: PlayerState): Slots | null {
+    if (!p.boat) return null;
+    const b = this.world.boats.get(p.boat); if (!b) return null;
+    const owner = b.owner ? this.world.players.get(b.owner) : undefined;
+    if (b.owner === c.pid || !owner || owner.hp <= 0) return this.holds.get(b.id) ?? null;
+    return null;
+  }
+
+  private onUse(c: Client, p: PlayerState): void {
+    if (c.npc) return;
+    const wp = playerWorldPos(p, this.world.boats);
+    const u = findUse(p, wp, this.lootViews(), c.profile?.home ?? '', this.canUnload(c, p));
+    if (!u) return;
+    if (u.kind === 'search') this.openExt(c, p, { kind: this.containers.get(u.id)?.kind === 'sack' ? 'sack' : 'cont', id: u.id });
+    else if (u.kind === 'stash') this.openExt(c, p, { kind: 'stash', id: 0 });
+    else if (u.kind === 'unload') c.action = { kind: 'unload', ticks: 0 };
+  }
+
+  private extValid(c: Client, p: PlayerState, o: OpenExt): boolean {
+    const wp = playerWorldPos(p, this.world.boats);
+    if (o.kind === 'cont' || o.kind === 'sack') {
+      const k = this.containers.get(o.id); if (!k) return false;
+      return Math.hypot(k.x - wp[0], k.z - wp[2]) < 3.6 && Math.abs(k.y - wp[1]) < 3;
+    }
+    if (o.kind === 'hold') return !!this.ownHold(c, p) && p.boat === o.id;
+    if (o.kind === 'stash') return this.nearStash(c, wp);
+    return false;
+  }
+  private nearStash(c: Client, wp: Vec3): boolean {
+    const st = lootProvider().stashPoints().find((s) => s.home === c.profile?.home);
+    return !!st && Math.hypot(st.x - wp[0], st.z - wp[2]) < 4;
+  }
+
+  private openExt(c: Client, p: PlayerState, o: OpenExt): void {
+    if (!this.extValid(c, p, o)) return;
+    c.open = o; c.invDirty = true;
+    if (o.kind === 'cont') {
+      const k = this.containers.get(o.id)!;
+      if (!k.respawnAt) k.respawnAt = this.world.tick + RESPAWN_TICKS;
+      let first = k.revealed.get(c.pid) ?? 0; while (first < k.items.length && !k.items[first]) first++;
+      c.nextReveal = this.world.tick + revealDelayTicks(k.items[first] ?? null, true);
+    }
+  }
+
+  /** Bag items that unloading moves (keeps meds and the ammo your equipped guns use). */
+  private unloadables(c: Client): number[] {
+    const keep = new Set<string>(['bandage', 'medkit']);
+    for (const s of c.inv.eq) { const a = s ? weaponOf(s.id)?.ammo : null; if (a) keep.add(a); }
+    const out: number[] = [];
+    c.inv.bag.forEach((s, i) => { if (s && !keep.has(s.id)) out.push(i); });
+    return out;
+  }
+
+  private unload(c: Client, p: PlayerState): void {
+    const prof = c.profile; if (!prof) return;
+    const moved: ItemStack[] = [];
+    for (const i of this.unloadables(c)) { const s = c.inv.bag[i]!; moved.push({ ...s }); addToList(prof.stash, s); c.inv.bag[i] = null; }
+    const hold = this.ownHold(c, p);
+    if (hold) for (let i = 0; i < hold.length; i++) { const s = hold[i]; if (s) { moved.push({ ...s }); addToList(prof.stash, s); hold[i] = null; } }
+    if (!moved.length) return;
+    const value = totalValue(moved);
+    prof.stats!.trips++; prof.stats!.extracted += value;
+    this.opts.store.save(prof);
+    const merged: ItemStack[] = []; for (const s of moved) addToList(merged, { id: s.id, n: s.n });
+    const trip: TripSummary = { items: merged, value, stashValue: totalValue(prof.stash) };
+    this.send(c, { t: 'trip', trip });
+    c.invDirty = true;
+    this.log(`unload #${c.pid}: ${moved.length} stacks, value ${value}`);
+  }
+
+  // ───────────────────────── inventory ops ─────────────────────────
+  /** Write magazine counts into the equipped weapon stacks (before moving them around). */
+  private syncMagsToStacks(c: Client, p: PlayerState): void {
+    for (let i = 0; i < 3; i++) { const s = c.inv.eq[i]; if (s && weaponOf(s.id)) s.m = p.mags[i]; }
+  }
+  /** Equipped stacks → sim loadout. */
+  private syncEqToPlayer(c: Client, p: PlayerState): void {
+    for (let i = 0; i < 3; i++) {
+      const s = c.inv.eq[i]; const id = s?.id ?? '';
+      if (p.eq[i] !== id) { p.eq[i] = id; if (p.slot === i) { p.rel = 0; p.swap = Math.max(p.swap, 12); } }
+      p.mags[i] = s ? Math.max(0, Math.min(weaponOf(s.id)?.mag ?? 0, s.m ?? 0)) : 0;
+    }
+    p.armor = c.inv.eq[3]?.id ?? ''; p.helmet = c.inv.eq[4]?.id ?? '';
+    c.inv.reserves(p.res);
+  }
+
+  /** Resolve an inventory location to a slot list (and whether taking from slot i is allowed). */
+  private loc(c: Client, l: InvLoc, p: PlayerState): { slots: Slots; canTake: (i: number) => boolean; accept: (id: string, i: number) => boolean; stash?: boolean } | null {
+    if (!l || typeof l !== 'object' || !Number.isInteger(l.i) || l.i < 0) return null;
+    if (l.c === 'bag') return { slots: c.inv.bag, canTake: () => true, accept: () => true };
+    if (l.c === 'eq') return { slots: c.inv.eq, canTake: () => true, accept: (id, i) => fitsEq(id, i) };
+    if (l.c === 'ext' && c.open && this.extValid(c, p, c.open)) {
+      const o = c.open;
+      if (o.kind === 'cont' || o.kind === 'sack') {
+        const k = this.containers.get(o.id)!;
+        const r = o.kind === 'sack' ? k.items.length : k.revealed.get(c.pid) ?? 0;
+        return { slots: k.items, canTake: (i) => i < r, accept: (_id, i) => o.kind === 'sack' || i < r };
+      }
+      if (o.kind === 'hold') { const h = this.ownHold(c, p); return h ? { slots: h, canTake: () => true, accept: () => true } : null; }
+      if (o.kind === 'stash') {
+        const st = c.profile!.stash;
+        // The stash is an unlimited list: expose it with one spare empty slot at the end.
+        const slots: Slots = [...st, null];
+        return { slots, canTake: () => true, accept: () => true, stash: true };
+      }
+    }
+    return null;
+  }
+
+  private onInvOp(c: Client, op: InvOp): void {
+    const p = this.world.players.get(c.pid); if (!p || p.hp <= 0 || c.npc) return;
+    this.syncMagsToStacks(c, p);
+    let changed = false;
+    switch (op.k) {
+      case 'move': {
+        const src = this.loc(c, op.from, p); if (!src || op.from.i >= src.slots.length || !src.canTake(op.from.i)) break;
+        const stack = src.slots[op.from.i]; if (!stack) break;
+        let dstL: InvLoc | undefined = op.to;
+        if (!dstL) dstL = this.autoDest(c, p, op.from, stack);
+        if (!dstL) break;
+        const dst = this.loc(c, dstL, p); if (!dst) break;
+        if (src.stash || dst.stash) changed = this.moveStash(c, src, op.from.i, dst, dstL.i);
+        else changed = moveStack(src.slots, op.from.i, dst.slots, dstL.i, dst.accept, src.accept);
+        if (changed && op.from.c === 'ext') c.priv.push({ e: 'pickup', id: stack.id });
+        break;
+      }
+      case 'drop': {
+        const src = this.loc(c, op.from, p); if (!src || src.stash || !src.canTake(op.from.i)) break;
+        const s = src.slots[op.from.i]; if (!s) break;
+        if (op.from.c === 'ext') break; // dropping out of a container makes no sense
+        src.slots[op.from.i] = null;
+        const wp = playerWorldPos(p, this.world.boats);
+        let sack = [...this.containers.values()].find((k) => k.kind === 'sack' && Math.hypot(k.x - wp[0], k.z - wp[2]) < 2);
+        if (sack && addTo(sack.items, s) > 0) { sack.items.push({ ...s }); }
+        if (!sack) { sack = makeSack(this.nextContId++, wp[0], wp[1], wp[2], [s], this.world.tick, 'Dropped items'); sack.floating = p.mode === 'swim'; this.containers.set(sack.id, sack); }
+        this.lootDirty = true; changed = true;
+        break;
+      }
+      case 'takeAll': {
+        const o = c.open; if (!o || o.kind === 'stash') break;
+        const src = this.loc(c, { c: 'ext', i: 0 }, p); if (!src) break;
+        for (let i = 0; i < src.slots.length; i++) {
+          const s = src.slots[i]; if (!s || !src.canTake(i)) continue;
+          const e = eqSlotFor(s.id);
+          if (e >= 0 && !c.inv.eq[e]) { c.inv.eq[e] = s; src.slots[i] = null; changed = true; continue; }
+          const left = addTo(c.inv.bag, s);
+          if (left < s.n) changed = true;
+          if (left <= 0) src.slots[i] = null; else s.n = left;
+        }
+        if (changed) c.priv.push({ e: 'pickup', id: 'all' });
+        break;
+      }
+      case 'open': {
+        if (op.what === 'hold' && p.boat && this.ownHold(c, p)) { c.open = { kind: 'hold', id: p.boat }; changed = true; }
+        if (op.what === 'stash') { const wp = playerWorldPos(p, this.world.boats); if (this.nearStash(c, wp)) { c.open = { kind: 'stash', id: 0 }; changed = true; } }
+        break;
+      }
+      case 'close': c.open = null; changed = true; break;
+    }
+    if (changed) {
+      this.syncEqToPlayer(c, p);
+      if (c.open?.kind === 'cont' || c.open?.kind === 'sack') this.lootDirty = true;
+      if (c.open?.kind === 'stash' || (op.k === 'move' && (op.from.c === 'ext' || op.to?.c === 'ext'))) { if (c.profile) this.opts.store.save(c.profile); }
+    }
+    c.invDirty = true;
+  }
+
+  /** Where a click-moved item goes. */
+  private autoDest(c: Client, p: PlayerState, from: InvLoc, s: ItemStack): InvLoc | undefined {
+    if (from.c === 'ext') {
+      const e = eqSlotFor(s.id); if (e >= 0 && !c.inv.eq[e]) return { c: 'eq', i: e };
+      const i = slotFor(c.inv.bag, s); return i >= 0 ? { c: 'bag', i } : undefined;
+    }
+    if (from.c === 'bag') {
+      if (c.open) { const dst = this.loc(c, { c: 'ext', i: 0 }, p); if (dst) { if (dst.stash) return { c: 'ext', i: dst.slots.length - 1 }; const i = slotFor(dst.slots, s, dst.accept); return i >= 0 ? { c: 'ext', i } : undefined; } }
+      const e = eqSlotFor(s.id); if (e >= 0) return { c: 'eq', i: e };
+      return undefined;
+    }
+    if (from.c === 'eq') {
+      if (c.open) { const dst = this.loc(c, { c: 'ext', i: 0 }, p); if (dst?.stash) return { c: 'ext', i: dst.slots.length - 1 }; }
+      const i = slotFor(c.inv.bag, s); return i >= 0 ? { c: 'bag', i } : undefined;
+    }
+    return undefined;
+  }
+
+  /** Moves involving the unlimited stash list. */
+  private moveStash(c: Client, src: NonNullable<ReturnType<GameServer['loc']>>, si: number, dst: NonNullable<ReturnType<GameServer['loc']>>, di: number): boolean {
+    const st = c.profile!.stash;
+    const s = src.slots[si]; if (!s) return false;
+    if (src.stash && dst.stash) return false;
+    if (dst.stash) { addToList(st, s); src.slots[si] = null; return true; }
+    // from stash into bag / eq
+    const target = dst.slots[di];
+    if (!dst.accept(s.id, di)) return false;
+    if (!target) { dst.slots[di] = s; st.splice(si, 1); return true; }
+    if (target.id === s.id && ITEMS[s.id].stack > 1) { const k = Math.min(s.n, ITEMS[s.id].stack - target.n); if (k <= 0) return false; target.n += k; s.n -= k; if (s.n <= 0) st.splice(si, 1); return true; }
+    dst.slots[di] = s; st.splice(si, 1); addToList(st, target); return true;
+  }
+
+  private extView(c: Client, p: PlayerState | undefined): ExtView | null {
+    const o = c.open; if (!o || !p) return null;
+    if (o.kind === 'cont' || o.kind === 'sack') {
+      const k = this.containers.get(o.id); if (!k) return null;
+      const r = o.kind === 'sack' ? k.items.length : k.revealed.get(c.pid) ?? 0;
+      let hidden = 0; const items = k.items.map((s, i) => { if (i < r) return s ? { ...s } : null; if (s) hidden++; return null; });
+      return { kind: o.kind, id: k.id, name: k.name, slots: k.items.length, items, hidden, searching: hidden > 0 };
+    }
+    if (o.kind === 'hold') {
+      const h = this.holds.get(o.id); const b = this.world.boats.get(o.id); if (!h || !b) return null;
+      return { kind: 'hold', id: o.id, name: `${BOATS[b.type].name} hold`, slots: h.length, items: h.map((s) => (s ? { ...s } : null)), hidden: 0, searching: false };
+    }
+    const st = c.profile!.stash; const value = totalValue(st);
+    return { kind: 'stash', id: 0, name: 'Homestead stash', slots: st.length + 1, items: [...st.map((s) => ({ ...s })), null], hidden: 0, searching: false, value, atRisk: Math.round(value * 0.3) };
+  }
+
+  private pushInv(c: Client): void {
+    c.invDirty = false;
+    if (!c.session) return;
+    const p = this.world.players.get(c.pid);
+    if (p) this.syncMagsToStacks(c, p);
+    const inv: InvView = { bag: c.inv.bag.map((s) => (s ? { ...s } : null)), eq: c.inv.eq.map((s) => (s ? { ...s } : null)), ext: this.extView(c, p), carriedValue: totalValue(c.inv.all()) };
+    this.send(c, { t: 'inv', inv });
+  }
+
+  // ───────────────────────── broadcast ─────────────────────────
   private broadcastRoster(): void {
-    const players = [...this.clients].filter((c) => c.pid).map((c) => ({ id: c.pid, name: c.name }));
-    for (const c of this.clients) if (c.pid) this.send(c, { t: 'roster', players });
+    const players = [...this.clients.values()].map((c) => ({ id: c.pid, name: c.name }));
+    for (const c of this.clients.values()) this.send(c, { t: 'roster', players });
+  }
+  private sendLoot(c: Client): void { this.send(c, { t: 'loot', list: this.lootViews() }); }
+  private broadcastLoot(): void {
+    this.lootDirty = false; this.lootSentTick = this.world.tick;
+    const list = this.lootViews();
+    for (const c of this.clients.values()) this.send(c, { t: 'loot', list });
   }
 
   private broadcastSnapshots(): void {
     const w = this.world;
-    const wpos = new Map<number, [number, number, number]>();
+    const wpos = new Map<number, Vec3>();
     for (const p of w.players.values()) wpos.set(p.id, playerWorldPos(p, w.boats));
     const r2 = INTEREST_RADIUS * INTEREST_RADIUS;
-    for (const c of this.clients) {
-      if (!c.pid) continue;
+    const events = this.events; this.events = [];
+    for (const c of this.clients.values()) {
+      if (!c.session) { c.priv = []; continue; }
       const me = w.players.get(c.pid); if (!me) continue;
       const mp = wpos.get(me.id)!;
       const players: PlayerState[] = [];
       for (const p of w.players.values()) {
         if (p.id === me.id) continue;
         const q = wpos.get(p.id)!; const dx = q[0] - mp[0], dz = q[2] - mp[2];
-        if (dx * dx + dz * dz <= r2) players.push(roundState(p));
+        if (dx * dx + dz * dz <= r2) players.push(publicState(p));
       }
       const boats = [];
       for (const b of w.boats.values()) {
@@ -228,12 +855,35 @@ export class GameServer {
         if (b.id === me.boat || b.owner === me.id) boats.push({ ...b, seats: [...b.seats] });
         else if (dx * dx + dz * dz <= r2) boats.push(roundState({ ...b, seats: [...b.seats] }));
       }
-      this.send(c, { t: 'snap', tick: w.tick, ack: c.lastSeq, you: { ...me }, players, boats });
+      const ev: GameEvent[] = [];
+      for (const e of events) { const dx = e.x - mp[0], dz = e.z - mp[2]; if (dx * dx + dz * dz <= r2) ev.push(e.ev); }
+      for (const e of c.priv) if (!ev.includes(e)) ev.push(e);
+      c.priv = [];
+      const act = c.action ? { kind: c.action.kind, p: Math.min(1, c.action.ticks / (UNLOAD_TIME * SIM_HZ)) } : null;
+      this.send(c, {
+        t: 'snap', tick: w.tick, ack: c.lastSeq, you: clonePlayer(me), players, boats,
+        ...(ev.length ? { ev } : {}), ...(act ? { act } : {}), ...(c.deadUntil ? { dead: Math.max(0, (c.deadUntil - w.tick) / SIM_HZ) } : {}),
+      });
     }
   }
+
+  // ───────────────────────── test / debug accessors ─────────────────────────
+  clientInventory(pid: number): Inventory | null { return this.clients.get(pid)?.inv ?? null; }
+  profileOf(pid: number): Profile | null { return this.clients.get(pid)?.profile ?? null; }
+  isHeld(pid: number): boolean { return !!this.clients.get(pid)?.heldUntil; }
+  queueLength(pid: number): number { return this.clients.get(pid)?.queue.length ?? 0; }
+  /** Directly open a container for a player (tests). */
+  debugOpen(pid: number, contId: number): void { const c = this.clients.get(pid); const p = this.world.players.get(pid); if (c && p) this.openExt(c, p, { kind: this.containers.get(contId)?.kind === 'sack' ? 'sack' : 'cont', id: contId }); }
+  debugInvOp(pid: number, op: InvOp): void { const c = this.clients.get(pid); if (c) this.onInvOp(c, op); }
+  debugCount(pid: number, id: string): number { const c = this.clients.get(pid); return c ? countIn(c.inv.bag, id) : 0; }
 }
 
-function attachHelper(p: PlayerState, b: import('../../shared/sim/types').BoatState): PlayerState {
+/** Remote view of a player: no private reserve counts. */
+function publicState(p: PlayerState): PlayerState {
+  return roundState({ ...p, res: {}, eq: [...p.eq], mags: [0, 0, 0] });
+}
+
+function attachHelper(p: PlayerState, b: BoatState): PlayerState {
   attachToBoat(p, b, 0, BOATS[b.type].deckY, 0, 0, 0, 0);
   return p;
 }
@@ -241,3 +891,4 @@ function attachHelper(p: PlayerState, b: import('../../shared/sim/types').BoatSt
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
+
