@@ -1,5 +1,6 @@
 {
   "name": "sea-extraction",
+  "productName": "Saltwake",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,11 +10,17 @@
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
     "dev:client": "vite --config client/vite.config.ts",
     "dev:server": "tsx watch server/src/index.ts",
-    "build": "vite build --config client/vite.config.ts && esbuild server/src/index.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs",
+    "build": "npm run build:client && npm run build:server",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "shot": "node tools/screenshot.mjs",
-    "electron": "electron .",
-    "dist:win": "npm run build && electron-builder --win --publish never"
+    "electron": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "build:client": "vite build --config client/vite.config.ts",
+    "build:server": "esbuild server/src/index.ts --bundle --platform=node --target=node20 --format=cjs --external:bufferutil --external:utf-8-validate --outfile=dist-server/server.cjs",
+    "server:dist": "node dist-server/server.cjs",
+    "icons": "node build/make-icon.mjs",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "pack:dir": "npm run build && electron-builder --dir --publish never"
   },
   "dependencies": {
     "postprocessing": "^6.39.6",
@@ -32,5 +39,76 @@
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
+  },
+  "author": {
+    "name": "Saltwake"
+  },
+  "homepage": "https://github.com/SlippinJimmy67/sea-extraction",
+  "build": {
+    "appId": "com.saltwake.game",
+    "productName": "Saltwake",
+    "copyright": "Copyright (c) 2026 Saltwake",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-client/**/*",
+      "dist-server/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json",
+      "!**/*.map",
+      "!node_modules/**/*"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "dist-server/**",
+      "electron/server-host.cjs"
+    ],
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "buildDependenciesFromSource": false,
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "Saltwake"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Saltwake",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "target": [
+        "dir"
+      ],
+      "category": "Game",
+      "executableName": "saltwake"
+    },
+    "publish": null
   }
 }
