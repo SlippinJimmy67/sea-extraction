@@ -45,6 +45,8 @@ export interface DebugJoin {
   at?: number[];
   /** [bots] A pirate patrol boat appears this many metres away, hunting you. */
   patrol?: number;
+  /** cave4: launch the boat at this world pose [x, z, yaw] (with start 'helm': you at its helm). */
+  boatAt?: number[];
   /** prog3 autotest presets (server/src/progDebug.ts): 'craft' | 'dockyard' | 'raid' | 'raided' | 'ward'. */
   prog?: string;
 }

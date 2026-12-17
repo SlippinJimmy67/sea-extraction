@@ -474,6 +474,7 @@ export class GameServer {
       const ns = homeSpawn(dbg.near); const a = sp.byaw + (c.pid % 4) * 1.3;
       bx = ns.bx + Math.sin(ns.byaw) * 30 + Math.cos(a) * 12; bz = ns.bz + Math.cos(ns.byaw) * 30 + Math.sin(a) * 12; byaw = a;
     }
+    if (Array.isArray(dbg?.boatAt) && dbg.boatAt.length === 3 && dbg.boatAt.every((v) => typeof v === 'number' && Number.isFinite(v))) { [bx, bz, byaw] = dbg.boatAt; boat = undefined; } // cave4
     if (!boat) {
       boat = createBoat(this.nextBoatId++, btype, bx, bz, byaw, w.time);
       boat.owner = c.pid; w.boats.set(boat.id, boat); c.homeBoat = boat.id;

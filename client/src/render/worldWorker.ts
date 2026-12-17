@@ -28,7 +28,7 @@ self.onmessage = (ev: MessageEvent<WorldJob>) => {
   const scatter: Record<string, ScatterItem[]> = {};
   ISLANDS.forEach((isl, i) => { if (i % job.parts === job.part) scatter[isl.id] = scatterForIsland(isl.id); });
   const transfer: ArrayBuffer[] = [];
-  for (const t of tiles) transfer.push(t.pos.buffer as ArrayBuffer, t.nor.buffer as ArrayBuffer, t.spl.buffer as ArrayBuffer, t.edge.buffer as ArrayBuffer);
+  for (const t of tiles) { transfer.push(t.pos.buffer as ArrayBuffer, t.nor.buffer as ArrayBuffer, t.spl.buffer as ArrayBuffer, t.edge.buffer as ArrayBuffer); if (t.hole) transfer.push(t.hole.buffer as ArrayBuffer); } // cave4: + hole
   const res: BuildResult = { phase: 'build', tiles, scatter, ms: performance.now() - t0 };
   (self as unknown as Worker).postMessage(res, transfer);
 };

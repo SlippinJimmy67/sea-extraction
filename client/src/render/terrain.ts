@@ -219,6 +219,11 @@ export function createTerrainMaterial(renderer?: THREE.WebGLRenderer): THREE.Mes
 // ───────────────────────── geometry ─────────────────────────
 interface Tile { meshes: THREE.Mesh[]; cx: number; cz: number; maxH: number; }
 
+/** cave4: any fine cell of the coarse quad is a cave opening. */
+function cutCell(hole: Uint8Array, m: number, i: number, j: number, step: number): boolean {
+  for (let q = j; q < Math.min(m, j + step); q++) for (let p = i; p < Math.min(m, i + step); p++) if (hole[q * m + p]) return true;
+  return false;
+}
 /** Meshes for one tile: shared vertex buffers, 4 index LODs (step 1,2,4,8) each with its own skirt ring. */
 function tileMeshes(d: TileData, mat: THREE.Material): Tile {
   const { n, edge } = d;
@@ -229,6 +234,7 @@ function tileMeshes(d: TileData, mat: THREE.Material): Tile {
     const idx: number[] = [];
     for (let j = 0; j < n - 1; j += step) for (let i = 0; i < n - 1; i += step) {
       const a = j * n + i, b = a + step, c = a + step * n, e = c + step;
+      if (d.hole && cutCell(d.hole, n - 1, i, j, step)) continue; // cave4
       if (((i / step) + (j / step)) % 2 === 0) idx.push(a, c, b, b, c, e); else idx.push(a, c, e, a, e, b);
     }
     for (let k = 0; k < edge.length; k += step) {

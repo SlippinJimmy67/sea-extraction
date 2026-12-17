@@ -2,7 +2,9 @@
  * OWNER: terrain worker.
  * Pure (three.js-free) terrain tile data generation, usable from a Web Worker.
  */
-import { ISLANDS, islandBlocks, sampleHeight, surfaceAt, SEABED, BLOCK } from '@shared/world';
+import { ISLANDS, islandBlocks, sampleTopHeight as sampleHeight, surfaceAt, SEABED, BLOCK } from '@shared/world'; // cave4: mesh the mountain surface, the cave mesh draws the carve
+import { CAVE_X0, CAVE_X1, CAVE_Z0, CAVE_Z1 } from '@shared/cave'; // cave4
+import { caveSkyOpen } from '@shared/sim/caveRoof'; // cave4
 
 export const TILE = BLOCK * 4; // 128 m
 
@@ -11,6 +13,8 @@ export interface TileData {
   pos: Float32Array; nor: Int8Array; spl: Uint8Array;
   /** perimeter vertex indices, in order (skirt vertex k = n*n + k) */
   edge: Uint32Array;
+  /** cave4: per cell ((n-1)^2), 1 = cut out (a cave opening shows through; the cave mesh draws its rim) */
+  hole?: Uint8Array;
 }
 
 /** Build one 128 m tile's vertex data at spacing `res` (+ a 3 m skirt ring). Null if entirely on the seabed. */
@@ -54,6 +58,23 @@ export function buildTileData(x0: number, z0: number, res: number): TileData | n
       }
     }
   }
+  // cave4: cells touching a cave opening are cut out of the terrain
+  let hole: Uint8Array | undefined;
+  if (x0 < CAVE_X1 && x0 + TILE > CAVE_X0 && z0 < CAVE_Z1 && z0 + TILE > CAVE_Z0) {
+    const open = new Uint8Array(n * n); let any = false;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = x0 + i * res, z = z0 + j * res;
+      if (x < CAVE_X0 || x > CAVE_X1 || z < CAVE_Z0 || z > CAVE_Z1) continue;
+      if (caveSkyOpen(x, z)) { open[j * n + i] = 1; any = true; }
+    }
+    if (any) {
+      hole = new Uint8Array((n - 1) * (n - 1));
+      for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
+        const a = j * n + i;
+        if (open[a] | open[a + 1] | open[a + n] | open[a + n + 1]) hole[j * (n - 1) + i] = 1;
+      }
+    }
+  }
   const edge: number[] = [];
   for (let i = 0; i < n - 1; i++) edge.push(i);
   for (let j = 0; j < n - 1; j++) edge.push(j * n + n - 1);
@@ -64,7 +85,7 @@ export function buildTileData(x0: number, z0: number, res: number): TileData | n
     pos[v * 3] = pos[src * 3]; pos[v * 3 + 1] = pos[src * 3 + 1] - 3; pos[v * 3 + 2] = pos[src * 3 + 2];
     for (let c = 0; c < 4; c++) { nor[v * 4 + c] = nor[src * 4 + c]; spl[v * 4 + c] = spl[src * 4 + c]; }
   });
-  return { x0, z0, res, n, maxH, pos, nor, spl, edge: new Uint32Array(edge) };
+  return { x0, z0, res, n, maxH, pos, nor, spl, edge: new Uint32Array(edge), hole };
 }
 
 /** All terrain tiles for the archipelago (world-aligned 128 m tiles; 1 m near land, 2-4 m in deeper water). */

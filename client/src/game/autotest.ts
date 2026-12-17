@@ -2,6 +2,7 @@
  * OWNER: gameplay worker. Scripted input runs for headless screenshots:
  *   ?autotest=walk|wade|crouch|boat|board|deck|aim|swim|shoot|loot|extract|inventory|dock|rig|fort|village
  *   feel3: shoot_pistol|shoot_revolver|shoot_shotgun|shoot_rifle|shoot_ar|scope|reload|death|ladder
+ *   cave4: ?autotest=cave_arch|cave_adit|cave_den|cave_sink, cave_at&at=x,y,z,yaw[&pitch=rad][&pirates=1] (any pose, held)
  *   prog3: ?autotest=craft|dockyard|skiff|raid|raided|ward (progression presets, server/src/progDebug.ts)
  * Combat / loot runs use debug kits and a strafing target dummy; `each` hooks keep the aim on the target.
  */
@@ -91,6 +92,10 @@ function lookAtOtherBoat(game: () => Game | null | undefined): void {
   const want = Math.atan2(best.x - g.myPos.x, best.z - g.myPos.z);
   let d = want - g.rig.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
   g.rig.yaw += d * 0.08; g.rig.pitch = -0.12;
+}
+/** cave4: hold the camera on a fixed heading / pitch (cave screenshots). */
+function holdView(game: () => Game | null | undefined, yaw: number, pitch: number): () => void {
+  return () => { const g = game(); if (g) { g.rig.yaw = yaw; g.rig.pitch = pitch; } };
 }
 /** [bots] Palm Cay pirates: island pose (world) ~26 m from the deckhand pair's spawn, facing them. */
 function cayPose(): number[] {
@@ -212,6 +217,32 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       debug: { start: 'water', boat: boat ?? 'raft' },
       steps: [{ dur: 0.5 }, { dur: 1.2, look: [1430, 0] }, { dur: 2.5, mz: 1 }],
     };
+    // cave4: The Hollow's caves (layout in shared/cave.ts)
+    case 'cave_arch': return { // skiff at the helm off the Sea Arch: motor in under the arch toward the lagoon
+      debug: { start: 'helm', boat: boat ?? 'skiff', boatAt: [30, 132, Math.PI] },
+      steps: [{ dur: 0.8 }, { dur: 5.5, mz: 0.8, each: holdView(game, Math.PI + 0.05, -0.05) }, { dur: 1.2, mz: 0.3, each: holdView(game, Math.PI + 0.1, 0.02) }],
+    };
+    case 'cave_adit': return { // the Mine Adit's portal on the east slope: walk in along the rails
+      debug: { at: [162, 18, 18.5, -Math.PI / 2 - 0.15], kit: ['smg', 'revolver', 'bandage'] },
+      steps: [{ dur: 0.8 }, { dur: 3.2, mz: 1, each: holdView(game, -Math.PI / 2 - 0.15, -0.05) }, { dur: 0.6 }],
+    };
+    case 'cave_den': return { // [bots] at the den gate with an SMG: the Quartermaster's gunners open up, you return fire
+      debug: { at: [27, 3.6, -27, Math.atan2(46 - 27, -44 + 27)], kit: ['ar', 'revolver', 'machete', 'bandage', 'vest_scrap'] },
+      steps: [
+        { dur: 0.6, slot: 0 }, { dur: 1.6, slot: 0, btn: BTN.AIM, each: track },
+        { dur: 0.5, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.4, btn: BTN.AIM, each: track, slot: 0 },
+        { dur: 0.3, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
+      ],
+    };
+    case 'cave_sink': return { // the Summit Sinkhole: walk off the rim and drop into the pool, looking up the light shaft
+      debug: { at: [4 + 7.5, 150, -23.3 + 3.2, Math.atan2(-7.5, -3.2)] },
+      steps: [{ dur: 0.6 }, { dur: 1.4, mz: 1, each: holdView(game, Math.atan2(-7.5, -3.2), -0.5) }, { dur: 2.4, each: holdView(game, Math.atan2(-7.5, -3.2), 0.55) }],
+    };
+    case 'cave_at': { // any pose: ?at=x,y,z,yaw[&pitch=rad]
+      const q = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+      const at = (q.get('at') ?? '-22,3,-4,0').split(',').map(Number); const pitch = Number(q.get('pitch') ?? 0);
+      return { debug: { at, kit: ['ar', 'revolver', 'bandage'], ...(q.get('boatAt') ? { boatAt: q.get('boatAt')!.split(',').map(Number), start: 'helm' as const, boat: boat ?? 'skiff' } : {}) }, steps: [{ dur: 1.0, each: holdView(game, at[3], pitch) }, { dur: 0.5, each: holdView(game, at[3], pitch) }] };
+    }
     // prog3: progression runs (debug presets in server/src/progDebug.ts)
     case 'craft': return { // homestead bench T2 with a rich stash: E → workbench, pick the Coachgun (blueprint learned), craft; ends mid-craft
       debug: { prog: 'craft' },

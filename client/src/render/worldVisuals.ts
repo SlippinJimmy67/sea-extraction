@@ -8,6 +8,7 @@ import { createTerrain } from './terrain';
 import { createVegetation, type VegetationSystem } from './vegetation';
 import { buildAllTiles } from './terrainData';
 import { createPois } from './pois';
+import { createCave } from './cave'; // cave4
 import { applyWeathering } from './weathering';
 import { getColliders, setScatter, type Collider, type ScatterItem } from '@shared/scatter';
 import { importHeightCache, warmHeightCache, ISLANDS } from '@shared/world';
@@ -17,6 +18,10 @@ export interface WorldVisuals {
   update(dt: number, camera: THREE.Camera): void;
   /** Solid collider cylinders (tree trunks, boulders) — same list the server uses. Filled once `ready` resolves. */
   colliders: Collider[];
+  /** cave4: 0 = outdoors .. 1 = deep in the Hollow's caves (for the environment's light / exposure). */
+  readonly caveFactor: number;
+  /** cave4: the cave's own draw calls / triangles / active point lights. */
+  caveStats(): { draws: number; tris: number; lights: number };
   /** Resolves when terrain + vegetation are built (worker finished). */
   ready: Promise<void>;
 }
@@ -43,18 +48,21 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
   scene.add(terrain.group);
   let veg: VegetationSystem | null = null;
   const pois = createPois(); scene.add(pois.group);
+  const cave = createCave(); scene.add(cave.group); // cave4
   let boatScan = 0; const weathered = new WeakSet<THREE.Object3D>();
   const out: WorldVisuals = {
     colliders: [],
     ready: Promise.resolve(),
+    get caveFactor() { return cave.caveFactor; }, // cave4
+    caveStats: () => cave.stats(), // cave4
     update(dt, camera) {
-      terrain.update(camera); veg?.update(dt, camera); pois.update(dt, camera);
+      terrain.update(camera); veg?.update(dt, camera); pois.update(dt, camera); cave.update(dt, camera); // cave4
       // boats join the shared weathering (waterline grime, streaks, chipped paint): docs/STYLE.md §5
       boatScan -= dt;
       if (boatScan <= 0) {
         boatScan = 1.5;
         for (const o of scene.children) {
-          if (o.name === 'pois' || o.name === 'vegetation' || o.name === 'ocean') continue;
+          if (o.name === 'pois' || o.name === 'vegetation' || o.name === 'ocean' || o.name === 'cave') continue;
           o.traverse((b) => {
             if (!/^boat_/.test(b.name) || weathered.has(b)) return;
             weathered.add(b);
@@ -62,7 +70,7 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
           });
         }
       }
-      if (STATS && veg && performance.now() - statT > 1500) { statT = performance.now(); console.info('[world stats]', JSON.stringify(worldStats(scene))); }
+      if (STATS && veg && performance.now() - statT > 1500) { statT = performance.now(); console.info('[world stats]', JSON.stringify(worldStats(scene)), 'cave', JSON.stringify(cave.stats())); }
     },
   };
   const finish = (tiles: Parameters<typeof terrain.addTiles>[0]) => {
@@ -101,7 +109,7 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
       warmHeightCache(); finish(buildAllTiles());
     } finally { workers.forEach((w) => w.terminate()); }
   })();
-  out.ready = Promise.all([built, pois.ready.catch((e) => console.warn('[pois] build failed', e))]).then(() => {
+  out.ready = Promise.all([built, pois.ready.catch((e) => console.warn('[pois] build failed', e)), cave.ready.catch((e) => console.warn('[cave] build failed', e))]).then(() => {
     (window as unknown as { __worldReady?: boolean }).__worldReady = true;
     console.info(`[world] ready (with locations) in ${(performance.now() - t0).toFixed(0)} ms`);
   });

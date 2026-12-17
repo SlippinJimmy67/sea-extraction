@@ -44,6 +44,8 @@ export interface Environment {
   readonly underwater: boolean;
   /** The key light, in case gameplay wants to tweak it. */
   sun: THREE.DirectionalLight;
+  /** cave4: 0 = outdoors .. 1 = deep in the Hollow's caves: dims sky fill / sun / sky reflections, lifts exposure, thins the haze. */
+  setCave(k: number): void;
   /** True while the WebGL context is lost (driver reset, GPU switch, TDR). Rendering is skipped meanwhile. */
   readonly contextLost: boolean;
 }
@@ -155,6 +157,8 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   let currentCam: THREE.Camera | null = null;
   const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, quality);
 
+  // cave4: underground light (setCave)
+  let caveK = 0; const caveBase = { sun: 0, hemi: 0, env: 0.9 };
   function applyTimeOfDay() {
     sunFromTod(tod, sunDir);
     setAtmosphereForSun(atmo, sunDir);
@@ -168,6 +172,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     hemi.groundColor.setRGB(0.48, 0.38, 0.24).multiplyScalar(0.35 + 0.65 * day);
     // stronger sky/bounce fill (STYLE.md §1): sun-shadowed courtyards and jungle floor stay readable, not near-black
     hemi.intensity = 0.5 + 1.6 * day;
+    caveBase.sun = sun.intensity; caveBase.hemi = hemi.intensity; applyCave(); // cave4
     // reflection cube + PMREM: only rebuilt when the sun moved noticeably (setTimeOfDay may be called every frame)
     if (envRT && lastEnvSun.angleTo(sunDir) < 0.008) return;
     lastEnvSun.copy(sunDir);
@@ -175,7 +180,16 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     if (envRT) envRT.dispose();
     envRT = pmrem.fromCubemap(cubeRT.texture);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.6 + 0.3 * day;
+    scene.environmentIntensity = caveBase.env = 0.6 + 0.3 * day; // cave4
+    applyCave();
+  }
+  function applyCave() {
+    sun.intensity = caveBase.sun * (1 - 0.6 * caveK);
+    hemi.intensity = caveBase.hemi * (1 - 0.9 * caveK);
+    scene.environmentIntensity = caveBase.env * (1 - 0.85 * caveK);
+    const U = post.atmosphere.uniforms;
+    U.get('uExposure')!.value = 0.92 * (1 + 0.55 * caveK);
+    U.get('uFogDensity')!.value = 0.0003 * (1 - caveK);
   }
 
   function applyQuality() {
@@ -308,6 +322,10 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     },
     setQuality(q) { if (q !== quality) { quality = q; applyQuality(); } },
     setTimeOfDay(v) { tod = THREE.MathUtils.clamp(v, 0, 1); applyTimeOfDay(); },
+    setCave(k) { // cave4
+      k = THREE.MathUtils.clamp(k, 0, 1); if (Math.abs(k - caveK) < 0.002) return;
+      caveK = k; applyCave();
+    },
   };
   return env;
 }

@@ -218,7 +218,7 @@ renderer.setAnimationLoop((now) => {
   controls?.update();
   avatarLab?.update(dt);
   const t = game ? game.waveTime : elapsed;
-  env.update(dt, t, camera); world.update(dt, camera);
+  env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
   env.render(camera);
   audio.update(dt, camera, game);
   if (firstFrame && booted) {
