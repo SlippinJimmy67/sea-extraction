@@ -2,6 +2,7 @@
  * OWNER: progression worker (round 3). Radio board (E at the radio by your shack): the starter contract chain and
  * today's three dailies with progress and rewards, plus your base (parts, raid cooldown) and raid log.
  */
+import { audio } from '../audio/audio'; // polish5: panel sounds
 import { ITEMS } from '@shared/items';
 import { STARTER, type ProgView } from '@shared/progression';
 import { BASE_PARTS, BASE_PART_NAME } from '@shared/crafting';
@@ -31,8 +32,8 @@ export class RadioUI {
     this.detail = el('div', 'pg-detail', main);
     el('div', 'pg-help', box, '<span><b>Esc</b> close</span><span>Finished contracts: <b>Claim</b> to move the reward into your stash</span>');
   }
-  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); }
-  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.onClose(); }
+  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); audio.uiSfx('open'); }
+  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); audio.uiSfx('close'); this.onClose(); }
   set(v: ProgView | null): void { this.view = v; if (this.isOpen) this.render(); }
 
   private render(): void {

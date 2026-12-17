@@ -227,6 +227,8 @@ class CharacterAvatar implements Avatar {
     let a = this.actions.get(id);
     if (!a && this.mixer && this.model) {
       const c = this.model.clip(name); if (!c) return null;
+      // polish5: never let a clip scale bones (a death clip with scale keys squashes the body into a blob).
+      if (c.tracks.some((t) => t.name.endsWith('.scale'))) c.tracks = c.tracks.filter((t) => !t.name.endsWith('.scale'));
       a = this.mixer.clipAction(part ? subClip(c, part, upperBones(this.model.root)) : c);
       this.actions.set(id, a);
     }

@@ -127,6 +127,7 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   });
   game.rig.settings = { sensitivity: settings.sensitivity, fov: settings.fov, invertY: settings.invertY };
   hud.show(true);
+  audio.setMusic(scripted ? 'off' : 'game'); // polish5
   window.__game = game;
   if (input instanceof KeyboardMouseInput && !debugCam) input.requestLock();
 }
@@ -135,7 +136,7 @@ function leaveGame(showMenu = true): void {
   if (game) { game.dispose(); game = null; window.__game = null; }
   input?.dispose(); input = null;
   hud.show(false); hud.setBanner(null);
-  if (showMenu) { menu.show(true); menuCam = true; }
+  if (showMenu) { menu.show(true); menuCam = true; audio.setMusic('menu'); } // polish5
 }
 
 canvas.addEventListener('click', () => {
@@ -184,7 +185,7 @@ function enterMode(): void {
     startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
     if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
   } else {
-    menu.show(true);
+    menu.show(true); audio.setMusic('menu'); // polish5
   }
   booted = true;
 }

@@ -10,9 +10,17 @@ import type { HitKind } from '@shared/sim/hitscan';
 const MAX_PARTICLES = 1400;
 
 /** Soft round sprite + star flash textures drawn once on a canvas. */
-function makeTex(kind: 'soft' | 'flash'): THREE.Texture {
+function makeTex(kind: 'soft' | 'flash' | 'wisp'): THREE.Texture {
   const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d')!;
-  if (kind === 'soft') {
+  if (kind === 'wisp') {
+    // polish5: torn, uneven smoke flake (several offset soft lobes, low alpha core), never a clean disc.
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + Math.random() * 0.6, r = 6 + Math.random() * 9;
+      const x = 32 + Math.cos(a) * r, y = 32 + Math.sin(a) * r, rad = 9 + Math.random() * 8;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad); gr.addColorStop(0, 'rgba(255,255,255,0.32)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    }
+  } else if (kind === 'soft') {
     const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
   } else {
@@ -53,8 +61,11 @@ class Particles {
       vertexShader: /* glsl */`
         attribute float size; attribute float alpha; attribute vec3 color;
         varying float vA; varying vec3 vC; uniform float scale;
-        void main() { vA = alpha; vC = color; vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = size * scale / max(0.1, -mv.z); gl_Position = projectionMatrix * mv; }`,
+        void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          // polish5: particles thin out within ~2 m of the camera and never grow past ~140 px, so a puff at the
+          // muzzle can't paint a disc over the target.
+          vA = alpha * smoothstep(0.5, 2.2, -mv.z); vC = color;
+          gl_PointSize = min(140.0, size * scale / max(0.1, -mv.z)); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: /* glsl */`
         uniform sampler2D map; varying float vA; varying vec3 vC;
         void main() { vec4 t = texture2D(map, gl_PointCoord); float a = t.a * vA; if (a < 0.01) discard; gl_FragColor = vec4(vC * t.rgb, a); }`,
@@ -124,13 +135,14 @@ interface Bolt { mesh: THREE.Mesh; x: number; y: number; z: number; vx: number; 
 interface Decal { mesh: THREE.Mesh; life: number; }
 
 const C = (hex: number) => new THREE.Color(hex);
-const SAND = C(0xc9b48a), SAND_D = C(0x9c8762), WOOD = C(0x7a5a3a), WOOD_L = C(0xb08a5e), WATER = C(0xe8f2f2), BLOOD = C(0x6e0f0c), BLOOD_L = C(0x9a1c14), SPARK = C(0xffc070), ROCK = C(0x8d8478), SMOKE = C(0xb9b4aa);
+const SAND = C(0xc9b48a), SAND_D = C(0x9c8762), WOOD = C(0x7a5a3a), WOOD_L = C(0xb08a5e), WATER = C(0xe8f2f2), BLOOD = C(0x6e0f0c), BLOOD_L = C(0x9a1c14), SPARK = C(0xffc070), ROCK = C(0x8d8478), SMOKE = C(0xb9b4aa), SMOKE_DIM = C(0x8f8b84), FLASH = C(0xffd9a0); // polish5: SMOKE_DIM / FLASH
 
 export class CombatFx {
   readonly root = new THREE.Group();
   private soft = makeTex('soft');
   private flashTex = makeTex('flash');
   private dust = new Particles(this.soft, false);
+  private smoke = new Particles(makeTex('wisp'), false); // polish5
   private glow = new Particles(this.soft, true);
   private tracers: Tracer[] = [];
   private bolts: Bolt[] = [];
@@ -152,7 +164,7 @@ export class CombatFx {
   private smokeT = 0;
 
   constructor(private camera: THREE.Camera) {
-    this.root.add(this.dust.points, this.glow.points, this.light);
+    this.root.add(this.dust.points, this.smoke.points, this.glow.points, this.light);
     const tg = new THREE.PlaneGeometry(1, 1); tg.translate(0, 0.5, 0);
     for (let i = 0; i < 40; i++) {
       const m = new THREE.Mesh(tg, this.tracerMat); m.visible = false; m.frustumCulled = false; this.root.add(m);
@@ -186,13 +198,14 @@ export class CombatFx {
     (f.s.material as THREE.SpriteMaterial).rotation = Math.random() * Math.PI;
     this.light.position.copy(pos).addScaledVector(dir, 0.3);
     this.light.intensity = 26 * big; this.lightT = 0.06;
-    // Smoke: a fast puff out along the barrel, then a lazy curl rising off the muzzle.
+    // polish5: a hot additive core on top of the star (reads as a flash, not a sprite), then three short, dim smoke
+    // flakes pushed out along the barrel. Particles fade out near the camera (shader), so nothing covers the target.
     const r = () => Math.random() - 0.5;
-    for (let i = 0; i < 4; i++) {
-      const sp = 1.5 + Math.random() * 2.5 * big;
-      this.dust.emit(pos.x + dir.x * 0.05, pos.y + dir.y * 0.05, pos.z + dir.z * 0.05, dir.x * sp + r() * 0.3, dir.y * sp + 0.15 + r() * 0.2, dir.z * sp + r() * 0.3, SMOKE, 0.06 + 0.04 * big, 0.6 + Math.random() * 0.5, { drag: 5, grow: 0.45 * big, alpha: 0.32 });
+    this.glow.emit(pos.x + dir.x * 0.06, pos.y + dir.y * 0.06, pos.z + dir.z * 0.06, 0, 0, 0, FLASH, 0.07 * big, 0.045, { alpha: 0.9 });
+    for (let i = 0; i < 3; i++) {
+      const sp = 1.2 + Math.random() * 1.6 * big;
+      this.smoke.emit(pos.x + dir.x * 0.08, pos.y + dir.y * 0.08, pos.z + dir.z * 0.08, dir.x * sp + r() * 0.25, dir.y * sp + 0.12 + r() * 0.15, dir.z * sp + r() * 0.25, SMOKE_DIM, 0.035 + 0.02 * big, 0.28 + Math.random() * 0.2, { drag: 6, grow: 0.3 * big, alpha: 0.16 });
     }
-    for (let i = 0; i < 2; i++) this.dust.emit(pos.x, pos.y, pos.z, r() * 0.08, 0.25 + Math.random() * 0.2, r() * 0.08, SMOKE, 0.04, 1.4 + Math.random(), { drag: 0.8, grow: 0.12, alpha: 0.18 });
     this.smokeT = Math.min(3, this.smokeT + 0.25 * big);
   }
 
@@ -200,7 +213,7 @@ export class CombatFx {
   barrelSmoke(pos: THREE.Vector3, dt: number): void {
     if (this.smokeT <= 0.6) { this.smokeT = Math.max(0, this.smokeT - dt); return; }
     this.smokeT = Math.max(0, this.smokeT - dt * 0.6);
-    if (Math.random() < dt * 14 * Math.min(1, this.smokeT - 0.6)) this.dust.emit(pos.x, pos.y, pos.z, (Math.random() - 0.5) * 0.05, 0.3 + Math.random() * 0.15, (Math.random() - 0.5) * 0.05, SMOKE, 0.03, 1.6, { drag: 0.6, grow: 0.1, alpha: 0.14 });
+    if (Math.random() < dt * 14 * Math.min(1, this.smokeT - 0.6)) this.smoke.emit(pos.x, pos.y, pos.z, (Math.random() - 0.5) * 0.05, 0.3 + Math.random() * 0.15, (Math.random() - 0.5) * 0.05, SMOKE_DIM, 0.03, 1.4, { drag: 0.6, grow: 0.1, alpha: 0.1 }); // polish5: dimmer wisps
   }
 
   /** Eject a spent case from `pos` toward `dir` (right/up of the gun), inheriting the shooter's velocity. */
@@ -315,7 +328,7 @@ export class CombatFx {
   }
 
   update(dt: number): void {
-    this.dust.update(dt); this.glow.update(dt); this.updateShells(dt);
+    this.dust.update(dt); this.smoke.update(dt); this.glow.update(dt); this.updateShells(dt);
     if (this.lightT > 0) { this.lightT -= dt; if (this.lightT <= 0) this.light.intensity = 0; else this.light.intensity *= 0.6; }
     for (const f of this.flashes) if (f.t > 0) { f.t -= dt; if (f.t <= 0) f.s.visible = false; }
     const cam = this.camera.position;

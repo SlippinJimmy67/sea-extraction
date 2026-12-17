@@ -57,6 +57,9 @@ export class LootView {
       }
       p.view = v;
       p.obj.position.set(v.x, v.y, v.z); p.obj.rotation.y = v.yaw;
+      // polish5: a dropped gear sack sits beside the body (not on top of it), and sacks dropped on the same spot
+      // (a target dummy dying again and again) fan out instead of merging into one lumpy blob.
+      if (v.kind === 'sack' && v.y > 0.3) { const a = v.id * 2.399; p.obj.position.x += Math.cos(a) * 0.75; p.obj.position.z += Math.sin(a) * 0.75; }
       if (p.empty !== v.empty) { p.empty = v.empty; this.applyEmpty(p); }
     }
   }

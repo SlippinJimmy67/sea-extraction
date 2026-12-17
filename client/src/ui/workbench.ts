@@ -3,6 +3,7 @@
  * listed with exactly what is missing (blueprint, bench tier, materials), costs against your stash, the craft
  * button and the running job's progress. Requests go to the server (`prog` craft op); it validates everything.
  */
+import { audio } from '../audio/audio'; // polish5: panel sounds
 import { ITEMS, RARITY_COLOR, weaponOf } from '@shared/items';
 import { RECIPES, missingFor, BENCH_NAME, BASE_PART_NAME, type Recipe, type RecipeCat } from '@shared/crafting';
 import type { ProgView } from '@shared/progression';
@@ -49,15 +50,15 @@ export class WorkbenchUI {
     const top = el('div', 'pg-top', box);
     el('h1', '', top, 'Workbench'); this.sub = el('span', 'sub', top); this.right = el('span', 'right', top);
     this.tabs = el('div', 'pg-tabs', box);
-    for (const t of TABS) { const b = el('button', '', this.tabs, t.label); b.dataset.cat = t.cat; b.onclick = () => { this.tab = t.cat; this.sel = RECIPES.find((r) => r.cat === t.cat)?.id ?? ''; this.render(); }; }
+    for (const t of TABS) { const b = el('button', '', this.tabs, t.label); b.dataset.cat = t.cat; b.onclick = () => { audio.uiSfx('tab'); this.tab = t.cat; this.sel = RECIPES.find((r) => r.cat === t.cat)?.id ?? ''; this.render(); }; }
     const main = el('div', 'pg-main', box);
     this.list = el('div', 'pg-list', main); this.detail = el('div', 'pg-detail', main);
     el('div', 'pg-help', box, '<span><b>Click</b> select</span><span><b>Enter</b> craft</span><span><b>Esc</b> close</span><span>Uses materials from your stash</span>');
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); }
-  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.onClose(); }
+  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); audio.uiSfx('open'); }
+  close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); audio.uiSfx('close'); this.onClose(); }
   set(v: ProgView | null): void { this.view = v; this.recv = this.clock(); if (this.isOpen) this.render(); }
   /** Seconds clock for the job countdown (the net's server clock, so it tracks the sim rather than wall time). */
   clock: () => number = () => performance.now() / 1000;
@@ -67,7 +68,7 @@ export class WorkbenchUI {
   key(code: string): boolean { if (code === 'Enter') { this.craft(); return true; } return false; }
   select(id: string): void { const r = RECIPES.find((x) => x.id === id); if (r) { this.tab = r.cat; this.sel = id; if (this.isOpen) this.render(); } }
 
-  private craft(): void { const v = this.view; const r = RECIPES.find((x) => x.id === this.sel); if (!v || !r || v.job) return; if (!this.missing(r).length) this.onCraft(r.id); }
+  private craft(): void { const v = this.view; const r = RECIPES.find((x) => x.id === this.sel); if (!v || !r || v.job) return; if (!this.missing(r).length) { audio.uiSfx('craft'); this.onCraft(r.id); } }
   private stash() { const have = this.view?.have ?? {}; return Object.entries(have).map(([id, n]) => ({ id, n })); }
   private missing(r: Recipe): string[] { const v = this.view; if (!v) return ['…']; return missingFor(r, this.stash(), { bench: v.bench, learned: v.learned, base: v.base }); }
 
