@@ -95,6 +95,7 @@ interface Client {
   invDirty: boolean;
   priv: GameEvent[];
   trip: ItemStack[];
+  applied: number;
   npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[] } | null;
   /** Debug kit given on (re)spawn. */
   kit: string[] | null;
@@ -221,7 +222,7 @@ export class GameServer {
       while (n < want && c.queue.length && c.credit >= 1) {
         const cmd = c.queue.shift()!;
         this.applyOne(c, p, cmd);
-        c.credit -= 1; n++;
+        c.credit -= 1; n++; c.applied++;
       }
       if (n === 0) {
         c.idleTicks++;
@@ -399,7 +400,7 @@ export class GameServer {
   private newClient(pid: number, name: string, profile: Profile | null): Client {
     return {
       session: null, pid, profile, name, queue: [], lastSeq: 0, lastQueued: 0, credit: CREDIT_CAP, idleTicks: 0, homeBoat: 0, heldUntil: 0,
-      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, priv: [], trip: [], npc: null, kit: null,
+      inv: new Inventory(), open: null, nextReveal: 0, action: null, deadUntil: 0, invDirty: true, priv: [], trip: [], applied: 0, npc: null, kit: null,
     };
   }
 
@@ -411,11 +412,12 @@ export class GameServer {
     w.players.set(c.pid, p);
     // Loadout
     c.inv.clear();
-    if (c.kit) this.giveKit(c, c.kit);
+    const kit = c.kit; c.kit = null; // debug kits only apply to the first spawn
+    if (kit) this.giveKit(c, kit);
     else if (fresh) for (const s of NEW_PLAYER_KIT) c.inv.give({ ...s });
     this.syncEqToPlayer(c, p);
     const ammoFor = (slot: number) => { const wpn = weaponOf(p.eq[slot]); return wpn ? wpn.mag : 0; };
-    if (c.kit) for (let i = 0; i < 3; i++) p.mags[i] = ammoFor(i);
+    if (kit) for (let i = 0; i < 3; i++) p.mags[i] = ammoFor(i);
     p.slot = p.eq[0] ? 0 : p.eq[1] ? 1 : p.eq[2] ? 2 : 1;
 
     // Boat: keep a home boat near the mooring, else launch a fresh raft.
@@ -871,6 +873,7 @@ export class GameServer {
   clientInventory(pid: number): Inventory | null { return this.clients.get(pid)?.inv ?? null; }
   profileOf(pid: number): Profile | null { return this.clients.get(pid)?.profile ?? null; }
   isHeld(pid: number): boolean { return !!this.clients.get(pid)?.heldUntil; }
+  appliedCount(pid: number): number { return this.clients.get(pid)?.applied ?? 0; }
   queueLength(pid: number): number { return this.clients.get(pid)?.queue.length ?? 0; }
   /** Directly open a container for a player (tests). */
   debugOpen(pid: number, contId: number): void { const c = this.clients.get(pid); const p = this.world.players.get(pid); if (c && p) this.openExt(c, p, { kind: this.containers.get(contId)?.kind === 'sack' ? 'sack' : 'cont', id: contId }); }

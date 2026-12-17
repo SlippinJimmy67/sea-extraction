@@ -47,6 +47,8 @@ export class FileStore implements PlayerStore {
   save(p: Profile): void {
     if (p.token) this.tokens.set(p.token, p.id);
     this.pending.set(p.id, structuredClone(p));
+    this.ver.set(p.id, (this.ver.get(p.id) ?? 0) + 1);
+    this.pendingVer.set(p.id, this.ver.get(p.id)!);
     void this.flush();
   }
 
@@ -58,22 +60,41 @@ export class FileStore implements PlayerStore {
       while (this.pending.size) {
         const [id, p] = this.pending.entries().next().value as [string, Profile];
         this.pending.delete(id);
-        const target = this.file(id); const tmp = `${target}.${process.pid}.tmp`;
+        const myVer = this.pendingVer.get(id) ?? 0;
+        this.inflight = p; this.inflightVer = myVer;
+        const target = this.file(id); const tmp = `${target}.${process.pid}.${this.seq++}.tmp`;
         try {
           const fh = await fs.promises.open(tmp, 'w');
           try { await fh.writeFile(JSON.stringify(p, null, 2)); await fh.sync(); } finally { await fh.close(); }
-          await fs.promises.rename(tmp, target);
-        } catch (e) { console.error(`[persist] failed to save ${id}:`, e); }
+          // flushSync may have written a newer version meanwhile: never let an older async write land on top.
+          if ((this.written.get(id) ?? -1) > myVer) { await fs.promises.unlink(tmp).catch(() => {}); }
+          else { await fs.promises.rename(tmp, target); this.written.set(id, myVer); }
+        } catch (e) { if (!this.closed) console.error(`[persist] failed to save ${id}:`, e); }
+        this.inflight = null;
       }
     } finally { this.writing = false; }
   }
+  private inflight: Profile | null = null;
+  private inflightVer = 0;
+  private ver = new Map<string, number>();
+  private pendingVer = new Map<string, number>();
+  private written = new Map<string, number>();
+  private seq = 0;
+  private closed = false;
 
   /** Synchronous flush for shutdown. */
   flushSync(): void {
-    for (const [id, p] of this.pending) {
-      const target = this.file(id); const tmp = `${target}.${process.pid}.tmp`;
+    // An async write may be mid-flight: write its profile too (unless a newer one is pending), with unique tmp names.
+    const all = new Map<string, [Profile, number]>();
+    if (this.inflight) all.set(this.inflight.id, [this.inflight, this.inflightVer]);
+    for (const [id, p] of this.pending) all.set(id, [p, this.pendingVer.get(id) ?? 0]);
+    for (const [id, [p, v]] of all) {
+      const target = this.file(id); const tmp = `${target}.${process.pid}.${this.seq++}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(p, null, 2)); fs.renameSync(tmp, target);
+      this.written.set(id, v + 0.5); // newer than the in-flight write of version v
     }
     this.pending.clear();
   }
+  /** Flush and stop logging late async failures (shutdown). */
+  close(): void { this.flushSync(); this.closed = true; }
 }

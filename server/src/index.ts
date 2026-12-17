@@ -41,7 +41,7 @@ export function startServer(opts: { port: number; dataDir: string; debug?: boole
   });
   game.start();
   console.log(`[saltwake] server listening on :${opts.port} (data: ${opts.dataDir})`);
-  const shutdown = () => { game.stop(); store.flushSync(); wss.close(); process.exit(0); };
+  const shutdown = () => { game.stop(); store.close(); wss.close(); process.exit(0); };
   process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
   return { game, wss, store };
 }
