@@ -134,6 +134,8 @@ export class ProgressionServer {
     this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
   }
 
+  /** The stash changed (inventory moves at the stash): refresh counts shown at the bench / dockyard. */
+  stashTouched(pid: number): void { this.viewDirty.add(pid); }
   onSearch(pid: number, island: string): void { this.event(pid, { k: 'search', island }); }
 
   /** Boat launched at the mooring for this profile (spawn). */
@@ -408,6 +410,7 @@ export class ProgressionServer {
       freeSkiff: this.freeSkiff(prog), base: { ...prog.base }, raidLog: prog.raidLog.slice(-12), contracts,
       job: j ? { recipe: j.recipe.id, t: Math.max(0, (j.done - this.h.tick()) / SIM_HZ), total: j.total } : null,
       next: this.nextUnlock(prof), bestTrip: prog.bestTrip, cooldown: Math.ceil(this.raids.cooldownLeft(prof.home, prof)),
+      have: Object.fromEntries([...new Set(prof.stash.map((s) => s.id))].map((id) => [id, countList(prof.stash, id)])), stashValue: totalValue(prof.stash),
     };
   }
 

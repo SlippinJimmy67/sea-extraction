@@ -812,6 +812,7 @@ export class GameServer {
       this.syncEqToPlayer(c, p);
       if (c.open?.kind === 'cont' || c.open?.kind === 'sack') this.lootDirty = true;
       if (c.open?.kind === 'stash' || (op.k === 'move' && (op.from.c === 'ext' || op.to?.c === 'ext'))) { if (c.profile) this.opts.store.save(c.profile); }
+      if (c.open?.kind === 'stash') this.prog.stashTouched(c.pid); // prog3
     }
     c.invDirty = true;
   }

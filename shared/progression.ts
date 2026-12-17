@@ -333,6 +333,9 @@ export interface ProgView {
   next: { label: string; have: number; need: number; item: string } | null;
   bestTrip: number;
   cooldown: number;
+  /** Stash counts per item id (bench / dockyard cost display). */
+  have: Record<string, number>;
+  stashValue: number;
 }
 
 export type ProgEvent =

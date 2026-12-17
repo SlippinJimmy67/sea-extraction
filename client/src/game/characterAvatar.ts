@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { loadAsset, type LoadedModel } from '../assets/loader';
 import { MANIFEST, type AssetKey, type WeaponMeta } from '../assets/manifest';
 import { weaponOf } from '@shared/items';
+import { decorateWeapon } from './weaponMods'; // prog3
 import type { PlayerMode } from '@shared/sim/types';
 import { PlaceholderAvatar, AVATAR_STYLES, type AvatarState } from './avatar';
 
@@ -279,6 +280,7 @@ class CharacterAvatar implements Avatar {
       if (this.disposed) return;
       const meta = (MANIFEST[key].meta?.type === 'weapon' ? MANIFEST[key].meta : null) as WeaponMeta | null;
       const obj = w.root; obj.scale.setScalar(this.calib!.gripScale);
+      decorateWeapon(obj, id, w.markers.muzzle ?? null); // prog3: crafted mod attachments
       const muzzle = w.markers.muzzle ?? null; const support = w.markers.support ?? null;
       this.weapons.set(id, { obj, muzzle, support, meta });
       if (this.weaponId === id && this.hand) this.hand.add(obj);
