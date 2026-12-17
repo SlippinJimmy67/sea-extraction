@@ -261,6 +261,12 @@ export class ProgressionServer {
         this.afterBoatChange(pid, prof);
         return;
       }
+      case 'claim': {
+        if (this.stationAt(pid) !== 'radio') return err('Claim rewards at your radio board');
+        if (typeof op.id !== 'string') return;
+        this.claim(pid, prof, op.id);
+        return;
+      }
       case 'freeSkiff': {
         if (this.stationAt(pid) !== 'dockyard') return err('Stand at your dockyard');
         if (!this.freeSkiff(prof.prog)) return err('No free skiff today');
@@ -402,25 +408,33 @@ export class ProgressionServer {
   private rollDaily(prof: Profile): void {
     const prog = prof.prog!; const day = dayKey(this.now());
     if (prog.daily.day === day) return;
+    // Yesterday's finished-but-unclaimed dailies keep their reward waiting at the radio board.
+    for (const c of prog.daily.list) {
+      const d = CONTRACT_BY_ID.get(c.id);
+      if (c.done && !c.claimed && d) prog.claims.push({ id: `${prog.daily.day}:${c.id}`, title: d.title, reward: d.reward.map((r) => ({ ...r })) });
+    }
     prog.daily = { day, list: dailyFor(day, prof.id).map((id) => ({ id, prog: 0, done: false, claimed: false })) };
   }
 
-  /** Feed a gameplay event into the starter chain + dailies; completed contracts pay straight into the stash. */
+  /**
+   * Feed a gameplay event into the starter chain + dailies. A completed contract's reward waits at the radio board
+   * until claimed there (the chain moves on to its next step right away).
+   */
   event(pid: number, e: ContractEvent): void {
     const prof = this.h.profileOf(pid); if (!prof?.prog) return;
     const prog = prof.prog; let changed = false;
     this.rollDaily(prof);
-    const pay = (title: string, reward: ItemStack[]) => {
-      for (const s of reward) addToList(prof.stash, { ...s });
-      this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward });
-      this.h.stashChanged(pid);
-    };
+    const ready = (title: string, reward: ItemStack[]) => this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward, ready: true });
     const step = STARTER[prog.chain];
     if (step) {
       const n = step.count(e, prof.home);
       if (n > 0) {
         prog.chainProg += n; changed = true;
-        if (prog.chainProg >= step.goal) { prog.chain++; prog.chainProg = 0; pay(step.title, step.reward); }
+        if (prog.chainProg >= step.goal) {
+          prog.chain++; prog.chainProg = 0;
+          prog.claims.push({ id: step.id, title: contractText(step.title, prof.home), reward: step.reward.map((r) => ({ ...r })) });
+          ready(step.title, step.reward);
+        }
       }
     }
     for (const c of prog.daily.list) {
@@ -428,9 +442,25 @@ export class ProgressionServer {
       const def = CONTRACT_BY_ID.get(c.id); if (!def) continue;
       const n = def.count(e, prof.home); if (n <= 0) continue;
       c.prog = Math.min(def.goal, c.prog + n); changed = true;
-      if (c.prog >= def.goal) { c.done = true; c.claimed = true; pay(def.title, def.reward); }
+      if (c.prog >= def.goal) { c.done = true; c.claimed = false; ready(def.title, def.reward); }
     }
     if (changed) { this.h.save(prof); this.viewDirty.add(pid); }
+  }
+
+  /** Radio board "Claim": pay a completed contract's reward into the stash. */
+  private claim(pid: number, prof: Profile, id: string): void {
+    const prog = prof.prog!;
+    let title = ''; let reward: ItemStack[] | null = null;
+    const ci = prog.claims.findIndex((c) => c.id === id);
+    if (ci >= 0) { ({ title, reward } = prog.claims[ci]); prog.claims.splice(ci, 1); }
+    else {
+      const c = prog.daily.list.find((x) => x.id === id && x.done && !x.claimed); const d = c && CONTRACT_BY_ID.get(c.id);
+      if (!c || !d) return this.push(pid, { e: 'error', text: 'Nothing to claim' });
+      c.claimed = true; title = d.title; reward = d.reward;
+    }
+    for (const s of reward) addToList(prof.stash, { ...s });
+    this.push(pid, { e: 'contract', title: contractText(title, prof.home), reward });
+    this.h.save(prof); this.viewDirty.add(pid); this.h.stashChanged(pid);
   }
 
   // ───────────────────────── views ─────────────────────────
@@ -455,6 +485,7 @@ export class ProgressionServer {
     const prog = prof.prog;
     this.rollDaily(prof);
     const contracts: ContractView[] = [];
+    for (const c of prog.claims) contracts.push({ id: c.id, title: c.title, desc: 'Complete · reward waiting', prog: 1, goal: 1, done: true, claimed: false, reward: c.reward, daily: false });
     const step = STARTER[prog.chain];
     if (step) contracts.push({ id: step.id, title: contractText(step.title, prof.home), desc: contractText(step.desc, prof.home), prog: prog.chainProg, goal: step.goal, done: false, claimed: false, reward: step.reward, daily: false });
     for (const c of prog.daily.list) {

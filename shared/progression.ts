@@ -164,13 +164,16 @@ export interface ProgProfile {
   daily: { day: string; list: ContractState[] };
   /** Lifetime counters (contracts, "best trip"). */
   bestTrip: number;
+  /** Completed contracts whose reward waits at the radio board ("claim"). */
+  claims: ContractClaim[];
 }
+export interface ContractClaim { id: string; title: string; reward: ItemStack[]; }
 
 export function defaultProg(): ProgProfile {
   return {
     bench: 1, learned: [], boats: {}, unlocked: ['raft'], active: 'raft', freeSkiffDay: '',
     base: { walls: 0, gate: 0, tower: 0, vault: 0 }, raidLog: [], raidCooldownUntil: 0,
-    chain: 0, chainProg: 0, daily: { day: '', list: [] }, bestTrip: 0,
+    chain: 0, chainProg: 0, daily: { day: '', list: [] }, bestTrip: 0, claims: [],
   };
 }
 
@@ -211,6 +214,8 @@ export function migrateProfile(p: MigratableProfile): void {
     chain: clampInt(raw.chain, 0, 999, 0), chainProg: clampInt(raw.chainProg, 0, 1e9, 0),
     daily: raw.daily && typeof raw.daily === 'object' && Array.isArray(raw.daily.list) ? { day: String(raw.daily.day ?? ''), list: raw.daily.list.filter((c) => c && typeof c.id === 'string') } : { day: '', list: [] },
     bestTrip: clampInt(raw.bestTrip, 0, 1e12, 0),
+    claims: Array.isArray(raw.claims) ? raw.claims.filter((c) => c && typeof c.id === 'string' && Array.isArray(c.reward))
+      .map((c) => ({ id: c.id, title: String(c.title ?? ''), reward: c.reward.filter((r) => r && typeof r.id === 'string' && ITEMS[r.id]).map((r) => ({ id: r.id, n: clampInt(r.n, 1, 9999, 1) })) })).slice(-20) : [],
   };
   for (const part of BASE_PARTS) prog.base[part] = clampInt(raw.base?.[part], 0, 3, 0);
   if (raw.boats && typeof raw.boats === 'object') {
@@ -312,6 +317,8 @@ export type ProgOp =
   | { k: 'upgrade'; type: BoatType; slot: BoatSlot }
   | { k: 'setActive'; type: BoatType }
   | { k: 'freeSkiff' }
+  /** Collect a completed contract's reward at the radio board. */
+  | { k: 'claim'; id: string }
   /** Open a station screen (server checks you stand there and replies with the view). */
   | { k: 'open'; station: Station };
 export type Station = 'bench' | 'dockyard' | 'radio';
@@ -356,7 +363,8 @@ export type ProgEvent =
   | { e: 'raidEnd'; home: string; result: 'success' | 'fail'; value: number; attacker: string; owner: string; why?: string; mine: 'attacker' | 'defender' | 'none' }
   | { e: 'horn'; x: number; y: number; z: number }
   | { e: 'warded'; home: string }
-  | { e: 'contract'; title: string; reward: ItemStack[] }
+  /** Contract completed (`ready`: reward waits at the radio board) or its reward claimed into the stash. */
+  | { e: 'contract'; title: string; reward: ItemStack[]; ready?: boolean }
   | { e: 'bought'; type: BoatType }
   /** A commandeered pirate boat brought to its taker's dock: unlocked (fresh) or stripped for `salvage`. */
   | { e: 'boatClaimed'; type: BoatType; by: string; mine: boolean; fresh: boolean; salvage: ItemStack[] }

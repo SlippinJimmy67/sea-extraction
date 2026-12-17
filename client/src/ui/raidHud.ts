@@ -65,7 +65,10 @@ export class RaidHud {
     switch (e.e) {
       case 'notice': this.toast(e.text, 'rust', 5); return;
       case 'error': this.toast(e.text, 'err', 3.5); return;
-      case 'contract': this.toast(`<small>Contract complete</small> ${e.title} · ${rewardHtml(e.reward)}`, 'ok', 6); return;
+      case 'contract':
+        if (e.ready) this.toast(`<small>Contract complete</small> ${e.title} · claim the reward at your radio board`, 'ok', 6);
+        else this.toast(`<small>Reward claimed</small> ${rewardHtml(e.reward)} · in your stash`, 'ok', 5);
+        return;
       case 'crafted': {
         const r = RECIPES.find((x) => x.id === e.recipe);
         const mods = e.item?.mods?.map((m) => modDef(m)?.name).filter(Boolean) ?? [];

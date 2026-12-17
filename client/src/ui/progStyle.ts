@@ -75,6 +75,9 @@ ${ICON_CSS}
 .pg-ctr .ds { font-size: 15px; color: var(--ink-dim); margin: 2px 0 6px; }
 .pg-ctr .bar { height: 5px; background: rgba(10,14,16,.6); } .pg-ctr .bar b { display: block; height: 100%; background: var(--rust); } .pg-ctr.daily .bar b { background: var(--teal); }
 .pg-ctr .rw { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 14px; color: var(--ink-dim); flex-wrap: wrap; }
+.pg-ctr.claim { opacity: 1; border-left-color: #d39a45; background: rgba(40,30,14,.78); }
+.pg-ctr.claim .tt small { color: #d39a45; } .pg-ctr.claim .bar b { background: #d39a45; }
+.pg-ctr.claim .pg-btn { margin-top: 8px; width: 100%; }
 .pg-ctr .rw span { display: inline-flex; align-items: center; gap: 4px; } .pg-ctr .rw svg.ic { width: 18px; height: 18px; } .pg-ctr .rw svg.ic.wide { width: 34px; height: 17px; }
 .pg-log { font-size: 14px; display: flex; flex-direction: column; gap: 3px; }
 .pg-log div { display: grid; grid-template-columns: 74px 1fr auto; gap: 8px; padding: 4px 8px; background: rgba(14,20,24,.6); border-left: 3px solid var(--ink-faint); }

@@ -358,9 +358,18 @@ const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: numbe
   const startScrap = count(prof, 'scrap');
   const cay = (await import('../../shared/progression')).nearestCay(prof.home);
   g.prog.onSearch(pid, cay.id); g.prog.onSearch(pid, cay.id);
-  check(prof.prog!.chain === 1 && count(prof, 'scrap') === startScrap + 8, `starter contract "Loot ${cay.name}" paid out`);
+  check(prof.prog!.chain === 1 && count(prof, 'scrap') === startScrap && prof.prog!.claims.length === 1, `starter contract "Loot ${cay.name}" complete, reward waiting at the radio board`);
   const v = g.prog.view(pid)!;
-  check(v.contracts.length === 4 && v.contracts[0].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: next chain step + 3 dailies');
+  check(v.contracts.length === 5 && v.contracts[0].id === 'loot_cay' && v.contracts[0].done && !v.contracts[0].claimed && v.contracts[1].id === 'first_haul' && v.contracts.filter((c) => c.daily).length === 3, 'radio board: reward to claim + next chain step + 3 dailies');
+  g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
+  check(count(prof, 'scrap') === startScrap && prof.prog!.claims.length === 1, 'claiming away from the radio board is refused');
+  const LR = baseLayout(prof.home)!; const [rx, rz, ryaw] = front(LR.radio, 1.2); g.debugPlace(pid, rx, rz, ryaw); h.run(3);
+  g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); g.prog.onOp(pid, { k: 'claim', id: 'loot_cay' }); h.run(2);
+  check(count(prof, 'scrap') === startScrap + 8 && prof.prog!.claims.length === 0, 'claimed at the radio board: paid once into the stash');
+  // A finished daily waits too; unclaimed ones survive the day rollover.
+  const d0 = prof.prog!.daily.list[0]; d0.done = true; d0.claimed = false; d0.prog = 999;
+  g.prog.skewMs = 86400 * 1000; g.prog.view(pid);
+  check(prof.prog!.claims.length === 1 && prof.prog!.claims[0].id.endsWith(d0.id), 'unclaimed daily reward carried past the day rollover');
   check(!!v.next && v.next.label === 'Patchwork Skiff', `next unlock: ${v.next?.label} · ${v.next?.have}/${v.next?.need} ${v.next?.item}`);
   a.client.close(); b.client.close();
 }

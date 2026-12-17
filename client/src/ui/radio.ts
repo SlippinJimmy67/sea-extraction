@@ -19,6 +19,7 @@ export class RadioUI {
   private view: ProgView | null = null;
   isOpen = false;
   onClose: () => void = () => {};
+  onClaim: (id: string) => void = () => {};
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'pg hidden', parent);
@@ -28,7 +29,7 @@ export class RadioUI {
     const main = el('div', 'pg-main', box); main.style.marginTop = '12px';
     this.list = el('div', 'pg-list', main); this.list.style.width = '520px'; this.list.style.gap = '8px';
     this.detail = el('div', 'pg-detail', main);
-    el('div', 'pg-help', box, '<span><b>Esc</b> close</span><span>Rewards are paid into your stash the moment a contract completes</span>');
+    el('div', 'pg-help', box, '<span><b>Esc</b> close</span><span>Finished contracts: <b>Claim</b> to move the reward into your stash</span>');
   }
   open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); }
   close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); this.onClose(); }
@@ -37,14 +38,19 @@ export class RadioUI {
   private render(): void {
     const v = this.view; this.list.innerHTML = ''; this.detail.innerHTML = '';
     if (!v) return;
-    const chainDone = !v.contracts.some((c) => !c.daily);
-    this.sub.textContent = chainDone ? 'Starter contracts done · dailies reset at 00:00 UTC' : 'Contracts';
-    for (const c of v.contracts) {
+    const chainDone = !v.contracts.some((c) => !c.daily && !c.done);
+    const ready = v.contracts.filter((c) => c.done && !c.claimed).length;
+    this.sub.textContent = ready ? `${ready} reward${ready > 1 ? 's' : ''} to claim` : chainDone ? 'Starter contracts done · dailies reset at 00:00 UTC' : 'Contracts';
+    const order = [...v.contracts].sort((a, b) => Number(b.done && !b.claimed) - Number(a.done && !a.claimed));
+    for (const c of order) {
       const idx = STARTER.findIndex((s) => s.id === c.id);
-      const box = el('div', `pg-ctr${c.daily ? ' daily' : ''}${c.done ? ' done' : ''}`, this.list);
-      box.innerHTML = `<div class="tt">${c.title}<small>${c.daily ? (c.done ? 'Daily · done' : 'Daily') : `Starter ${idx + 1}/${STARTER.length}`}</small></div>`
+      const claimable = c.done && !c.claimed;
+      const box = el('div', `pg-ctr${c.daily ? ' daily' : ''}${c.done ? ' done' : ''}${claimable ? ' claim' : ''}`, this.list);
+      const tag = claimable ? 'Complete' : c.daily ? (c.done ? 'Daily · claimed' : 'Daily') : `Starter ${idx + 1}/${STARTER.length}`;
+      box.innerHTML = `<div class="tt">${c.title}<small>${tag}</small></div>`
         + `<div class="ds">${c.desc}</div><div class="bar"><b style="width:${Math.round((c.prog / c.goal) * 100)}%"></b></div>`
-        + `<div class="rw"><span style="letter-spacing:.18em;text-transform:uppercase;font-size:12px">${c.prog}/${c.goal} · reward</span>${c.reward.map((r) => `<span>${itemIcon(r.id)}${r.n > 1 ? `${r.n}× ` : ''}${ITEMS[r.id]?.name ?? r.id}</span>`).join('')}</div>`;
+        + `<div class="rw"><span style="letter-spacing:.18em;text-transform:uppercase;font-size:12px">${claimable ? 'reward' : `${c.prog}/${c.goal} · reward`}</span>${c.reward.map((r) => `<span>${itemIcon(r.id)}${r.n > 1 ? `${r.n}× ` : ''}${ITEMS[r.id]?.name ?? r.id}</span>`).join('')}</div>`;
+      if (claimable) { const b = el('button', 'pg-btn', box, 'Claim'); b.onclick = () => this.onClaim(c.id); }
     }
     const d = this.detail;
     el('div', 'pg-h', d, 'Your base').style.marginTop = '0';
