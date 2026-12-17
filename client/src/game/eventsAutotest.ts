@@ -22,7 +22,7 @@ export function eventsAutotest(name: string, boat: BoatType | null, game: () => 
   switch (name) {
     case 'barge': { // the supply barge in a sea lane west of Palm Cay, its crew on deck, black smoke; you idle 60 m off her port bow
       const s = bargeSites()[0];
-      const [bx, bz] = bargeToWorld(s.x, s.z, s.yaw, 60, 26);
+      const [bx, bz] = bargeToWorld(s.x, s.z, s.yaw, 32, 18);
       const [tx, tz] = bargeToWorld(s.x, s.z, s.yaw, 0, -2);
       const face = Math.atan2(tx - bx, tz - bz);
       return {
@@ -32,36 +32,37 @@ export function eventsAutotest(name: string, boat: BoatType | null, game: () => 
     }
     case 'drop': { // a smugglers' drop just landed on a beach: red flare smoke, collapsed canopy; hold E to pry it open (bar)
       const b = beachSites().find((q) => q.island === 'cay_b') ?? beachSites()[0];
-      const ax = b.x + Math.sin(b.yaw) * 2.0, az = b.z + Math.cos(b.yaw) * 2.0;
+      const ax = b.x + Math.sin(b.yaw + 0.5) * 2.2, az = b.z + Math.cos(b.yaw + 0.5) * 2.2;
       const face = Math.atan2(b.x - ax, b.z - az);
       return {
         debug: { at: [ax, sampleHeight(ax, az) + 0.2, az, face], event: 'drop+23', kit: ['smg', 'revolver', 'bandage'] },
         steps: [
-          { dur: 1.0, each: lookAt(game, b.x, b.y + 4, b.z, 1) },
-          { dur: 2.2, each: lookAt(game, b.x, b.y + 9, b.z, 0.15) },
-          { dur: 3.4, btn: BTN.INTERACT, each: lookAt(game, b.x, b.y + 2, b.z, 0.15) },
+          { dur: 1.0, each: lookAt(game, b.x, b.y + 3, b.z, 1) },
+          { dur: 1.6, each: lookAt(game, b.x, b.y + 5, b.z, 0.15) },
+          { dur: 3.0, btn: BTN.INTERACT, each: lookAt(game, b.x, b.y + 1.5, b.z, 0.15) },
         ],
       };
     }
     case 'buoy': { // standing on the skiff's deck inside an open extraction buoy's ring with a haul: beam, floats, prompt
       const q = buoySites()[0];
       return {
-        debug: { start: 'deck', boat: boat ?? 'skiff', boatAt: [q.x + 9, q.z + 3, Math.atan2(-9, -3) + 1.2], event: 'buoy+44', kit: ['smg', 'optics', 'brass', 'electronics', 'rig_alloy'] },
-        steps: [{ dur: 1.0, each: lookAt(game, q.x, 6, q.z, 1) }, { dur: 2.5, each: lookAt(game, q.x, 14, q.z, 0.12) }, { dur: 1.2, btn: BTN.INTERACT, each: lookAt(game, q.x, 10, q.z, 0.12) }],
+        debug: { start: 'deck', boat: boat ?? 'skiff', boatAt: [q.x + 10, q.z + 4, Math.atan2(-10, -4) + 1.2], event: 'buoy+44', kit: ['smg', 'optics', 'brass', 'electronics', 'rig_alloy'] },
+        steps: [{ dur: 1.0, each: lookAt(game, q.x, 2.5, q.z, 1) }, { dur: 2.5, each: lookAt(game, q.x, 3, q.z, 0.12) }, { dur: 1.2, btn: BTN.INTERACT, each: lookAt(game, q.x, 3, q.z, 0.12) }],
       };
     }
     case 'squall': { // at the helm in the heart of a squall: heavy seas, rain, dark sky, a lightning strike
       return {
-        debug: { start: 'sea', boat: boat ?? 'skiff', event: 'squall+70' },
+        debug: { start: 'helm', boat: boat ?? 'skiff', boatAt: [buoySites()[1].x, buoySites()[1].z, 0.6], event: 'squall+72' },
         steps: [
-          { dur: 1.2 }, { dur: 2.0, mz: 0.6, look: [200, 40] },
-          { dur: 0.8, mz: 0.6, run: () => game()?.events.debugStrike() },
-          { dur: 0.35, mz: 0.6 },
+          { dur: 1.2 }, { dur: 2.5, mz: 0.7, mx: 0.15 },
+          { dur: 1.0, mz: 0.7, run: () => game()?.events.debugStrike() },
+          { dur: 0.3, mz: 0.7 },
         ],
       };
     }
     case 'squall_far': { // a squall seen from outside: the rain curtain and cloud cap on the horizon
-      return { debug: { start: 'sea', boat: boat ?? 'skiff', event: 'squall+20' }, steps: [{ dur: 1.0 }, { dur: 3.0, look: [0, 30] }] };
+      const q = buoySites()[1];
+      return { debug: { start: 'helm', boat: boat ?? 'skiff', boatAt: [q.x, q.z, 0.6], event: 'squall+20' }, steps: [{ dur: 1.0 }, { dur: 3.0, look: [0, 30] }] };
     }
     case 'map': { // the chart with live events (M)
       return {

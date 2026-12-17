@@ -271,3 +271,4 @@ const hold = (h: Harness, c: ReturnType<Harness['client']>['client'], ticks: num
 }
 void groundHeight;
 finish('events');
+process.exit(process.exitCode ?? 0);

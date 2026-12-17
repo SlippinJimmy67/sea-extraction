@@ -10,13 +10,12 @@ import { eventTimer, mmss, dist } from './events';
 
 const CSS = `
 .ev-map { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(6,10,12,.62); pointer-events: none; z-index: 20; }
-.ev-map.show { display: flex; animation: evMapIn .25s ease-out; }
-.ev-map .sheet { position: relative; background: rgba(12,17,20,.94); border-top: 2px solid var(--rust); padding: 14px 18px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.ev-map.show { display: flex; }
+.ev-map .ev-sheet { position: relative; background: rgba(12,17,20,.94); border-top: 2px solid var(--rust); padding: 14px 18px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
 .ev-map .hd { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; text-transform: uppercase; }
 .ev-map .hd h2 { margin: 0; font-size: 24px; letter-spacing: .14em; font-weight: 700; }
 .ev-map .hd span { font-size: 13px; letter-spacing: .22em; color: var(--ink-faint); font-weight: 600; }
 .ev-map canvas { display: block; }
-@keyframes evMapIn { from { opacity: 0; } to { opacity: 1; } }
 `;
 let styled = false;
 function style(): void { if (styled) return; styled = true; const s = document.createElement('style'); s.textContent = CSS; document.head.appendChild(s); }
@@ -50,7 +49,7 @@ export class EventsMap {
   constructor(parent: HTMLElement) {
     style();
     this.root = document.createElement('div'); this.root.className = 'ev-map'; parent.appendChild(this.root);
-    const sheet = document.createElement('div'); sheet.className = 'sheet'; this.root.appendChild(sheet);
+    const sheet = document.createElement('div'); sheet.className = 'ev-sheet'; this.root.appendChild(sheet);
     sheet.innerHTML = '<div class="hd"><h2>Chart · The Saltwake Archipelago</h2><span>M · close</span></div>';
     this.canvas = document.createElement('canvas'); sheet.appendChild(this.canvas);
     this.base = document.createElement('canvas'); this.base.width = this.base.height = RES;
@@ -119,6 +118,7 @@ export class EventsMap {
       this.label(g, i.name.toUpperCase().split('').join(String.fromCharCode(8202)), x, y + Math.max(14, i.radius * M * 0.9) + 14, '#ece6d6');
     }
     // Events.
+    const tags: { x: number; y: number; name: string; sub: string; c: string }[] = [];
     for (const e of list) {
       const c = EVENT_COLOR[e.kind]; const tm = eventTimer(e, t);
       if (e.kind === 'squall' && e.sq) {
@@ -142,10 +142,26 @@ export class EventsMap {
       if (e.kind === 'flare') { g.globalAlpha = 0.35 + 0.4 * pulse; g.beginPath(); g.arc(0, 0, 10, 0, Math.PI * 2); g.fill(); g.globalAlpha = 1; g.beginPath(); g.arc(0, 0, 4.5, 0, Math.PI * 2); g.fill(); g.stroke(); }
       else { g.rotate(Math.PI / 4); g.strokeRect(-6, -6, 12, 12); g.fillRect(-6, -6, 12, 12); }
       g.restore();
-      g.font = "700 13px 'Barlow Condensed', sans-serif";
       const name = e.kind === 'flare' ? `RED SMOKE · ${(e.who ?? '').toUpperCase()}` : e.name.toUpperCase();
-      this.label(g, name, x, y - 13, c);
-      if (tm) { g.font = "600 12px 'Barlow Condensed', sans-serif"; this.label(g, e.kind === 'flare' ? `${Math.floor(tm[1])} S AGO` : `${tm[0].toUpperCase()} ${mmss(tm[1])}${me ? ` · ${dist(Math.hypot(e.x - me.x, e.z - me.z)).toUpperCase()}` : ''}`, x, y + 22, 'rgba(236,230,214,.8)'); }
+      const sub = tm ? (e.kind === 'flare' ? `${Math.floor(tm[1])} S AGO` : `${tm[0].toUpperCase()} ${mmss(tm[1])}${me ? ` · ${dist(Math.hypot(e.x - me.x, e.z - me.z)).toUpperCase()}` : ''}`) : '';
+      tags.push({ x, y, name, sub, c });
+    }
+    // Event labels: greedy placement so clustered events stay readable (events6).
+    const taken: number[][] = [];
+    const hit = (r: number[]) => taken.some((o) => r[0] < o[2] && r[2] > o[0] && r[1] < o[3] && r[3] > o[1]);
+    for (const l of tags) {
+      g.font = "700 13px 'Barlow Condensed', sans-serif"; const wn = g.measureText(l.name).width;
+      g.font = "600 12px 'Barlow Condensed', sans-serif"; const ws = l.sub ? g.measureText(l.sub).width : 0;
+      const w = Math.max(wn, ws) + 6, h = l.sub ? 30 : 16;
+      // Candidate block origins (top-left) around the marker: above, below, right, left, then further out.
+      const cands = [[l.x - w / 2, l.y - 12 - h], [l.x - w / 2, l.y + 11], [l.x + 12, l.y - h / 2], [l.x - 12 - w, l.y - h / 2],
+        [l.x + 12, l.y - 12 - h], [l.x - 12 - w, l.y + 11], [l.x + 12, l.y + 11], [l.x - 12 - w, l.y - 12 - h], [l.x - w / 2, l.y - 46 - h], [l.x - w / 2, l.y + 45]];
+      let at = cands[0];
+      for (const cnd of cands) { const r = [cnd[0], cnd[1], cnd[0] + w, cnd[1] + h]; if (!hit(r) && r[0] > 2 && r[2] < S - 2 && r[1] > 14 && r[3] < S - 2) { at = cnd; break; } }
+      taken.push([at[0], at[1], at[0] + w, at[1] + h]);
+      const cx = at[0] + w / 2; g.textAlign = 'center';
+      g.font = "700 13px 'Barlow Condensed', sans-serif"; this.label(g, l.name, cx, at[1] + 12, l.c);
+      if (l.sub) { g.font = "600 12px 'Barlow Condensed', sans-serif"; this.label(g, l.sub, cx, at[1] + 27, 'rgba(236,230,214,.8)'); }
     }
     // You.
     if (me) {

@@ -6,8 +6,8 @@
 import { EVENT_COLOR, FLARE, type WorldEventView, type RadioCall } from '@shared/events';
 
 const CSS = `
-.ev-panel { position: absolute; top: 46px; right: 22px; width: 268px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; transition: top .35s; }
-.ev-row { display: grid; grid-template-columns: 14px 1fr auto; align-items: center; column-gap: 9px; padding: 6px 10px 6px 9px; background: var(--panel); border-left: 2px solid var(--c, var(--rust));
+.ev-panel { position: absolute; top: 46px; right: 22px; width: 292px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; transition: top .35s; }
+.ev-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; box-sizing: border-box; width: 100%; align-items: center; column-gap: 9px; padding: 6px 10px 6px 9px; background: var(--panel); border-left: 2px solid var(--c, var(--rust));
   text-transform: uppercase; letter-spacing: .08em; animation: evIn .45s ease-out; }
 .ev-row.dim { opacity: .62; }
 .ev-row i { width: 10px; height: 10px; transform: rotate(45deg); background: var(--c); justify-self: center; box-shadow: 0 0 0 2px rgba(10,14,16,.55); }
@@ -35,6 +35,7 @@ function style(): void { if (styled) return; styled = true; const s = document.c
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; parent?.appendChild(e); return e;
 };
+function set(e: HTMLElement, v: string, html = false): void { if (html) { if (e.innerHTML !== v) e.innerHTML = v; } else if (e.textContent !== v) e.textContent = v; }
 export function mmss(s: number): string { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 export function dist(m: number): string { return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`; }
 
@@ -55,7 +56,7 @@ export class EventsPanel {
   private heavyEl: HTMLDivElement;
   private queue: RadioCall[] = [];
   private cur: { text: string; shown: number; t: number } | null = null;
-  private lastHtml = '';
+  private rows = new Map<number, { row: HTMLDivElement; name: HTMLElement; sub: HTMLElement; time: HTMLElement; lab: HTMLElement }>();
 
   constructor(hudRoot: HTMLElement) {
     style();
@@ -88,20 +89,36 @@ export class EventsPanel {
     // Panel rows: nearest-relevant first (sinking / opening soon first), flares last, at most 4.
     const rows = [...list].filter((e) => !(e.kind === 'flare' && e.pid === myId))
       .sort((a, b) => (a.kind === 'flare' ? 1 : 0) - (b.kind === 'flare' ? 1 : 0) || a.t1 - b.t1).slice(0, 4);
-    let html = '';
+    // Rows are keyed by event id and patched in place (a fresh row slides in once; timers tick without re-animating).
+    const keep = new Set<number>();
     for (const e of rows) {
+      keep.add(e.id);
+      let r = this.rows.get(e.id);
+      if (!r) {
+        const row = el('div', `ev-row ${e.kind}`); row.style.setProperty('--c', EVENT_COLOR[e.kind]);
+        el('i', '', row); const mid = el('div', '', row); const name = el('b', '', mid); const sub = el('small', '', mid);
+        const tt = el('div', 't', row); const time = el('b', '', tt); const lab = el('small', '', tt);
+        r = { row, name, sub, time, lab }; this.rows.set(e.id, r);
+      }
       const tm = eventTimer(e, t); const d = Math.hypot(e.x - px, e.z - pz);
       const urgent = (e.kind === 'barge' && e.state === 'sinking') || (e.kind === 'buoy' && e.state === 'active' && e.t1 - t < 30);
       const sub = e.kind === 'flare' ? `${e.who ?? 'Someone'} · ${e.where}` : e.kind === 'drop' && e.state === 'claimed' && e.who !== 'wash' ? `Taken by ${e.who} · ${e.where}` : e.where;
       const time = !tm ? '' : e.kind === 'flare' ? `${Math.floor(tm[1])} s ago` : mmss(tm[1]);
-      html += `<div class="ev-row ${e.kind}${urgent ? ' urgent' : ''}${e.state === 'claimed' && e.who !== 'wash' ? ' dim' : ''}" style="--c:${EVENT_COLOR[e.kind]}"><i></i><div><b>${e.name}</b><small>${sub}</small></div>`
-        + `<div class="t"><b>${time}</b><small>${tm ? tm[0] : ''} · ${dist(d)}</small></div></div>`;
+      set(r.name, e.name); set(r.sub, sub); set(r.time, time); set(r.lab, `${tm ? tm[0] : ''} · ${dist(d)}`);
+      r.row.classList.toggle('urgent', urgent); r.row.classList.toggle('dim', e.state === 'claimed' && e.who !== 'wash');
     }
-    if (cargo >= FLARE.value) html = `<div class="ev-heavy">Heavy cargo <em>${cargo}</em> · your smoke marks you</div>` + html;
-    if (html !== this.lastHtml) { this.lastHtml = html; this.root.innerHTML = html; }
+    for (const [id, r] of this.rows) if (!keep.has(id)) { r.row.remove(); this.rows.delete(id); }
+    // Order: heavy-cargo line, then rows as sorted.
+    const want: HTMLElement[] = [];
+    if (cargo >= FLARE.value) { set(this.heavyEl, `Heavy cargo <em>${cargo}</em> · your smoke marks you`, true); want.push(this.heavyEl); }
+    for (const e of rows) want.push(this.rows.get(e.id)!.row);
+    want.forEach((n, i) => { if (this.root.children[i] !== n) this.root.insertBefore(n, this.root.children[i] ?? null); });
+    while (this.root.children.length > want.length) this.root.lastElementChild!.remove();
+    this.heavyEl.style.display = cargo >= FLARE.value ? '' : 'none';
     // Step below the first-run tutorial card when it is up (same corner).
     const tut = document.querySelector('.tut.show') as HTMLElement | null;
-    this.root.style.top = tut ? `${tut.offsetTop + tut.offsetHeight + 10}px` : '46px';
+    const tb = tut ? tut.getBoundingClientRect() : null;
+    this.root.style.top = tb && tb.height > 0 && tb.bottom < innerHeight ? `${Math.round(tb.bottom + 10)}px` : '46px';
   }
 
   dispose(): void { this.root.remove(); this.radioEl.remove(); }

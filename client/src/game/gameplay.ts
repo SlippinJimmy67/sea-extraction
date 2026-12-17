@@ -487,7 +487,7 @@ export class Gameplay {
     let action: { label: string; p: number } | null = null;
     if (me.rel > 0 && w) action = { label: 'Reloading', p: 1 - me.rel / Math.round(w.reload * 60) };
     else if (me.use > 0 && ITEMS[me.useId]?.heal) action = { label: `Using ${ITEMS[me.useId].name}`, p: 1 - me.use / Math.round(ITEMS[me.useId].heal!.time * 60) };
-    else if (this.net.action?.kind === 'unload') action = { label: 'Unloading to stash', p: this.net.action.p };
+    else if (this.net.action?.kind === 'unload') action = { label: this.eventsTarget?.()?.kind === 'buoy' ? 'Banking at the extraction buoy' : 'Unloading to stash', p: this.net.action.p }; // events6: buoy label
     else if (this.net.action?.kind === 'search' && this.net.action.what === 'drop') action = { label: "Prying open the smugglers' drop", p: this.net.action.p }; // events6
     else if (this.net.inv?.ext?.searching && this.inv.isOpen === false) action = { label: 'Searching', p: 0.5 };
     const dead = this.net.deadFor > 0 ? this.net.deadFor : me.hp <= 0 ? 6 : this.net.deathCountdown;

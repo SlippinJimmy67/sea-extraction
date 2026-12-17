@@ -290,7 +290,7 @@ export class EventDirector {
   private claimDrop(l: Live, h: EventHuman): void {
     const v = l.view; l.pry.clear();
     v.state = 'claimed'; v.who = h.name; v.t1 = this.time + DROP.claimedS; this.dirty = true;
-    const id = this.host.addContainer('chest', DROP.tier, v.x, v.y, v.z, v.yaw, "Smugglers' drop", nearestIsland(v.x, v.z));
+    const id = this.host.addContainer('crate_military', DROP.tier, v.x, v.y, v.z, v.yaw, "Smugglers' drop", nearestIsland(v.x, v.z));
     l.conts.push(id);
     this.host.openFor(h.pid, id);
     this.radio('drop', `${h.name} cracked the smugglers' drop ${v.where}.`);

@@ -245,7 +245,7 @@ export class EventsClient {
     this.panel = new EventsPanel(hudRoot);
     this.map = new EventsMap(uiRoot);
     this.overlay = document.createElement('div');
-    this.overlay.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at 50% 35%, rgba(40,50,60,.35), rgba(14,20,26,.85));transition:none;';
+    this.overlay.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:0;background:linear-gradient(rgba(18,24,30,.95), rgba(30,38,46,.55) 55%, rgba(18,24,30,.8));transition:none;';
     hudRoot.prepend(this.overlay);
     // Rain around the camera (line streaks), shown inside a squall.
     const N = 1400; this.rainPos = new Float32Array(N * 6);
@@ -346,8 +346,9 @@ export class EventsClient {
         const crate = new THREE.Group(); root.add(crate); v.extra!.crate = crate;
         loadAsset('crate_military').then((m) => { if (root.parent) crate.add(m.root); }, () => {});
         const chute = buildChute(); crate.add(chute); v.extra!.chute = chute;
-        const flare = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff5a3a })); flare.position.set(0.8, 0.5, 0.5); crate.add(flare); v.extra!.flare = flare;
-        const s = new Smoke(110, 0xc0392b, 0xd77a68, { rate: 9, rise: 7, life: 14, s0: 1.2, s1: 13, alpha: 0.7, height: 110 });
+        const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.32, 6), new THREE.MeshStandardMaterial({ color: 0x8a2a1e, roughness: 0.7 })); stick.position.set(0.8, 0.62, 0.5); stick.rotation.z = 0.5; crate.add(stick);
+        const flare = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff5a3a })); flare.position.set(0.72, 0.77, 0.5); crate.add(flare); v.extra!.flare = flare; v.extra!.stick = stick;
+        const s = new Smoke(130, 0xa8382a, 0xb89088, { rate: 11, rise: 6.5, life: 15, s0: 0.9, s1: 8, alpha: 0.5, height: 100 });
         this.root.add(s.points); v.smoke = s;
         root.position.set(e.x, e.y, e.z); root.rotation.y = e.yaw;
         break;
@@ -360,7 +361,7 @@ export class EventsClient {
         break;
       }
       case 'flare': {
-        const s = new Smoke(120, 0xb3301f, 0xd58b7c, { rate: 10, rise: 9, life: 16, s0: 1.5, s1: 15, alpha: 0.75, height: 140 });
+        const s = new Smoke(130, 0xa8382a, 0xb89088, { rate: 11, rise: 7, life: 16, s0: 1.2, s1: 10, alpha: 0.55, height: 140 });
         s.origin.set(e.x, Math.max(e.y, 0) + 1.5, e.z); this.root.add(s.points); v.smoke = s;
         const head = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff6a4a })); head.position.copy(s.origin); this.root.add(head); v.extra!.head = head;
         // The burst of the flare going up.
@@ -393,14 +394,15 @@ export class EventsClient {
         crate.position.y = fall * 150; crate.position.x = -WIND.x * fall * 40; crate.position.z = -WIND.z * fall * 40;
         crate.rotation.z = Math.sin(t * 1.3) * 0.08 * fall; crate.rotation.x = Math.cos(t * 1.1) * 0.06 * fall;
         const can = chute.userData.canopy as THREE.Mesh; const lines = chute.userData.lines as THREE.LineSegments;
-        if (fall > 0) { can.position.set(0, 5.2, 0); can.rotation.set(0, 0, 0); can.scale.set(1, 0.75, 1); lines.visible = true; }
+        if (fall > 0) { can.position.set(0, 5.2, 0); can.rotation.set(0, 0, 0); can.scale.set(1, 0.75, 1); lines.visible = true; can.visible = true; }
         else { // collapsed canopy lying downwind of the crate
-          const k = Math.min(1, (t - e.t0) / 2.5); can.scale.set(1 + k * 0.15, 0.75 * (1 - k) + 0.06 * k, 1 - k * 0.1); can.position.set(2.2 * k, 5.2 * (1 - k) + 0.05, 1.6 * k); can.rotation.z = -k * 0.25; lines.visible = k < 0.5;
+          const k = Math.min(1, (t - e.t0) / 2.5); can.scale.set(1 - k * 0.45, 0.75 * (1 - k) + 0.05 * k, 1 - k * 0.6); can.position.set(0.8 * k, 5.2 * (1 - k) + 0.04, -3.2 * k); can.rotation.x = -k * 0.12; lines.visible = k < 0.5;
+          can.visible = k < 1; // folds away once it has settled; the crate and its flare carry the read
         }
         const claimed = e.state === 'claimed';
         crate.visible = !claimed; // the server's crate (LootView) stands in its place once opened
         if (claimed && v.smoke) v.smoke.on = false;
-        flare.visible = !claimed; (flare.material as THREE.MeshBasicMaterial).color.setHSL(0.02, 1, 0.55 + 0.1 * Math.sin(t * 23));
+        flare.visible = !claimed; (v.extra!.stick as THREE.Mesh).visible = !claimed; (flare.material as THREE.MeshBasicMaterial).color.setHSL(0.02, 1, 0.55 + 0.1 * Math.sin(t * 23));
         if (v.smoke) { const wp = new THREE.Vector3(); flare.getWorldPosition(wp); v.smoke.origin.copy(wp); }
         break;
       }
@@ -472,9 +474,9 @@ export class EventsClient {
     }
     this.flash = Math.max(0, this.flash - dt * 2.8);
     this.boltT -= dt; if (this.bolt) this.bolt.visible = this.boltT > 0 && Math.floor(this.boltT * 30) % 3 !== 1;
-    const dark = Math.min(0.62, k * 0.62);
+    const dark = Math.min(0.42, k * 0.42);
     this.overlay.style.opacity = String(Math.max(dark, 0));
-    this.overlay.style.background = this.flash > 0.02 ? `rgba(225,232,240,${this.flash})` : 'radial-gradient(ellipse at 50% 35%, rgba(40,50,60,.35), rgba(14,20,26,.85))';
+    this.overlay.style.background = this.flash > 0.02 ? `rgba(225,232,240,${this.flash})` : 'linear-gradient(rgba(18,24,30,.95), rgba(30,38,46,.55) 55%, rgba(18,24,30,.8))';
     if (this.flash > 0.02) this.overlay.style.opacity = '1';
     // Rain streaks around the camera.
     this.rain.visible = k > 0.03; (this.rain.material as THREE.LineBasicMaterial).opacity = Math.min(0.55, k * 0.7);
@@ -497,7 +499,11 @@ export class EventsClient {
   }
 
   /** Autotests: force a lightning strike in view. */
-  debugStrike(): void { this.lightningAt = 0; }
+  debugStrike(): void {
+    const c = this.camera; const f = new THREE.Vector3(); c.getWorldDirection(f); f.y = 0; f.normalize();
+    this.strike(c.position.x + f.x * 140 + f.z * 30, c.position.z + f.z * 140 - f.x * 30); this.flash = 0.45; this.lightningAt = 8;
+    eventSound('thunder', 0.8, 0.4);
+  }
 
   dispose(): void {
     for (const v of this.views.values()) this.drop(v);
