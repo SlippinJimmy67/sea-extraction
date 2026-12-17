@@ -66,6 +66,15 @@ export class NetClient {
   progOp(op: ProgOp): void { if (this.connected) this.transport.send({ t: 'prog', op }); }
   /** Seconds until respawn (0 = alive). */
   deadFor = 0;
+  /**
+   * Death screen countdown (seconds), or null while alive. The local body counts as dead the moment its
+   * reconciled HP reaches 0, even before a snapshot carries the server's respawn timer.
+   */
+  get deathCountdown(): number | null {
+    if (this.deadFor > 0) return this.deadFor;
+    const me = this.predictor?.me;
+    return me && me.hp <= 0 ? 6 : null;
+  }
   /** Reconnect bookkeeping (seconds left in the server's hold window). */
   reconnectLeft = 0;
   transport: Transport;

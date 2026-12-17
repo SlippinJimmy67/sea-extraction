@@ -470,7 +470,7 @@ export class Gameplay {
     else if (me.use > 0 && ITEMS[me.useId]?.heal) action = { label: `Using ${ITEMS[me.useId].name}`, p: 1 - me.use / Math.round(ITEMS[me.useId].heal!.time * 60) };
     else if (this.net.action?.kind === 'unload') action = { label: 'Unloading to stash', p: this.net.action.p };
     else if (this.net.inv?.ext?.searching && this.inv.isOpen === false) action = { label: 'Searching', p: 0.5 };
-    const dead = this.net.deadFor > 0 ? this.net.deadFor : me.hp <= 0 ? 6 : null;
+    const dead = this.net.deadFor > 0 ? this.net.deadFor : me.hp <= 0 ? 6 : this.net.deathCountdown;
     return { hotbar, slot: me.slot, weapon, spreadPx, action, dead, carried: this.net.inv?.carriedValue ?? 0 };
   }
 
