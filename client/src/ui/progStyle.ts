@@ -86,6 +86,7 @@ ${ICON_CSS}
 /* inventory tiles with icons */
 .inv-slot.full.pg-ico { padding-left: 12px; }
 .inv-slot .pg-i { position: absolute; right: 7px; top: 50%; transform: translateY(-58%); opacity: .82; pointer-events: none; }
+.inv-slot .name { position: relative; z-index: 1; padding-right: 26px; text-shadow: 0 1px 2px rgba(0,0,0,.7); }
 .inv-slot .pg-i svg.ic { width: 28px; height: 28px; } .inv-slot .pg-i svg.ic.wide { width: 52px; height: 26px; }
 .inv-slot .pg-mod { position: absolute; left: 12px; bottom: 5px; font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--teal); font-weight: 700; }
 .inv-tip .pg-used { color: var(--ink-dim); margin-top: 4px; font-size: 13px; } .inv-tip .pg-used em { font-style: normal; color: var(--ink); }
