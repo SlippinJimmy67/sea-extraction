@@ -430,7 +430,7 @@ function buildGull(isl: IslandDef): void {
   addPoi('gull_rock', isl.name, isl.id, 2, 'lighthouse', ...S.w(6, -4));
   const ly = S.ground(6, -4);
   S.put('lighthouse', 6, -4, face(-1, 1), { y: ly });
-  S.ladder(...rotAround([6, -4], 2.15, face(-1, -1)), ly + 1, ly + 17.2, face(1, 1) + Math.PI);
+  S.ladder(...rotAround([6, -4], 2.6, face(-1, -1)), ly + 1, ly + 17.2, face(1, 1));
   S.put('shack', -12, 12, face(1, -0.6));
   S.put('fence_wood', -18, 6, face(1, 0) + Math.PI / 2); S.put('fence_wood', -18, 9, face(1, 0) + Math.PI / 2);
   S.put('lantern_post', -6, 8, face(1, -1)); S.put('barrel', -15, 14, 0); S.put('crate_wood_small', -9.5, 15.5, 0.3);

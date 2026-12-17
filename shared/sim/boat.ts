@@ -184,6 +184,8 @@ function hullCircles(def: BoatDef): { z: number; r: number }[] {
       const z = -hl + hb * 0.8 + (i / (n - 1)) * (def.length - hb * 1.6);
       c.push({ z, r: Math.max(0.45, hullHalfBeam(def, z) * 0.95) });
     }
+    // bow and stern tips (the tapered ends stick out past the first / last full-beam circle)
+    for (const z of [hl - 0.25, -hl + 0.25]) c.push({ z, r: Math.max(0.25, Math.min(hb, hullHalfBeam(def, z) * 0.95)) });
     structCircles.set(def.type, c);
   }
   return c;
