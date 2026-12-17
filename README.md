@@ -45,7 +45,7 @@ Run a server with no game window:
 "C:\Program Files\Saltwake\Saltwake.exe" --server-only --port=7777
 ```
 
-(Use your install folder, or the unzipped portable folder.) Saltwake.exe is a windowed app, so the command returns immediately and prints nothing; logs go to `%APPDATA%\Saltwake\dedicated-server.log`. Stop it by ending the `Saltwake` processes in Task Manager (the server saves profiles as it shuts down). A desktop shortcut with `--server-only` added to its Target works too. On any machine with Node 22 you can also run the bundled server from source (see below): `PORT=7777 node dist-server/server.cjs`.
+(Use your install folder, or the unzipped portable folder.) Saltwake.exe is a windowed app, so the command returns immediately and prints nothing; logs go to `%APPDATA%\Saltwake\dedicated-server.log`. Stop it by ending the `Saltwake` processes in Task Manager. A desktop shortcut with `--server-only` added to its Target works too. On any machine with Node 22 you can also run the bundled server from source (see below): `PORT=7777 node dist-server/server.cjs`.
 
 ### Controls
 
