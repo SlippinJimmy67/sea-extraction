@@ -13,7 +13,7 @@ import { sampleTopHeight } from '../world';
 import type { StaticCollider } from '../pois';
 
 /** The roof covers the void plus the wall band (the carve reaches the mountain surface at dV = +0.3). */
-const ROOF_DV = 0.35;
+const ROOF_DV = 0.4;
 /** Thinner than this and the void counts as open to the sky. */
 const MIN_THICK = 0.5;
 /** Collider stand-in reported for roof ray hits. */

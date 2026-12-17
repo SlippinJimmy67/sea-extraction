@@ -15,8 +15,9 @@
  *  - the client renders the void boundary as a surface-nets mesh (client/src/render/caveMesh.ts) and cuts the
  *    terrain mesh where the void reaches the surface (entrances, the sinkhole shaft).
  *
- * Walls: the physical wall stands at dV ≈ -0.65 (terrain blends from the floor up to the mountain between dV -0.7
- * and +0.3); the rendered wall is at dV ≥ 0 (noise only pushes rock outward), so the camera never sees past it.
+ * Walls: the terrain blends from the floor up to the mountain between dV WALL_IN and WALL_OUT, so bodies stop at
+ * about dV -0.4; the rendered wall (client caveMesh) sits at dV ≥ -0.05 (its noise only pushes rock outward), so the
+ * camera never sees past it.
  */
 import { Noise2D } from './noise';
 import type { BotRole, LootKind, SurfaceMat } from './pois';
@@ -27,7 +28,7 @@ export const CAVE_RES = 1;
 const NX = Math.round((CAVE_X1 - CAVE_X0) / CAVE_RES) + 1, NZ = Math.round((CAVE_Z1 - CAVE_Z0) / CAVE_RES) + 1;
 export const CAVE_NX = NX, CAVE_NZ = NZ;
 /** Physical wall: terrain goes from the floor (dV <= WALL_IN) to the mountain (dV >= WALL_OUT). */
-export const WALL_IN = -0.7, WALL_OUT = 0.3;
+export const WALL_IN = -0.2, WALL_OUT = 0.35;
 
 const nz = new Noise2D(4404);
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -87,6 +88,7 @@ const TERRACES: Terr[] = [
   { h: 19.5, e: [-60.5, -10.5, 4.4, 3.8, 0.1] },                             // marksman ledge
   { h: 10, e: [-24, -50, 10, 7, -0.4] },                                    // NW ledge (Ravine Crack arrives here)
 ];
+const TERR_PTS = TERRACES.map((t) => (t.c ? t.c.map(([a, b]) => [a, b, 0, t.r!]) : null));
 /** Ramps: a (x, z, y) -> b (x, z, y), half width. */
 const RAMPS: [[number, number, number], [number, number, number], number][] = [
   [[60, 18, 11], [47, 22, 4.2], 2.4],     // east shelf -> east floor (south end)
@@ -106,6 +108,7 @@ function sdEll(cx: number, cz: number, rx: number, rz: number, rot: number, px: 
   if (rot) { const c = Math.cos(rot), s = Math.sin(rot); const tx = x * c + z * s; z = -x * s + z * c; x = tx; }
   const ax = Math.abs(x), az = Math.abs(z);
   if (rx === rz) return Math.hypot(x, z) - rx;
+  { const lb = Math.hypot(x, z) - Math.max(rx, rz); if (lb > 12) return lb; } // far: a lower bound is all callers need
   let tx = 0.70710678, ty = 0.70710678; const k = rx * rx - rz * rz;
   for (let i = 0; i < 3; i++) {
     const ex = (k * tx * tx * tx) / rx, ey = (-k * ty * ty * ty) / rz;
@@ -116,39 +119,58 @@ function sdEll(cx: number, cz: number, rx: number, rz: number, rot: number, px: 
   const d = Math.hypot(ax - rx * tx, az - rz * ty);
   return (ax * ax) / (rx * rx) + (az * az) / (rz * rz) < 1 ? -d : d;
 }
-/** Closest point on segment: distance and t. */
-function seg(px: number, pz: number, ax: number, az: number, bx: number, bz: number): [number, number] {
+/** Closest point on segment: distance and t (written to segT; returns the distance). */
+let segT = 0;
+function segD(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const vx = bx - ax, vz = bz - az; const l2 = vx * vx + vz * vz;
   const t = l2 > 0 ? clamp01(((px - ax) * vx + (pz - az) * vz) / l2) : 0;
-  return [Math.hypot(px - ax - vx * t, pz - az - vz * t), t];
+  segT = t; return Math.hypot(px - ax - vx * t, pz - az - vz * t);
 }
-/** Variable-radius polyline: signed distance + interpolated value of column `k` (2 = floor) at the closest point. */
-function polyField(pts: number[][], px: number, pz: number, k: number, rk: number): [number, number] {
+function seg(px: number, pz: number, ax: number, az: number, bx: number, bz: number): [number, number] { const d = segD(px, pz, ax, az, bx, bz); return [d, segT]; }
+/** Variable-radius polyline: signed distance (returned) + interpolated value of column `k` at the closest point (polyVal). */
+let polyVal = 0;
+function polyD(pts: number[][], px: number, pz: number, k: number, rk: number): number {
   let best = Infinity, val = 0;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
-    const [d, t] = seg(px, pz, a[0], a[1], b[0], b[1]);
-    const sd = d - lerp(a[rk], b[rk], t);
-    if (sd < best) { best = sd; val = lerp(a[k], b[k], t); }
+    const d = segD(px, pz, a[0], a[1], b[0], b[1]); const t = segT;
+    const sd = d - (a[rk] + (b[rk] - a[rk]) * t);
+    if (sd < best) { best = sd; val = a[k] + (b[k] - a[k]) * t; }
   }
-  return [best, val];
+  polyVal = val; return best;
 }
+function polyField(pts: number[][], px: number, pz: number, k: number, rk: number): [number, number] { const d = polyD(pts, px, pz, k, rk); return [d, polyVal]; }
+/** Tunnel bounding boxes (x0, z0, x1, z1), padded by the largest radius. */
+const TUN_BOX = CAVE_TUNNELS.map((t) => { let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, r = 0; for (const p of t.pts) { x0 = Math.min(x0, p[0]); z0 = Math.min(z0, p[1]); x1 = Math.max(x1, p[0]); z1 = Math.max(z1, p[1]); r = Math.max(r, p[3]); } return [x0 - r, z0 - r, x1 + r, z1 + r]; });
 
 // ───────────────────────── field evaluation (exact; baked below) ─────────────────────────
+/** Per primitive (halls then tunnels): hMin, hMax, w, bank (+2 spare); scratch distances / floors. */
+const PRIM_P = new Float64Array((CAVE_HALLS.length + CAVE_TUNNELS.length) * 6);
+[...CAVE_HALLS, ...CAVE_TUNNELS].forEach((p, i) => { PRIM_P[i * 6] = p.hMin; PRIM_P[i * 6 + 1] = p.hMax; PRIM_P[i * 6 + 2] = p.w; PRIM_P[i * 6 + 3] = p.bank; });
+const PRIM_D = new Float64Array(CAVE_HALLS.length + CAVE_TUNNELS.length), PRIM_F = new Float64Array(CAVE_HALLS.length + CAVE_TUNNELS.length);
 export interface CaveSample { dV: number; F: number; C: number; }
 const sOut: CaveSample = { dV: 0, F: 0, C: 0 };
 /** Exact cave field at (x, z): void footprint distance, floor and ceiling. Used for the bake; query the grid instead. */
 export function caveFieldExact(x: number, z: number, out: CaveSample = sOut): CaveSample {
   // void primitives: smooth union of the distances; params blended by soft-min weights
+  const np = PRIM_P.length / 6;
+  let dmin = Infinity;
+  for (let i = 0; i < CAVE_HALLS.length; i++) { const h = CAVE_HALLS[i]; const d = sdEll(h.x, h.z, h.rx, h.rz, h.rot, x, z); PRIM_D[i] = d; PRIM_F[i] = h.floor; if (d < dmin) dmin = d; }
+  for (let k = 0; k < CAVE_TUNNELS.length; k++) {
+    const i = CAVE_HALLS.length + k; const bb = TUN_BOX[k];
+    const bd = Math.hypot(Math.max(bb[0] - x, 0, x - bb[2]), Math.max(bb[1] - z, 0, z - bb[3]));
+    if (bd > 26) { PRIM_D[i] = bd; PRIM_F[i] = 0; continue; } // a lower bound, far enough to change nothing
+    const d = polyD(CAVE_TUNNELS[k].pts, x, z, 2, 3); PRIM_D[i] = d; PRIM_F[i] = polyVal; if (d < dmin) dmin = d;
+  }
+  // far inside the rock: only the (large, positive) distance matters
+  if (dmin > 16) { out.dV = dmin; out.F = 0; out.C = 0; return out; }
   let dV = Infinity; let wsum = 0, fref = 0, hMin = 0, hMax = 0, w = 0, bank = 0;
-  const ds: number[] = []; const ps: (Params & { f: number })[] = [];
-  for (const h of CAVE_HALLS) { ds.push(sdEll(h.x, h.z, h.rx, h.rz, h.rot, x, z)); ps.push({ ...h, f: h.floor }); }
-  for (const t of CAVE_TUNNELS) { const [d, f] = polyField(t.pts, x, z, 2, 3); ds.push(d); ps.push({ ...t, f }); }
-  let dmin = Infinity; for (const d of ds) dmin = Math.min(dmin, d);
-  for (let i = 0; i < ds.length; i++) {
-    dV = i === 0 ? ds[0] : smin(dV, ds[i], 5);
-    const wt = Math.exp(-(ds[i] - dmin) / 1.6); const p = ps[i];
-    wsum += wt; fref += p.f * wt; hMin += p.hMin * wt; hMax += p.hMax * wt; w += p.w * wt; bank += p.bank * wt;
+  for (let i = 0; i < np; i++) {
+    const d = PRIM_D[i];
+    dV = i === 0 ? d : smin(dV, d, 5);
+    if (d - dmin > 14) continue;
+    const wt = Math.exp(-(d - dmin) / 1.6);
+    wsum += wt; fref += PRIM_F[i] * wt; hMin += PRIM_P[i * 6] * wt; hMax += PRIM_P[i * 6 + 1] * wt; w += PRIM_P[i * 6 + 2] * wt; bank += PRIM_P[i * 6 + 3] * wt;
   }
   fref /= wsum; hMin /= wsum; hMax /= wsum; w /= wsum; bank /= wsum;
   // ragged walls (shared by physics and the mesh: both read dV from the grid)
@@ -160,22 +182,24 @@ export function caveFieldExact(x: number, z: number, out: CaveSample = sOut): Ca
   let F = fref + (nz.fbm(x * 0.06 - 4, z * 0.06 + 9, 3) * 0.55 + nz.noise(x * 0.5, z * 0.5) * 0.06) * (hMax > 12 ? 1 : 0.4);
   // lagoon (min): rock shore ~1.1 slope down to the bed
   {
-    const [dl] = polyField(LAGOON, x, z, 2, 2);
+    const dl = polyD(LAGOON, x, z, 2, 2);
     const dln = dl + nz.noise(x * 0.09 + 20, z * 0.09) * 2.2;
     F = Math.min(F, Math.max(LAGOON_BED + nz.noise(x * 0.2, z * 0.2) * 0.3, dln * 1.05 - 0.4));
   }
   // terraces (max): cliff edges with ~6:1 faces, edges broken by noise
-  for (const t of TERRACES) {
+  for (let ti = 0; ti < TERRACES.length; ti++) {
+    const t = TERRACES[ti];
     let d: number;
     if (t.e) d = sdEll(t.e[0], t.e[1], t.e[2], t.e[3], t.e[4], x, z);
-    else d = polyField(t.c!.map(([a, b]) => [a, b, 0, t.r!]), x, z, 2, 3)[0];
+    else d = polyD(TERR_PTS[ti]!, x, z, 2, 3);
+    if (d - 1.2 > (t.h - F) / 6) continue; // cliff foot can't reach here
     d += nz.noise(x * 0.17 + t.h, z * 0.17) * 1.1;
     const top = t.h + nz.noise(x * 0.4, z * 0.4 + t.h) * 0.06;
     F = Math.max(F, top - Math.max(0, d) * 6);
   }
   // ramps (set)
   for (const [a, b, hw] of RAMPS) {
-    const [d, t] = seg(x, z, a[0], a[1], b[0], b[1]);
+    const d = segD(x, z, a[0], a[1], b[0], b[1]); const t = segT;
     if (d > hw + 1.2) continue;
     const rh = lerp(a[2], b[2], t);
     const k = 1 - sstep(hw, hw + 1.2, d);
@@ -184,7 +208,7 @@ export function caveFieldExact(x: number, z: number, out: CaveSample = sOut): Ca
   }
   // north causeway: keep the floor around the north end of the lagoon dry and level
   {
-    const [d] = seg(x, z, -14, -38, 26, -40);
+    const d = segD(x, z, -14, -38, 26, -40);
     if (d < 9) F = lerp(F, Math.max(F, 3.4), 1 - sstep(5, 9, d));
   }
   // sea channel sill (underwater rock bar under the lip)
