@@ -56,6 +56,8 @@ export type ClientMsg =
   | { t: 'hello'; v: number; name: string; token: string; debug?: DebugJoin }
   | { t: 'input'; cmds: InputCmd[] }
   | { t: 'ping'; c: number }
+  /** Echo of the server's `sping` (feel3: server-measured RTT for the lag-compensation cap). */
+  | { t: 'spong'; n: number }
   | { t: 'inv'; op: InvOp };
 
 export interface RosterEntry { id: number; name: string; }
@@ -105,6 +107,8 @@ export type ServerMsg =
       dead?: number;
     }
   | { t: 'pong'; c: number; tick: number }
+  /** Server ping (feel3): the client answers `spong` with the same nonce immediately. */
+  | { t: 'sping'; n: number }
   | { t: 'msg'; text: string }
   | { t: 'inv'; inv: InvView }
   | { t: 'loot'; list: LootableView[] }

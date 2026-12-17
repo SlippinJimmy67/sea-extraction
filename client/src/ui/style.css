@@ -65,7 +65,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
 .hud-deckhull em { font-style: normal; color: var(--ink-dim); min-width: 30px; text-align: right; }
 
 .hud-hotbar { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 6px; }
-.hud-hotbar .slot { width: 112px; padding: 5px 9px 6px; background: var(--panel); border-top: 2px solid transparent; display: flex; align-items: baseline; gap: 7px; font-weight: 600; font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.72; transition: opacity 0.12s; }
+.hud-hotbar .slot { width: 124px; padding: 5px 9px 6px; background: var(--panel); border-top: 2px solid transparent; display: flex; align-items: baseline; gap: 7px; font-weight: 600; font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.72; transition: opacity 0.12s; }
 .hud-hotbar .slot.on { border-top-color: var(--rust); opacity: 1; background: var(--panel-strong); }
 .hud-hotbar .slot.empty .n { color: var(--ink-faint); }
 .hud-hotbar .k { font-size: 12px; color: var(--ink-dim); } .hud-hotbar .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .hud-hotbar .c { font-size: 13px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
@@ -111,9 +111,27 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
 .hud-status.bad .dot { background: var(--red); } .hud-status.warn .dot { background: var(--rust); }
 .hud-zone { position: absolute; top: 16px; left: 22px; font-size: 14px; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink-dim); }
 .hud-zone b { display: block; color: var(--ink); font-size: 22px; letter-spacing: 0.08em; }
-.hud-hint { position: absolute; bottom: 74px; left: 50%; transform: translateX(-50%); font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-dim);
-  display: flex; gap: 16px; transition: opacity 1s; white-space: nowrap; }
-.hud-hint .key { min-width: 20px; height: 20px; font-size: 12px; margin-right: 4px; border-color: var(--ink-dim); }
+.hud-hint { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-dim);
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; max-width: min(600px, calc(100vw - 700px)); min-width: 380px; transition: opacity 1s; white-space: nowrap; }
+.hud-hint .key { min-width: 18px; height: 18px; font-size: 11px; margin-right: 4px; border-color: var(--ink-dim); }
+/* feel3: low-health vignette, ammo by the crosshair, scope overlay */
+.hud-lowhp { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(110, 12, 8, 0.55) 85%, rgba(70, 6, 4, 0.85) 100%); }
+.hud-dmgflash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(150, 20, 10, 0.5) 100%); transition: opacity 0.35s ease-out; }
+.hud-xammo { position: absolute; left: calc(50% + 26px); top: calc(50% + 18px); font-size: 13px; font-weight: 600; letter-spacing: 0.06em; color: var(--ink); opacity: 0.5; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgba(0,0,0,0.8); transition: opacity 0.2s; }
+.hud-xammo.low { color: #e0a060; opacity: 0.85; } .hud-xammo.out { color: var(--red); opacity: 0.95; } .hud-xammo.hidden { opacity: 0; }
+.hud-scope { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.12s; }
+.hud-scope.show { opacity: 1; }
+.hud-scope .glass { position: absolute; left: 50%; top: 50%; width: 76vh; height: 76vh; transform: translate(-50%, -50%); border-radius: 50%;
+  box-shadow: 0 0 0 200vmax #050706, inset 0 0 6vh 3vh rgba(5, 10, 6, 0.95), inset 0 0 1.5vh 0.6vh rgba(120, 170, 110, 0.35);
+  background: radial-gradient(circle at 42% 38%, rgba(190, 230, 170, 0.07), rgba(40, 90, 50, 0.16) 60%, rgba(10, 30, 14, 0.42) 100%); }
+.hud-scope .glass::before { content: ''; position: absolute; left: 50%; top: 4%; bottom: 4%; width: 1.5px; margin-left: -0.75px; background: linear-gradient(rgba(10,14,10,.9) 0 44%, transparent 44% 56%, rgba(10,14,10,.9) 56%); }
+.hud-scope .glass::after { content: ''; position: absolute; top: 50%; left: 4%; right: 4%; height: 1.5px; margin-top: -0.75px; background: linear-gradient(90deg, rgba(10,14,10,.9) 0 44%, transparent 44% 56%, rgba(10,14,10,.9) 56%); }
+.hud-scope .dot { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: rgba(160, 30, 20, 0.95); }
+.hud-scope .bubble { position: absolute; left: 50%; top: 50%; width: 76vh; height: 76vh; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle at 30% 26%, rgba(255,255,240,0.10) 0 6%, transparent 7%), radial-gradient(circle at 68% 74%, rgba(255,255,240,0.05) 0 3%, transparent 4%); }
+.hud-scope .breath { position: absolute; left: 50%; top: calc(50% - 40vh - 6px); transform: translateX(-50%); width: 160px; height: 3px; background: rgba(236,230,214,.15); }
+.hud-scope .breath b { display: block; height: 100%; background: var(--ink-dim); }
+.hud-scope .tip { position: absolute; left: 50%; top: calc(50% - 40vh - 26px); transform: translateX(-50%); font-size: 12px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink-dim); }
 .hud-banner { position: absolute; top: 36%; left: 50%; transform: translate(-50%, -50%); padding: 14px 26px; background: var(--panel-strong); font-size: 22px; font-weight: 600;
   letter-spacing: 0.1em; text-transform: uppercase; text-align: center; display: none; pointer-events: auto; }
 .hud-banner.show { display: block; }

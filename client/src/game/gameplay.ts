@@ -1,6 +1,8 @@
 /**
  * OWNER: gameplay worker. Client side of combat, looting and extraction, owned by Game:
- *  - local (predicted) fire → muzzle flash, tracer along the exact server spread, recoil, sound, impact
+ *  - local (predicted) fire → muzzle flash / smoke along the barrel, cosmetic tracer + impact puff (the client
+ *    can't know the server's salted spread), per-weapon recoil pattern / shake, sound, spent cases; the server's
+ *    own-shot events then place the real decals (and a puff where the prediction missed by more than 0.6 m)
  *  - server events → remote shots, hit markers, damage direction, deaths, harpoon bolts, reveal / pickup sounds
  *  - "use" targets (search / stash / unload) → E mapping + prompt; inventory screen; trip summary
  *  - HUD gameplay state (hotbar, ammo, bloom, actions, death)
@@ -11,12 +13,15 @@ import { BTN, type BoatState, type InputCmd, type PlayerState } from '@shared/si
 import { aimRay, spreadDir, currentSpread, activeWeapon, canUseHands, type FireEvent } from '@shared/sim/weapons';
 import { traceRay, playerHitbox, rayBoat, type TraceTarget } from '@shared/sim/hitscan';
 import { staticBlockers } from '@shared/sim/colliders';
+import { sampleHeight, surfaceAt } from '@shared/world';
 import { findUse, type UseTarget } from '@shared/sim/use';
 import type { GameEvent } from '@shared/protocol';
 import type { Vec3 } from '@shared/sim/math';
 import { audio } from '../audio/audio';
 import type { AssetKey } from '../assets/manifest';
-import { CombatFx } from './combatFx';
+import { CombatFx, type ShellKind } from './combatFx';
+import { groundHeight } from '@shared/sim/player';
+import { waveHeight } from '@shared/waves';
 import { LootView } from './lootView';
 import { InventoryUI } from '../ui/inventory';
 import type { NetClient } from '../net/netClient';
@@ -26,7 +31,15 @@ import type { Hud, HudHotbarSlot, HudWeapon } from '../ui/hud';
 import type { InputSource } from './input';
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
+/** Hotbar labels that fit a slot (full names stay in the inventory / ammo readout). */
+const SHORT_NAME: Record<string, string> = { pipe_pistol: 'Pipe gun', revolver: 'Revolver', smg: 'SMG', shotgun: 'Coachgun', rifle: 'Rifle', harpoon: 'Harpoon', ar: 'Rigger AR', machete: 'Machete' };
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
+
+/** Footing surface for a case on land: rock or sand by the terrain material, wood on structures above the terrain. */
+function surfaceUnder(x: number, z: number, y: number): string {
+  if (y > sampleHeight(x, z) + 0.15) return 'wood';
+  return surfaceAt(x, z).rocky > 0.45 ? 'rock' : 'sand';
+}
 
 const IMPACT_SFX: Record<string, AssetKey> = { sand: 'sfx_impact_sand', rock: 'sfx_impact_rock', wood: 'sfx_impact_wood', metal: 'sfx_impact_metal', water: 'sfx_impact_water', flesh: 'sfx_impact_flesh' };
 const COMBAT_SFX: AssetKey[] = ['sfx_shot_pipe_pistol', 'sfx_shot_revolver', 'sfx_shot_smg', 'sfx_shot_shotgun', 'sfx_shot_rifle', 'sfx_shot_harpoon', 'sfx_shot_ar',
@@ -56,6 +69,12 @@ export class Gameplay {
   private wasDead = false;
   private lastRel = new Map<number, number>();
   private reloadPlayed = false;
+  /** Recoil pattern: index of the shot within the current burst, time of the last shot. */
+  private burstIdx = 0; private lastShotT = -10; private now = 0;
+  /** Recent predicted impact points (reconciled against the server's own-shot events). */
+  private predicted: { x: number; y: number; z: number; t: number }[] = [];
+  /** Delayed effects (bolt cycling: case + clack). */
+  private timers: { t: number; f: () => void }[] = [];
 
   constructor(private net: NetClient, private rig: CameraRig, private camera: THREE.PerspectiveCamera, scene: THREE.Object3D, uiRoot: HTMLElement,
     private hud: Hud, private input: InputSource, private hooks: GameplayHooks) {
@@ -72,6 +91,8 @@ export class Gameplay {
     audio.warmCombat(COMBAT_SFX);
     // Camera: boats + static structures block the boom.
     rig.colliders.push(this.boatCollider(), this.staticCollider());
+    this.fx.shellFloor = (x, y, z) => this.floorAt(x, y, z);
+    this.fx.onShellLand = (p, kind, surface) => audio.shell(p, kind, surface);
     net.onWelcome = () => { this.loot.setHome(net.home); };
     if (net.predictor) this.bindPredictor();
   }
@@ -154,13 +175,66 @@ export class Gameplay {
       if (p.rel > 0 && prev === 0) { const w = activeWeapon(p); if (w) audio.play(w.sfxReload as AssetKey, { pos: this.posOf(p.id), vol: 0.8, ref: 3 }); }
       this.lastRel.set(p.id, p.rel);
     }
+    // Remote reloads dump spent cases too (revolver / pipe pistol / coachgun).
+    for (const p of this.hooks.remotePlayers()) if (p.rel > 0 && (this.lastRelDump.get(p.id) ?? 0) === 0) this.dumpCases(p);
+    for (const p of this.hooks.remotePlayers()) this.lastRelDump.set(p.id, p.rel);
     if (me) {
-      if (me.rel > 0 && !this.reloadPlayed) { const w = activeWeapon(me); if (w) audio.play(w.sfxReload as AssetKey, { vol: 0.75 }); this.reloadPlayed = true; }
+      if (me.rel > 0 && !this.reloadPlayed) { const w = activeWeapon(me); if (w) audio.play(w.sfxReload as AssetKey, { vol: 0.75 }); this.reloadPlayed = true; this.dumpCases(me); }
       if (me.rel === 0) this.reloadPlayed = false;
+      // Per-weapon ADS zoom; the rifle's bottle-glass scope (sway, hold breath on Shift).
+      const w = activeWeapon(me);
+      const aiming = me.aim && me.hp > 0 && canUseHands(me) && me.slot < 3;
+      this.rig.adsFov = w && me.slot < 3 ? w.adsFov : 0.72;
+      this.rig.scoped = aiming && !!w?.scope && me.rel === 0;
+      this.rig.holdBreath = this.rig.scoped && (this.input.buttons() & BTN.SPRINT) !== 0;
+      const av = this.hooks.avatar(me.id);
+      if (av && av.muzzleWorld(v1)) this.fx.barrelSmoke(v1, dt);
     }
+    this.now += dt;
+    for (let i = this.timers.length - 1; i >= 0; i--) if (this.now >= this.timers[i].t) { const f = this.timers[i].f; this.timers.splice(i, 1); f(); }
+    this.predicted = this.predicted.filter((q) => this.now - q.t < 1.5);
     this.fx.update(dt);
   }
   private wasExt = false;
+  private lastRelDump = new Map<number, number>();
+
+  /** Revolver / pipe pistol / coachgun: the reload dumps the fired cases at the shooter's feet. */
+  private dumpCases(p: PlayerState): void {
+    const w = activeWeapon(p); if (!w?.shell || w.shell.when !== 'reload' || p.slot > 2) return;
+    const n = Math.max(1, Math.min(6, w.mag - (p.mags[p.slot] ?? 0)));
+    const av = this.hooks.avatar(p.id); if (!av) return;
+    const base = v3.copy(av.object3d.position); base.y += 1.05;
+    const kind = w.shell.kind as ShellKind;
+    for (let i = 0; i < n; i++) this.timers.push({ t: this.now + 0.25 + i * 0.03, f: () => this.fx.shell(kind, v2.copy(base).add(v1.set((Math.random() - 0.5) * 0.1, 0, (Math.random() - 0.5) * 0.1)), v1.set((Math.random() - 0.5) * 0.3, -0.6, (Math.random() - 0.5) * 0.3)) });
+  }
+
+  /** Eject the case for a shot now (or on the bolt cycle). */
+  private ejectCase(id: number, w: ReturnType<typeof weaponOf>, local: boolean): void {
+    if (!w?.shell || w.shell.when === 'reload') return;
+    const go = () => {
+      const av = this.hooks.avatar(id); if (!av) return;
+      const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+      if (!av.ejectWorld(pos, dir)) return;
+      this.fx.shell(w.shell!.kind as ShellKind, pos, dir);
+      if (w.shell!.when === 'cycle') audio.bolt(local ? undefined : pos);
+    };
+    if (w.shell.when === 'cycle') this.timers.push({ t: this.now + 0.42, f: go }); else go();
+  }
+
+  /** Floor for spent cases: terrain / structures, a boat deck below, or the sea. */
+  private floorAt(x: number, y: number, z: number): { y: number; surface: string } | null {
+    let best: { y: number; surface: string } | null = null;
+    for (const b of this.hooks.boats()) {
+      if (Math.hypot(b.x - x, b.z - z) > 14) continue;
+      const h = rayBoat(b, x, y, z, 0, -1, 0, 3);
+      if (h && (!best || y - h.t > best.y)) best = { y: y - h.t, surface: 'wood' };
+    }
+    if (best) return best;
+    const g = groundHeight(x, z, y, 0.1);
+    const water = waveHeight(x, z, this.hooks.waveT());
+    if (water > g) return { y: water, surface: 'water' };
+    return { y: g, surface: surfaceUnder(x, z, g) };
+  }
 
   private equippedAmmo(id: string): boolean {
     const me = this.net.predictor?.me; if (!me) return false;
@@ -178,22 +252,34 @@ export class Gameplay {
     if (ev.kind === 'dry' || ev.kind === 'misfire') { audio.play('sfx_dry_fire', { vol: ev.kind === 'misfire' ? 1 : 0.7, rate: ev.kind === 'misfire' ? 0.85 : 1 }); if (ev.kind === 'misfire') this.rig.addShake(0.15); return; }
     if (ev.kind === 'swing') { audio.play('sfx_melee_hit', { vol: 0.5, rate: 1.3 }); av?.kick(0.8); this.rig.addRecoil(0.01, 0.03); return; }
     audio.shot(w.sfxShot as AssetKey, this.hooks.myPos, true);
-    this.rig.addRecoil(w.recoil * (p.aim ? 0.75 : 1), (Math.random() - 0.5) * 2 * w.recoilYaw);
+    // Recoil: vertical kick + a learnable horizontal pattern over the burst (+ a little jitter), per-weapon recovery.
+    const period = 60 / w.rpm;
+    if (this.now - this.lastShotT > period * 1.8 + 0.12) this.burstIdx = 0;
+    this.lastShotT = this.now;
+    const pat = w.recoilPattern[Math.min(this.burstIdx, w.recoilPattern.length - 1)] ?? 0;
+    this.burstIdx++;
+    const adsK = p.aim ? 0.75 : 1;
+    this.rig.addRecoil(w.recoil * adsK * (0.92 + Math.random() * 0.16), (pat + (Math.random() - 0.5) * 0.7) * w.recoilYaw * adsK, w.recoilRecover);
+    this.rig.addShake(w.shake * (p.aim ? 0.6 : 1));
     av?.kick(Math.min(1, 0.35 + w.recoil * 8));
-    // Same ray + spread as the server (deterministic seed), traced against what we see.
+    // Cosmetic: the client's unsalted spread has the server's cone but not its pellets (anti-cheat), so this tracer /
+    // puff is a prediction; decals come from the server's events.
     const boats = this.net.predictor!.world.boats;
     aimRay(p, boats, O, D);
     const muzzle = av && av.muzzleWorld(v1) ? v1 : v1.set(O[0], O[1], O[2]);
-    const dirV = v3.set(D[0], D[1], D[2]);
+    const dirV = av && av.muzzleDir(v3) ? v3 : v3.set(D[0], D[1], D[2]);
     this.fx.muzzle(muzzle, dirV, w.pellets > 1 ? 1.4 : w.cls === 'rifle' ? 1.2 : 1);
+    this.ejectCase(p.id, w, true);
     if (w.projSpeed > 0) return; // the bolt arrives as a server event
     const world = { players: this.targets(), boats: [...this.hooks.boats()], waveT: this.hooks.waveT() };
+    const mz = muzzle.clone();
     for (let k = 0; k < w.pellets; k++) {
       spreadDir(p, w, ev.shot, k, D, PD);
       const hit = traceRay(O[0], O[1], O[2], PD[0], PD[1], PD[2], w.range, world, { ignore: p.id, ignoreBoat: p.boat || undefined });
       v2.set(hit.x, hit.y, hit.z);
-      if (k < 3 || Math.random() < 0.4) this.fx.tracer(muzzle, v2);
-      this.fx.impact(v2, v3.set(hit.nx, hit.ny, hit.nz), hit.surface, hit.kind);
+      if (k < 3 || Math.random() < 0.4) this.fx.tracer(mz, v2);
+      this.fx.impact(v2, v3.set(hit.nx, hit.ny, hit.nz), hit.surface, hit.kind, 'puff');
+      if (hit.kind !== 'none') this.predicted.push({ x: hit.x, y: hit.y, z: hit.z, t: this.now });
       if (k === 0 && hit.kind !== 'none' && hit.kind !== 'player') audio.play(IMPACT_SFX[hit.surface], { pos: v2, vol: 0.55, ref: 2.5, delay: hit.t / 900 });
     }
     void cmd;
@@ -210,7 +296,15 @@ export class Gameplay {
     const myId = this.net.myId;
     switch (e.e) {
       case 'shot': {
-        if (e.id === myId) return; // drawn when predicted
+        if (e.id === myId) {
+          // Authoritative impact of our own (predicted) shot: decal here; a puff too if the prediction landed elsewhere.
+          if (e.k === 'none') return;
+          const at = v2.set(e.h[0], e.h[1], e.h[2]); const n = v3.set(e.n[0], e.n[1], e.n[2]);
+          const near = this.predicted.some((q) => Math.hypot(q.x - at.x, q.y - at.y, q.z - at.z) < 0.6);
+          this.fx.impact(at, n, e.s, e.k, near ? 'decal' : 'all');
+          if (!near && e.k !== 'player') audio.play(IMPACT_SFX[e.s] ?? 'sfx_impact_sand', { pos: at, vol: 0.45, ref: 2.5 });
+          return;
+        }
         const w = weaponOf(e.w); const av = this.hooks.avatar(e.id);
         const from = av && av.muzzleWorld(v1) ? v1 : v1.set(e.o[0], e.o[1], e.o[2]);
         const to = v2.set(e.h[0], e.h[1], e.h[2]);
@@ -218,9 +312,11 @@ export class Gameplay {
         // Only the first pellet of a burst plays the shot / flash.
         if (this.lastShotKey !== `${e.id}:${this.frame}`) {
           this.lastShotKey = `${e.id}:${this.frame}`;
-          this.fx.muzzle(from, dir, w && w.pellets > 1 ? 1.4 : 1);
+          const barrel = new THREE.Vector3();
+          this.fx.muzzle(from, av && av.muzzleDir(barrel) ? barrel : dir, w && w.pellets > 1 ? 1.4 : 1);
           if (w) audio.shot(w.sfxShot as AssetKey, from, false);
           av?.kick(0.6);
+          this.ejectCase(e.id, w, false);
         }
         this.fx.tracer(from, to);
         this.fx.impact(to, new THREE.Vector3(e.n[0], e.n[1], e.n[2]), e.s, e.k);
@@ -235,7 +331,10 @@ export class Gameplay {
           this.hud.hitMarker(e.head, e.kill);
           if (e.boat) audio.play('sfx_impact_hull_metal', { vol: 0.25, rate: 1.4 });
           else audio.play('sfx_ui_hitmarker', { vol: e.head ? 0.95 : 0.6, rate: e.head ? 1.35 : 1 });
-          if (e.kill && !e.boat) audio.play('sfx_ui_confirm', { vol: 0.5, rate: 0.8 });
+          if (e.head && !e.boat) audio.headTink();
+          if (e.kill && !e.boat) audio.killConfirm();
+          // Victim flinch (additive hit reaction), away from us.
+          if (!e.boat && !e.kill) this.hooks.avatar(e.tgt)?.flinch(this.hooks.myPos, e.head, e.dmg / 60);
         }
         if (e.tgt === myId && !e.boat) {
           const dx = e.from[0] - this.hooks.myPos.x, dz = e.from[2] - this.hooks.myPos.z;
@@ -244,11 +343,13 @@ export class Gameplay {
           this.hud.damageFrom(rel, e.dmg);
           this.rig.addShake(Math.min(0.8, 0.25 + e.dmg / 60));
           audio.play('sfx_impact_flesh', { vol: 0.8 });
+          if (!e.kill) this.hooks.avatar(myId)?.flinch(v1.set(e.from[0], e.from[1], e.from[2]), e.head, e.dmg / 60);
         }
         return;
       }
       case 'death': {
-        audio.play('sfx_body_fall', { pos: { x: e.x, y: e.y, z: e.z }, vol: 0.9, ref: 3 });
+        this.hooks.avatar(e.id)?.killedFrom(e.by && e.by !== e.id ? this.posOf(e.by) as THREE.Vector3 : v1.set(e.x, e.y, e.z - 1));
+        this.timers.push({ t: this.now + 0.55, f: () => audio.play('sfx_body_fall', { pos: { x: e.x, y: e.y, z: e.z }, vol: 0.9, ref: 3 }) });
         return;
       }
       case 'proj': {
@@ -334,7 +435,7 @@ export class Gameplay {
     const meds = (res.bandage ?? 0) + (res.medkit ?? 0);
     const hotbar: HudHotbarSlot[] = [0, 1, 2].map((i) => {
       const id = me.eq[i]; const w = weaponOf(id);
-      return { key: String(i + 1), label: id ? ITEMS[id]?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
+      return { key: String(i + 1), label: id ? SHORT_NAME[id] ?? ITEMS[id]?.name ?? id : ['Primary', 'Sidearm', 'Melee'][i], count: w && w.mag > 0 ? `${me.mags[i]}` : '', empty: !id };
     });
     hotbar.push({ key: '4', label: 'Meds', count: meds ? `${res.bandage ?? 0}·${res.medkit ?? 0}` : '', empty: meds === 0 });
     const w = activeWeapon(me);

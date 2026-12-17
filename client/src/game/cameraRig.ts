@@ -36,13 +36,26 @@ export class CameraRig {
   private mode: 'foot' | 'boat' = 'foot';
   private modeBlend = 0;
   private idleLook = 0;
-  private recoilP = 0; private recoilY = 0;
+  private recoilP = 0; private recoilY = 0; private recover = 0.8;
   private shake = 0;
+  /** Field of view multiplier when aiming, per weapon (WeaponStats.adsFov); set by gameplay every frame. */
+  adsFov = AIM_CAM.fovAim;
+  /** Rifle scope up (sway + hold breath apply). */
+  scoped = false;
+  /** Hold-breath key down (Shift) while scoped. */
+  holdBreath = false;
+  /** Breath left (0..1): 4 s of steady aim, then a shaky recovery. */
+  breath = 1;
+  private breathOut = 0;
+  private swayT = Math.random() * 10; private swayY = 0; private swayP = 0;
+  get holding(): boolean { return this.scoped && this.holdBreath && this.breath > 0 && this.breathOut <= 0; }
   private fovKick = 0;
   /** Extra collision sources (boats, structures). */
   colliders: CameraCollider[] = [];
   /** Current boom length (m), for fading the character when the camera is very close. */
   get boom(): number { return this.dist; }
+  /** 0..1 how far into the aim (ADS) blend the camera is. */
+  get aimAmount(): number { return this.aimBlend; }
   settings: CamSettings = { sensitivity: 1, fov: 72, invertY: false };
 
   constructor(readonly camera: THREE.PerspectiveCamera) {}
@@ -50,7 +63,7 @@ export class CameraRig {
   /** Apply mouse delta (pixels). */
   look(dx: number, dy: number): void {
     // Aim sensitivity follows the zoom (same angular speed per screen fraction).
-    const s = 0.0022 * this.settings.sensitivity * (1 - this.aimBlend * (1 - AIM_CAM.fovAim * 0.85));
+    const s = 0.0022 * this.settings.sensitivity * (1 - this.aimBlend * (1 - this.adsFov * 0.85));
     this.yaw -= dx * s;
     this.pitch -= dy * s * (this.settings.invertY ? -1 : 1);
     this.pitch = clamp(this.pitch, -1.25, 1.1);
@@ -63,10 +76,10 @@ export class CameraRig {
   snap(): void { this.havePivot = false; }
 
   /** Weapon recoil: kick the view up (rad) with a little random yaw; most of it recovers on a curve. */
-  addRecoil(pitch: number, yaw: number): void {
+  addRecoil(pitch: number, yaw: number, recover = 0.8): void {
     this.pitch = clamp(this.pitch + pitch, -1.25, 1.1); this.yaw += yaw;
-    this.recoilP += pitch; this.recoilY += yaw;
-    this.fovKick = Math.min(3, this.fovKick + pitch * 40);
+    this.recoilP += pitch; this.recoilY += yaw; this.recover = recover;
+    this.fovKick = Math.min(3, this.fovKick + pitch * 40 * (this.scoped ? 0.3 : 1));
   }
   /** Camera shake (getting hit, explosions). */
   addShake(a: number): void { this.shake = Math.min(1, this.shake + a); }
@@ -78,11 +91,12 @@ export class CameraRig {
     if (this.recoilP !== 0 || this.recoilY !== 0) {
       const k = 1 - Math.exp(-dt * 10);
       const rp = this.recoilP * k, ry = this.recoilY * k;
-      this.pitch = clamp(this.pitch - rp * 0.8, -1.25, 1.1); this.yaw -= ry * 0.6;
+      this.pitch = clamp(this.pitch - rp * this.recover, -1.25, 1.1); this.yaw -= ry * this.recover * 0.75;
       this.recoilP -= rp; this.recoilY -= ry;
       if (Math.abs(this.recoilP) < 1e-5) this.recoilP = 0; if (Math.abs(this.recoilY) < 1e-5) this.recoilY = 0;
     }
     this.fovKick *= Math.exp(-dt * 14);
+    this.updateSway(dt);
     const newMode = target.kind;
     if (newMode !== this.mode) { this.mode = newMode; }
     this.modeBlend += ((newMode === 'boat' ? 1 : 0) - this.modeBlend) * Math.min(1, dt * 4);
@@ -122,7 +136,7 @@ export class CameraRig {
     let back: number, side: number, up: number, fov: number;
     if (target.kind === 'foot') {
       back = THREE.MathUtils.lerp(AIM_CAM.back, AIM_CAM.backAim, ab); side = THREE.MathUtils.lerp(AIM_CAM.side, AIM_CAM.sideAim, ab); up = THREE.MathUtils.lerp(AIM_CAM.up, AIM_CAM.upAim, ab);
-      fov = THREE.MathUtils.lerp(this.settings.fov, this.settings.fov * AIM_CAM.fovAim, ab) + this.fovKick;
+      fov = THREE.MathUtils.lerp(this.settings.fov, this.settings.fov * this.adsFov, ab) + this.fovKick;
     } else {
       back = 3.2 + target.length * 0.85; side = 0; up = 0.3;
       fov = this.settings.fov + Math.min(6, target.speed * 0.35);
@@ -161,6 +175,25 @@ export class CameraRig {
       this.shake *= Math.exp(-dt * 6);
     }
     if (Math.abs(cam.fov - fov) > 0.01) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 10); cam.updateProjectionMatrix(); }
+  }
+
+  /**
+   * Scope sway: a slow figure-eight on the real aim (it moves the look direction the shot uses, so it matters),
+   * plus breathing. Holding breath (Shift) steadies it to ~12 % for 4 s; running out forces a shaky exhale.
+   */
+  private updateSway(dt: number): void {
+    const k = this.scoped ? 1 : 0;
+    if (this.holding) this.breath = Math.max(0, this.breath - dt / 4);
+    else this.breath = Math.min(1, this.breath + dt / (this.breathOut > 0 ? 3 : 2));
+    if (this.scoped && this.holdBreath && this.breath <= 0 && this.breathOut <= 0) this.breathOut = 1.6;
+    this.breathOut = Math.max(0, this.breathOut - dt);
+    const amp = k * 0.0055 * (this.holding ? 0.12 : this.breathOut > 0 ? 2.2 : 1);
+    this.swayT += dt * (this.breathOut > 0 ? 1.8 : 1);
+    const t = this.swayT;
+    const sy = amp * (Math.sin(t * 0.9) + 0.35 * Math.sin(t * 2.3 + 1.3));
+    const sp = amp * (0.6 * Math.sin(t * 1.8 + 0.4) + 0.4 * Math.sin(t * 0.55)) + (this.holding ? 0 : k * 0.0016 * Math.sin(t * 1.6));
+    this.yaw += sy - this.swayY; this.pitch = clamp(this.pitch + sp - this.swayP, -1.25, 1.1);
+    this.swayY = sy; this.swayP = sp;
   }
 
   /** Minimum camera height at (x,z): above terrain and above the water surface. */

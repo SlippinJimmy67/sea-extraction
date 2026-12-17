@@ -112,6 +112,66 @@ class AudioSystem {
     src.connect(bp); bp.connect(g); g.connect(pan); pan.connect(this.master); src.start();
   }
 
+  // ───────────── feel3: synthesised combat foley (no sample needed, positional) ─────────────
+  private noiseBuf: AudioBuffer | null = null;
+  private noise(): AudioBuffer {
+    const ctx = this.ctx!;
+    if (!this.noiseBuf) { const n = ctx.sampleRate; const b = ctx.createBuffer(1, n, ctx.sampleRate); const d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; this.noiseBuf = b; }
+    return this.noiseBuf;
+  }
+  private out(pos: { x: number; y: number; z: number } | undefined, ref = 1.5, max = 40): AudioNode | null {
+    if (!this.ctx || !this.master || this.ctx.state !== 'running') return null;
+    if (pos && Math.hypot(pos.x - this.camPos.x, pos.y - this.camPos.y, pos.z - this.camPos.z) > max) return null;
+    if (!pos) return this.master;
+    const p = this.panner(pos.x, pos.y, pos.z, ref, max); p.connect(this.master); return p;
+  }
+  /** Metallic ping: a few inharmonic partials with fast decay. */
+  private ping(dst: AudioNode, t: number, f: number, vol: number, dec: number): void {
+    const ctx = this.ctx!;
+    for (const [m, a] of [[1, 1], [2.76, 0.5], [5.4, 0.25], [8.9, 0.12]] as const) {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f * m;
+      const g = ctx.createGain(); g.gain.setValueAtTime(vol * a, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dec / Math.sqrt(m));
+      o.connect(g); g.connect(dst); o.start(t); o.stop(t + dec + 0.05);
+    }
+  }
+  private thud(dst: AudioNode, t: number, freq: number, vol: number, dur: number, q = 1): void {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource(); src.buffer = this.noise(); src.playbackRate.value = 0.7 + Math.random() * 0.6;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q;
+    const g = ctx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp); bp.connect(g); g.connect(dst); src.start(t, Math.random() * 0.5); src.stop(t + dur + 0.02);
+  }
+  /** A spent case landing: brass tinkles on hard ground / wood, a plastic shell thocks, sand just patters. */
+  shell(pos: { x: number; y: number; z: number }, kind: 'brass' | 'rifle' | 'shell', surface: string, vol = 1): void {
+    const dst = this.out(pos, 1.2, 30); if (!dst) return;
+    const t = this.ctx!.currentTime;
+    const soft = surface === 'sand' || surface === 'water';
+    if (kind === 'shell') { this.thud(dst, t, soft ? 500 : 900, 0.35 * vol, 0.08, 2); return; }
+    if (soft) { this.thud(dst, t, 2600, 0.12 * vol, 0.04, 1.5); return; }
+    const f = (kind === 'rifle' ? 2300 : 3100) * (0.92 + Math.random() * 0.16);
+    this.ping(dst, t, f, 0.11 * vol, 0.32);
+    this.ping(dst, t + 0.09 + Math.random() * 0.05, f * 1.04, 0.05 * vol, 0.2);
+  }
+  /** Bolt worked: two dry metal clacks. */
+  bolt(pos?: { x: number; y: number; z: number }): void {
+    const dst = this.out(pos, 2, 40); if (!dst) return;
+    const t = this.ctx!.currentTime;
+    this.thud(dst, t, 1800, 0.5, 0.05, 3); this.ping(dst, t, 1400, 0.05, 0.06);
+    this.thud(dst, t + 0.17, 2200, 0.55, 0.05, 3); this.ping(dst, t + 0.17, 1700, 0.06, 0.07);
+  }
+  /** Kill confirmed: a low thump under a two-note metallic ring (distinct from the hit marker). */
+  killConfirm(): void {
+    const dst = this.out(undefined); if (!dst) return;
+    const t = this.ctx!.currentTime;
+    this.thud(dst, t, 160, 0.9, 0.18, 0.8);
+    this.ping(dst, t + 0.02, 880, 0.22, 0.5); this.ping(dst, t + 0.11, 1320, 0.18, 0.6);
+  }
+  /** Headshot: a bright tink on top of the hit marker. */
+  headTink(): void {
+    const dst = this.out(undefined); if (!dst) return;
+    this.ping(dst, this.ctx!.currentTime, 2600, 0.16, 0.25);
+  }
+
   /** Preload combat sounds (call once a game starts). */
   warmCombat(keys: AssetKey[]): void { for (const k of keys) this.buf(k); }
 

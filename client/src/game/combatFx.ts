@@ -89,6 +89,36 @@ class Particles {
   }
 }
 
+/** Bullet-hole decal textures per surface (dark core, torn rim). */
+function makeDecalTex(kind: 'hole' | 'metal' | 'wood' | 'sand'): THREE.Texture {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d')!;
+  g.translate(32, 32);
+  if (kind === 'sand') {
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, 30); gr.addColorStop(0, 'rgba(40,30,20,0.85)'); gr.addColorStop(0.5, 'rgba(70,55,35,0.45)'); gr.addColorStop(1, 'rgba(90,70,45,0)');
+    g.fillStyle = gr; g.fillRect(-32, -32, 64, 64);
+  } else {
+    // scorch / chipped ring
+    const ring = g.createRadialGradient(0, 0, 4, 0, 0, 30);
+    if (kind === 'metal') { ring.addColorStop(0, 'rgba(230,225,210,0.9)'); ring.addColorStop(0.35, 'rgba(170,165,150,0.55)'); ring.addColorStop(1, 'rgba(60,55,50,0)'); }
+    else if (kind === 'wood') { ring.addColorStop(0, 'rgba(225,190,140,0.9)'); ring.addColorStop(0.45, 'rgba(160,120,80,0.5)'); ring.addColorStop(1, 'rgba(60,40,25,0)'); }
+    else { ring.addColorStop(0, 'rgba(200,195,185,0.75)'); ring.addColorStop(0.4, 'rgba(120,115,105,0.45)'); ring.addColorStop(1, 'rgba(40,40,40,0)'); }
+    g.fillStyle = ring;
+    // jagged rim
+    g.beginPath();
+    for (let i = 0; i <= 18; i++) { const a = (i / 18) * Math.PI * 2; const r = (kind === 'wood' ? 18 : 22) + Math.random() * 9; g.lineTo(Math.cos(a) * r * (kind === 'wood' ? 1.5 : 1), Math.sin(a) * r * (kind === 'wood' ? 0.7 : 1)); }
+    g.fill();
+    // hole
+    const h = g.createRadialGradient(0, 0, 0, 0, 0, 8); h.addColorStop(0, 'rgba(8,6,5,1)'); h.addColorStop(0.7, 'rgba(15,12,10,0.95)'); h.addColorStop(1, 'rgba(20,16,12,0)');
+    g.fillStyle = h; g.beginPath(); g.arc(0, 0, 8, 0, Math.PI * 2); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+export type ShellKind = 'brass' | 'rifle' | 'shell';
+/** Floor under a falling case: height + surface, or null over open water. */
+export type ShellFloor = (x: number, y: number, z: number) => { y: number; surface: string } | null;
+interface Shell { mesh: THREE.Mesh; kind: ShellKind; vx: number; vy: number; vz: number; wx: number; wy: number; wz: number; life: number; bounces: number; rest: boolean; }
+
 interface Tracer { mesh: THREE.Mesh; ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; len: number; t: number; speed: number; active: boolean; }
 interface Bolt { mesh: THREE.Mesh; x: number; y: number; z: number; vx: number; vy: number; vz: number; g: number; active: boolean; life: number; }
 interface Decal { mesh: THREE.Mesh; life: number; }
@@ -112,6 +142,14 @@ export class CombatFx {
   private tracerMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
   private decalMat = new THREE.MeshBasicMaterial({ color: 0x1a1612, transparent: true, opacity: 0.75, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
   private tmp = new THREE.Vector3(); private tmp2 = new THREE.Vector3(); private q = new THREE.Quaternion();
+  private decalTex = { hole: makeDecalTex('hole'), metal: makeDecalTex('metal'), wood: makeDecalTex('wood'), sand: makeDecalTex('sand') };
+  private shells: Shell[] = [];
+  private shellNext = 0;
+  /** Ground query for spent cases (set by gameplay: terrain, structures, boat decks). */
+  shellFloor: ShellFloor | null = null;
+  /** A case hit the floor (first bounce): position, kind, surface (sound). */
+  onShellLand: ((p: THREE.Vector3, kind: ShellKind, surface: string) => void) | null = null;
+  private smokeT = 0;
 
   constructor(private camera: THREE.Camera) {
     this.root.add(this.dust.points, this.glow.points, this.light);
@@ -127,8 +165,17 @@ export class CombatFx {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flashTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
       s.visible = false; s.renderOrder = 6; this.root.add(s); this.flashes.push({ s, t: 0 });
     }
-    const dg = new THREE.CircleGeometry(0.06, 8);
-    for (let i = 0; i < 80; i++) { const m = new THREE.Mesh(dg, this.decalMat.clone()); m.visible = false; this.root.add(m); this.decals.push({ mesh: m, life: 0 }); }
+    const dg = new THREE.PlaneGeometry(0.16, 0.16);
+    for (let i = 0; i < 120; i++) { const mat = this.decalMat.clone(); mat.color.set(0xffffff); mat.map = this.decalTex.hole; const m = new THREE.Mesh(dg, mat); m.visible = false; this.root.add(m); this.decals.push({ mesh: m, life: 0 }); }
+    // Spent cases: brass pistol / rifle cases, red plastic shotgun shells (real sizes).
+    const brass = new THREE.MeshStandardMaterial({ color: 0xc9a14a, metalness: 0.9, roughness: 0.35 });
+    const red = new THREE.MeshStandardMaterial({ color: 0x8e2a1c, metalness: 0, roughness: 0.6 });
+    const geo = { brass: new THREE.CylinderGeometry(0.0048, 0.0048, 0.02, 6), rifle: new THREE.CylinderGeometry(0.0055, 0.0062, 0.055, 6), shell: new THREE.CylinderGeometry(0.0095, 0.0095, 0.065, 8) };
+    for (let i = 0; i < 64; i++) {
+      const kind: ShellKind = i < 36 ? 'brass' : i < 52 ? 'rifle' : 'shell';
+      const m = new THREE.Mesh(geo[kind], kind === 'shell' ? red : brass); m.visible = false; m.castShadow = false; this.root.add(m);
+      this.shells.push({ mesh: m, kind, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, life: 0, bounces: 0, rest: false });
+    }
   }
 
   /** Muzzle flash sprite + light burst at a world position along `dir`. */
@@ -139,8 +186,69 @@ export class CombatFx {
     (f.s.material as THREE.SpriteMaterial).rotation = Math.random() * Math.PI;
     this.light.position.copy(pos).addScaledVector(dir, 0.3);
     this.light.intensity = 26 * big; this.lightT = 0.06;
-    // a little smoke
-    for (let i = 0; i < 3; i++) this.dust.emit(pos.x + dir.x * 0.2, pos.y + dir.y * 0.2, pos.z + dir.z * 0.2, dir.x * 0.8 + (Math.random() - 0.5) * 0.3, 0.3 + Math.random() * 0.3, dir.z * 0.8 + (Math.random() - 0.5) * 0.3, SMOKE, 0.12, 0.7, { drag: 2.5, grow: 0.35, alpha: 0.25 });
+    // Smoke: a fast puff out along the barrel, then a lazy curl rising off the muzzle.
+    const r = () => Math.random() - 0.5;
+    for (let i = 0; i < 4; i++) {
+      const sp = 1.5 + Math.random() * 2.5 * big;
+      this.dust.emit(pos.x + dir.x * 0.05, pos.y + dir.y * 0.05, pos.z + dir.z * 0.05, dir.x * sp + r() * 0.3, dir.y * sp + 0.15 + r() * 0.2, dir.z * sp + r() * 0.3, SMOKE, 0.06 + 0.04 * big, 0.6 + Math.random() * 0.5, { drag: 5, grow: 0.45 * big, alpha: 0.32 });
+    }
+    for (let i = 0; i < 2; i++) this.dust.emit(pos.x, pos.y, pos.z, r() * 0.08, 0.25 + Math.random() * 0.2, r() * 0.08, SMOKE, 0.04, 1.4 + Math.random(), { drag: 0.8, grow: 0.12, alpha: 0.18 });
+    this.smokeT = Math.min(3, this.smokeT + 0.25 * big);
+  }
+
+  /** Barrel smoke after sustained fire: call every frame with the current muzzle (wisps while hot). */
+  barrelSmoke(pos: THREE.Vector3, dt: number): void {
+    if (this.smokeT <= 0.6) { this.smokeT = Math.max(0, this.smokeT - dt); return; }
+    this.smokeT = Math.max(0, this.smokeT - dt * 0.6);
+    if (Math.random() < dt * 14 * Math.min(1, this.smokeT - 0.6)) this.dust.emit(pos.x, pos.y, pos.z, (Math.random() - 0.5) * 0.05, 0.3 + Math.random() * 0.15, (Math.random() - 0.5) * 0.05, SMOKE, 0.03, 1.6, { drag: 0.6, grow: 0.1, alpha: 0.14 });
+  }
+
+  /** Eject a spent case from `pos` toward `dir` (right/up of the gun), inheriting the shooter's velocity. */
+  shell(kind: ShellKind, pos: THREE.Vector3, dir: THREE.Vector3, carry?: THREE.Vector3): void {
+    const pool = this.shells.filter((x) => x.kind === kind);
+    let sh = pool.find((x) => x.life <= 0);
+    if (!sh) { sh = pool[this.shellNext++ % pool.length]; }
+    const sp = (kind === 'shell' ? 1.2 : 2.4) + Math.random() * 1.2;
+    sh.mesh.position.copy(pos); sh.mesh.visible = true;
+    sh.mesh.quaternion.setFromUnitVectors(this.tmp.set(0, 1, 0), this.tmp2.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize());
+    sh.vx = dir.x * sp + (carry?.x ?? 0); sh.vy = dir.y * sp + 0.6 + Math.random() * 0.8 + (carry?.y ?? 0); sh.vz = dir.z * sp + (carry?.z ?? 0);
+    sh.wx = (Math.random() - 0.5) * 40; sh.wy = (Math.random() - 0.5) * 30; sh.wz = (Math.random() - 0.5) * 40;
+    sh.life = 9; sh.bounces = 0; sh.rest = false;
+  }
+
+  private updateShells(dt: number): void {
+    for (const sh of this.shells) {
+      if (sh.life <= 0) continue;
+      sh.life -= dt;
+      const m = sh.mesh;
+      if (sh.life <= 0) { m.visible = false; continue; }
+      if (sh.rest) continue;
+      sh.vy -= 9.8 * dt;
+      const p = m.position; p.x += sh.vx * dt; p.y += sh.vy * dt; p.z += sh.vz * dt;
+      m.rotateX(sh.wx * dt); m.rotateY(sh.wy * dt); m.rotateZ(sh.wz * dt);
+      const fl = this.shellFloor ? this.shellFloor(p.x, p.y + 0.3, p.z) : null;
+      if (!fl) { if (p.y < -2) { sh.life = 0; m.visible = false; } continue; }
+      if (fl.surface === 'water' && p.y <= fl.y) {
+        for (let i = 0; i < 3; i++) this.dust.emit(p.x, fl.y, p.z, (Math.random() - 0.5) * 0.5, 0.8 + Math.random(), (Math.random() - 0.5) * 0.5, WATER, 0.03, 0.4, { grav: 9.8, alpha: 0.8 });
+        if (sh.bounces === 0) this.onShellLand?.(p, sh.kind, 'water');
+        sh.life = 0; m.visible = false; continue;
+      }
+      const floorY = fl.y + (sh.kind === 'shell' ? 0.0095 : 0.005);
+      if (p.y < floorY) {
+        p.y = floorY;
+        if (sh.bounces === 0 || Math.abs(sh.vy) > 1.2) this.onShellLand?.(p, sh.kind, fl.surface);
+        sh.bounces++;
+        const soft = fl.surface === 'sand';
+        sh.vy = -sh.vy * (soft ? 0.12 : 0.38); sh.vx *= soft ? 0.25 : 0.55; sh.vz *= soft ? 0.25 : 0.55;
+        sh.wx *= 0.5; sh.wy *= 0.5; sh.wz *= 0.5;
+        if (Math.abs(sh.vy) < 0.35 && Math.hypot(sh.vx, sh.vz) < 0.25) {
+          sh.rest = true;
+          // Lie on its side, random heading.
+          m.quaternion.setFromAxisAngle(this.tmp.set(0, 1, 0), Math.random() * Math.PI * 2).multiply(this.q.setFromAxisAngle(this.tmp2.set(1, 0, 0), Math.PI / 2));
+          if (soft) p.y -= 0.004; // half buried
+        }
+      }
+    }
   }
 
   /** A tracer streak travelling from a to b. */
@@ -152,9 +260,10 @@ export class CombatFx {
   }
 
   /** Impact particles + decal for a hit. */
-  impact(p: THREE.Vector3, n: THREE.Vector3, surface: HitSurface, kind: HitKind): void {
+  impact(p: THREE.Vector3, n: THREE.Vector3, surface: HitSurface, kind: HitKind, parts: 'all' | 'puff' | 'decal' = 'all'): void {
     const r = () => Math.random() - 0.5;
     if (kind === 'none') return;
+    if (parts === 'decal') { if (surface !== 'water' && surface !== 'flesh') this.decal(p, n, surface); return; }
     switch (surface) {
       case 'water':
         for (let i = 0; i < 14; i++) this.dust.emit(p.x + r() * 0.2, p.y, p.z + r() * 0.2, r() * 1.4, 2.5 + Math.random() * 3.5, r() * 1.4, WATER, 0.09 + Math.random() * 0.07, 0.7, { grav: 9.8, alpha: 0.85 });
@@ -175,13 +284,21 @@ export class CombatFx {
         for (let i = 0; i < 9; i++) this.dust.emit(p.x, p.y + 0.03, p.z, n.x * 1.2 + r() * 1.6, 1 + Math.random() * 2.2, n.z * 1.2 + r() * 1.6, i % 3 ? SAND : SAND_D, 0.12 + Math.random() * 0.1, 0.9 + Math.random() * 0.5, { grav: 3, drag: 1.8, grow: 0.55, alpha: 0.7 });
         break;
     }
-    // bullet hole decal on solid surfaces (not players / water)
+    if (surface === 'metal') for (let i = 0; i < 6; i++) this.glow.emit(p.x, p.y, p.z, n.x * 6 + r() * 8, n.y * 6 + Math.random() * 4, n.z * 6 + r() * 8, SPARK, 0.025, 0.12 + Math.random() * 0.1, { grav: 9.8 });
+    if (parts === 'all') this.decal(p, n, surface);
+  }
+
+  /** Bullet hole on solid surfaces (surface-specific texture, random spin and size). */
+  private decal(p: THREE.Vector3, n: THREE.Vector3, surface: HitSurface): void {
     const d = this.decals[this.decalNext]; this.decalNext = (this.decalNext + 1) % this.decals.length;
-    d.mesh.visible = true; d.life = 25;
-    d.mesh.position.copy(p).addScaledVector(n, 0.012);
+    d.mesh.visible = true; d.life = 40;
+    d.mesh.position.copy(p).addScaledVector(n, 0.01);
     this.q.setFromUnitVectors(this.tmp.set(0, 0, 1), this.tmp2.copy(n).normalize()); d.mesh.quaternion.copy(this.q);
-    d.mesh.scale.setScalar(surface === 'sand' ? 1.6 : 1);
-    (d.mesh.material as THREE.MeshBasicMaterial).opacity = surface === 'sand' ? 0.35 : 0.75;
+    d.mesh.rotateZ(Math.random() * Math.PI * 2);
+    d.mesh.scale.setScalar((surface === 'sand' ? 1.8 : surface === 'wood' ? 1.1 : 0.9) * (0.8 + Math.random() * 0.4));
+    const mat = d.mesh.material as THREE.MeshBasicMaterial;
+    mat.map = surface === 'metal' ? this.decalTex.metal : surface === 'wood' ? this.decalTex.wood : surface === 'sand' ? this.decalTex.sand : this.decalTex.hole;
+    mat.opacity = surface === 'sand' ? 0.7 : 0.95;
   }
 
   /** Harpoon bolt in flight. */
@@ -198,7 +315,7 @@ export class CombatFx {
   }
 
   update(dt: number): void {
-    this.dust.update(dt); this.glow.update(dt);
+    this.dust.update(dt); this.glow.update(dt); this.updateShells(dt);
     if (this.lightT > 0) { this.lightT -= dt; if (this.lightT <= 0) this.light.intensity = 0; else this.light.intensity *= 0.6; }
     for (const f of this.flashes) if (f.t > 0) { f.t -= dt; if (f.t <= 0) f.s.visible = false; }
     const cam = this.camera.position;
@@ -229,7 +346,7 @@ export class CombatFx {
     for (const d of this.decals) {
       if (!d.mesh.visible) continue;
       d.life -= dt; if (d.life <= 0) d.mesh.visible = false;
-      else if (d.life < 3) (d.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min((d.mesh.material as THREE.MeshBasicMaterial).opacity, d.life / 3 * 0.75);
+      else if (d.life < 3) (d.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min((d.mesh.material as THREE.MeshBasicMaterial).opacity, d.life / 3 * 0.95);
     }
   }
 

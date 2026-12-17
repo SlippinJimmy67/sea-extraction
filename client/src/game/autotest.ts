@@ -1,6 +1,7 @@
 /**
  * OWNER: gameplay worker. Scripted input runs for headless screenshots:
  *   ?autotest=walk|wade|crouch|boat|board|deck|aim|swim|shoot|loot|extract|inventory|dock|rig|fort|village
+ *   feel3: shoot_pistol|shoot_revolver|shoot_shotgun|shoot_rifle|shoot_ar|scope|reload|death|ladder
  * Combat / loot runs use debug kits and a strafing target dummy; `each` hooks keep the aim on the target.
  */
 import { BTN } from '@shared/sim/types';
@@ -11,7 +12,7 @@ import { playerHitbox } from '@shared/sim/hitscan';
 import type { Vec3 } from '@shared/sim/math';
 import type { ScriptStep } from './input';
 import { ISLANDS } from '@shared/world';
-import { HOMESTEADS, POIS } from '@shared/pois';
+import { HOMESTEADS, LADDERS, POIS } from '@shared/pois';
 import type { Game } from './game';
 
 export interface AutotestPlan { debug: DebugJoin; steps: ScriptStep[]; }
@@ -58,6 +59,26 @@ function aimAtTarget(game: () => Game | null | undefined, part: 'body' | 'head' 
   g.rig.yaw = yaw; g.rig.pitch = pitch;
 }
 
+/** feel3: a ladder foot on dry land, 0.9 m back from the rungs, facing them. */
+function ladderPose(): number[] {
+  const l = LADDERS.find((q) => q.y0 > 1) ?? LADDERS[0];
+  const fx = Math.sin(l.face), fz = Math.cos(l.face);
+  return [l.x - fx * 0.9, l.y0 + 0.05, l.z - fz * 0.9, l.face];
+}
+/** feel3: hip-fire then ADS bursts with one weapon at a strafing dummy (ends mid-shot). */
+function shootPlan(weapon: string, dist: number, track: () => void, fire = 0.6, slot = 0): AutotestPlan {
+  return {
+    debug: { kit: [weapon, 'machete', 'bandage'], dummy: -dist },
+    steps: [
+      { dur: 0.8, slot }, { dur: 1.0, look: [1430, 0], slot },
+      { dur: 0.4, each: track, slot },
+      { dur: fire, btn: BTN.FIRE, each: track, slot },
+      { dur: 0.5, btn: BTN.AIM, each: track, slot },
+      { dur: 0.25, btn: BTN.AIM | BTN.FIRE, each: track, slot },
+    ],
+  };
+}
+
 export function autotestPlan(name: string, boat: BoatType | null, game: () => Game | null | undefined = () => null): AutotestPlan | null {
   const track = () => aimAtTarget(game);
   switch (name) {
@@ -70,6 +91,28 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
         { dur: 0.5, btn: BTN.AIM, each: track, slot: 0 },
         { dur: 0.32, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
       ],
+    };
+    // ── feel3 screenshot runs ──
+    case 'shoot_pistol': return shootPlan('pipe_pistol', 8, track, 0.6, 1);
+    case 'shoot_revolver': return shootPlan('revolver', 10, track, 0.6, 1);
+    case 'shoot_shotgun': return shootPlan('shotgun', 7, track, 0.3);
+    case 'shoot_rifle': return shootPlan('rifle', 20, track, 0.3);
+    case 'shoot_ar': return shootPlan('ar', 14, track);
+    case 'scope': return { // rifle ADS through the scope at a dummy 30 m away, holding breath (Shift)
+      debug: { kit: ['rifle', 'bandage'], dummy: -30 },
+      steps: [{ dur: 0.8, slot: 0 }, { dur: 1.0, look: [1430, 0], slot: 0 }, { dur: 1.0, btn: BTN.AIM, each: track, slot: 0 }, { dur: 0.6, btn: BTN.AIM | BTN.SPRINT, each: track, slot: 0 }],
+    };
+    case 'reload': return { // AR: burst, then R; ends mid-reload (mag out, left hand at the well)
+      debug: { kit: ['ar', 'bandage'], dummy: -12 },
+      steps: [{ dur: 0.8, slot: 0 }, { dur: 1.0, look: [1430, 0], slot: 0 }, { dur: 0.5, btn: BTN.FIRE, each: track, slot: 0 }, { dur: 0.3, slot: 0 }, { dur: 0.2, tap: BTN.RELOAD, slot: 0 }, { dur: 0.9, slot: 0 }],
+    };
+    case 'death': return { // beach spawn: coachgun at a dummy 4 m ahead on the sand until it drops; watch the body settle + its gear sack
+      debug: { start: 'shore', kit: ['shotgun', 'bandage'], dummy: 4 },
+      steps: [{ dur: 1.0, slot: 0 }, { dur: 0.4, btn: BTN.AIM, each: track, slot: 0 }, { dur: 0.15, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.35, btn: BTN.AIM, each: track, slot: 0 }, { dur: 0.15, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.5, slot: 0 }],
+    };
+    case 'ladder': return { // walk into a watchtower ladder, climb hand over hand, orbit to the side
+      debug: { at: ladderPose(), kit: ['rifle', 'revolver'] },
+      steps: [{ dur: 0.8 }, { dur: 0.6, mz: 1 }, { dur: 0.9, mz: 1, look: [700, 0] }],
     };
     case 'loot': return { // next to a Palm Cay crate: E → search, items reveal one by one (ends mid-search)
       debug: { start: 'loot' },

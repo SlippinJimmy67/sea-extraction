@@ -37,6 +37,8 @@ export interface HudState {
   /** Seconds to respawn while dead. */
   dead?: number | null;
   carried?: number;
+  /** feel3: scoped rifle view: breath left 0..1, holding. */
+  scope?: { breath: number; holding: boolean } | null;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', parent?: HTMLElement, html = ''): HTMLElementTagNameMap[K] => {
@@ -73,6 +75,9 @@ export class Hud {
   private hitT = 0;
   private hpShown = 100; private ghostT = 0;
   private tripT = 0;
+  private lowHp: HTMLDivElement; private dmgFlash: HTMLDivElement; private xammo: HTMLDivElement;
+  private scope: HTMLDivElement; private breathBar: HTMLElement; private scopeTip: HTMLElement;
+  private t = 0;
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'hud hidden', parent);
@@ -80,6 +85,10 @@ export class Hud {
     this.compass = el('canvas', '', cw); this.compass.width = 1240; this.compass.height = 124;
     this.cross = el('div', 'hud-cross', this.root, '<i class="d"></i><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i>');
     this.hit = el('div', 'hud-hit', this.root, '<i></i><i></i><i></i><i></i>');
+    this.scope = el('div', 'hud-scope', this.root, '<div class="glass"></div><div class="bubble"></div><div class="dot"></div>');
+    const br = el('div', 'breath', this.scope); this.breathBar = el('b', '', br); this.scopeTip = el('div', 'tip', this.scope, 'Shift · hold breath');
+    this.lowHp = el('div', 'hud-lowhp', this.root); this.dmgFlash = el('div', 'hud-dmgflash', this.root);
+    this.xammo = el('div', 'hud-xammo', this.root);
     this.dmgLayer = el('div', 'hud-dmg', this.root);
     this.prompt = el('div', 'hud-prompt', this.root);
     this.promptKey = el('span', 'key', this.prompt, 'E');
@@ -127,6 +136,8 @@ export class Hud {
     const d = el('div', 'arc', this.dmgLayer);
     d.style.transform = `rotate(${(rel * 180) / Math.PI}deg)`;
     d.style.opacity = String(Math.min(1, 0.45 + amount / 40));
+    this.dmgFlash.style.transition = 'none'; this.dmgFlash.style.opacity = String(Math.min(0.9, 0.3 + amount / 50));
+    requestAnimationFrame(() => { this.dmgFlash.style.transition = ''; this.dmgFlash.style.opacity = '0'; });
     setTimeout(() => d.classList.add('fade'), 30);
     setTimeout(() => d.remove(), 1500);
   }
@@ -143,15 +154,22 @@ export class Hud {
   }
 
   update(dt: number, s: HudState): void {
-    this.hintT += dt;
-    this.hint.style.opacity = !s.uiOpen && (this.hintT < 60 || this.hintForced) ? '1' : '0';
+    this.hintT += dt; this.t += dt;
+    // On-foot control hints: hidden while driving / dead / in a panel (the boat panel has its own controls).
+    this.hint.style.opacity = !s.uiOpen && !s.boat && !s.dead && !s.scope && (this.hintT < 60 || this.hintForced) ? '1' : '0';
+    // Low-health vignette (pulses under 25 HP).
+    const hpK = Math.max(0, Math.min(1, (45 - s.hp) / 35));
+    this.lowHp.style.opacity = s.dead ? '0' : (hpK * (0.75 + (s.hp < 25 ? 0.25 * Math.sin(this.t * 5.5) : 0))).toFixed(3);
+    // Scope overlay.
+    this.scope.classList.toggle('show', !!s.scope && !s.dead);
+    if (s.scope) { this.breathBar.style.width = `${Math.round(s.scope.breath * 100)}%`; this.scopeTip.style.opacity = s.scope.holding ? '0.3' : '1'; }
     // Crosshair + bloom
-    this.cross.className = `hud-cross${s.crosshair === 'aim' ? ' aim' : s.crosshair === 'hidden' || s.dead ? ' hidden' : ''}`;
+    this.cross.className = `hud-cross${s.crosshair === 'hidden' || s.dead || s.scope ? ' hidden' : s.crosshair === 'aim' ? ' aim' : ''}`;
     const gap = Math.max(3, Math.min(60, s.spreadPx ?? (s.crosshair === 'aim' ? 4 : 8)));
     this.cross.style.setProperty('--gap', `${gap}px`);
     this.hitT -= dt; if (this.hitT <= 0 && this.hit.classList.contains('show')) this.hit.classList.remove('show');
     // Prompt (right of / below the crosshair, never over the boat)
-    const p = s.dead ? '' : s.prompt ?? '';
+    const p = s.dead || s.scope ? '' : s.prompt ?? ''; // feel3: no prompt chip over the scope
     if (p !== this.lastPrompt) { this.lastPrompt = p; if (p) this.promptText.textContent = p; this.prompt.classList.toggle('show', !!p); }
     this.promptKey.textContent = s.promptKey ?? 'E';
     this.prompt.classList.toggle('low', s.crosshair === 'hidden');
@@ -188,6 +206,10 @@ export class Hud {
     });
     const w = s.weapon;
     this.ammo.style.display = w && !s.boat && !s.dead ? '' : 'none';
+    // Subtle magazine count beside the crosshair.
+    const xa = w && !w.melee && s.crosshair !== 'hidden' && !s.dead && !s.scope;
+    this.xammo.className = `hud-xammo${!xa ? ' hidden' : w!.mag === 0 ? ' out' : w!.mag <= Math.max(1, Math.floor(w!.magMax * 0.25)) ? ' low' : ''}`;
+    if (xa && this.xammo.textContent !== `${w!.mag}`) this.xammo.textContent = `${w!.mag}`;
     if (w) {
       const html = w.melee ? `<b>${w.name}</b>` : `<b class="${w.mag === 0 ? 'out' : ''}">${w.mag}</b><small>/ ${w.reserve}</small><span>${w.name}</span>`;
       if (this.ammo.innerHTML !== html) this.ammo.innerHTML = html;

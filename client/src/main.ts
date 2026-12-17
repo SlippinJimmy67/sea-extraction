@@ -13,6 +13,7 @@
  *   ?lag=120               simulated round-trip latency (ms) for the offline loopback
  *   ?token=slot2           use a separate stored identity slot (several local clients on one server)
  *   ?near=home_0           (debug servers) spawn your boat near another island, e.g. to meet a tools/bot.ts boat
+ *   ?lab=avatar[&view=side|back|front|three|close][&only=0,3]  character pose lab (client/src/game/avatarLab.ts)
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -22,6 +23,7 @@ import { menuCamera } from './render/menuShot';
 import { Game } from './game/game';
 import { KeyboardMouseInput, ScriptedInput, type InputSource } from './game/input';
 import { autotestPlan } from './game/autotest';
+import { AvatarLab } from './game/avatarLab';
 import { LoopbackTransport, WsTransport, type Transport } from './net/transport';
 import { getOfflineServer, stopOfflineServer } from './net/offline';
 import { Hud } from './ui/hud';
@@ -46,7 +48,8 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 6000);
 const params = new URLSearchParams(location.search);
 const num = (k: string, d: number) => { const v = params.get(k); return v !== null && v !== '' && Number.isFinite(+v) ? +v : d; };
-const hasCamPose = ['cx', 'cy', 'cz', 'tx', 'ty', 'tz'].some((k) => params.has(k));
+const lab = params.get('lab');
+const hasCamPose = !!lab || ['cx', 'cy', 'cz', 'tx', 'ty', 'tz'].some((k) => params.has(k));
 camera.position.set(num('cx', 260), num('cy', 70), num('cz', 260));
 
 const env = createEnvironment(renderer, scene);
@@ -161,7 +164,8 @@ async function boot(): Promise<void> {
 function enterMode(): void {
   if (envOnly) {
     // Environment-only view for screenshots (other workers rely on this).
-    setupOrbit(); menuCam = false;
+    if (lab === 'avatar') { avatarLab = new AvatarLab(scene, camera, params); (window as unknown as { __lab: AvatarLab }).__lab = avatarLab; menuCam = false; }
+    else { setupOrbit(); menuCam = false; }
   } else if (autotest) {
     const plan = autotestPlan(autotest, boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : null, () => game);
     if (!plan) { console.error(`unknown autotest ${autotest}`); }
@@ -185,6 +189,7 @@ function enterMode(): void {
   booted = true;
 }
 let booted = false;
+let avatarLab: AvatarLab | null = null;
 /** Screenshot handshake: `__ready` only once the world (terrain, vegetation, POI buildings) is in the scene. */
 function markReady(): void {
   world.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => { window.__ready = true; })), () => { window.__ready = true; });
@@ -211,6 +216,7 @@ renderer.setAnimationLoop((now) => {
     menuCamera(camera, elapsed);
   }
   controls?.update();
+  avatarLab?.update(dt);
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera);
   env.render(camera);

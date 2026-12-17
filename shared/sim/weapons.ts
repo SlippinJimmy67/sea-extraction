@@ -54,7 +54,7 @@ export function currentSpread(p: PlayerState, w: WeaponStats): number {
   const sp = Math.hypot(p.vx, p.vz);
   let s = p.aim ? w.spreadAim : w.spreadHip;
   s += p.bloom * w.bloomMax;
-  s += Math.min(1, sp / PLAYER.sprint) * (p.aim ? 0.012 : 0.025);
+  s += Math.min(1, sp / PLAYER.walk) * w.moveSpread * (p.aim ? 0.5 : 1);
   if (p.mode === 'air') s += 0.04;
   if (p.crouch) s *= 0.8;
   return s;
@@ -147,11 +147,19 @@ export function aimRay(p: PlayerState, boats: Map<number, BoatState>, outO: Vec3
   outD[0] = Math.sin(yaw) * cp; outD[1] = Math.sin(p.pitch); outD[2] = Math.cos(yaw) * cp;
 }
 
-/** Pellet direction with deterministic cone spread (uniform disk in angle space). */
-export function spreadDir(p: PlayerState, w: WeaponStats, shot: number, pellet: number, dir: Vec3, out: Vec3): Vec3 {
+/**
+ * Pellet direction with cone spread (uniform disk in angle space).
+ *
+ * Anti-cheat: the server passes a fresh secret `salt` per shot (crypto random, never sent to clients), so the
+ * offset is unpredictable; a client calls this without a salt and gets the same *distribution* (cone size, bloom,
+ * movement) for its cosmetic tracer, but not the server's exact pellet directions. Impacts / decals are then
+ * reconciled with the server's `shot` events.
+ */
+export function spreadDir(p: PlayerState, w: WeaponStats, shot: number, pellet: number, dir: Vec3, out: Vec3, salt = 0): Vec3 {
   const cone = currentSpreadAtShot(p, w);
-  const a = hash01(p.id, shot, pellet * 2 + 1) * Math.PI * 2;
-  const r = Math.sqrt(hash01(p.id, shot, pellet * 2 + 2)) * cone;
+  const seed = salt ? (Math.imul(salt ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(p.id, 0xc2b2ae35)) | 0 : p.id;
+  const a = hash01(seed, shot, pellet * 2 + 1) * Math.PI * 2;
+  const r = Math.sqrt(hash01(seed, shot, pellet * 2 + 2)) * cone;
   // Orthonormal basis around dir.
   const [dx, dy, dz] = dir;
   let ux = -dz, uy = 0, uz = dx; let ul = Math.hypot(ux, uz);
