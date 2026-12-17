@@ -9,7 +9,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { buildRockGeos } from './poiRocks';
+import { buildRockGeos, unpackGeo, type PackedGeo } from './poiRocks';
 import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
 import { Noise2D } from '@shared/noise';
@@ -114,6 +114,24 @@ function waterfallMesh(): THREE.Mesh {
 
 export const poiUniforms = { uTime: { value: 0 } };
 
+/** Runs buildRockGeos() in a worker (falls back to the main thread). */
+function buildRocksOffThread(): Promise<Record<string, THREE.BufferGeometry[]>> {
+  return new Promise((resolve) => {
+    let w: Worker | null = null;
+    const fallback = (why: string) => { w?.terminate(); console.warn('[pois] rock worker unavailable, building on the main thread:', why); resolve(buildRockGeos()); };
+    try { w = new Worker(new URL('./poiRocksWorker.ts', import.meta.url), { type: 'module' }); } catch (e) { fallback((e as Error).message); return; }
+    w.onerror = (e) => fallback(e.message);
+    w.onmessage = (ev: MessageEvent<{ out: Record<string, PackedGeo[]>; ms: number }>) => {
+      w!.terminate();
+      const res: Record<string, THREE.BufferGeometry[]> = {};
+      for (const [k, list] of Object.entries(ev.data.out)) res[k] = list.map(unpackGeo);
+      console.info(`[pois] rock forms built in worker: ${ev.data.ms.toFixed(0)} ms`);
+      resolve(res);
+    };
+    w.postMessage('build');
+  });
+}
+
 let sandM: THREE.MeshStandardMaterial | null = null;
 /** Sand for drifts piled against wrecks/buildings: same scan as the beach, tinted to match the terrain's sand grade. */
 function sandMat(): THREE.MeshStandardMaterial {
@@ -171,6 +189,8 @@ export function createPois(): PoiSystem {
   const small: THREE.Object3D[] = []; const big: THREE.Object3D[] = []; const inst: InstGroup[] = []; const waterfalls: THREE.Object3D[] = [];
   const t0 = performance.now();
   const cam = new THREE.Vector3(); const lastFill = new THREE.Vector3(1e9, 0, 0); let timer = 0;
+  // procedural rock forms (marching cubes etc.) are built in a worker while the models load
+  const rocksPromise = buildRocksOffThread();
   const ready = (async () => {
     // 1) load every model used (in parallel)
     const keys = [...new Set(POI_PIECES.map((p) => p.key))].filter((k) => !k.startsWith('@'));
@@ -179,7 +199,8 @@ export function createPois(): PoiSystem {
     const tLoad = performance.now(); sliceStart = tLoad;
     // 2) procedural rock variants
     const rockMat = vegMaterials().rock;
-    const rockGeos = buildRockGeos();
+    const rockGeos = await rocksPromise;
+    const tRocks = performance.now();
     // 3) instanced heavy pieces (scanned props + kit buildings), all locations at once
     const byKey = new Map<string, PlacedPiece[]>();
     for (const p of POI_PIECES) { const a = byKey.get(p.key) ?? []; a.push(p); byKey.set(p.key, a); }
@@ -196,12 +217,21 @@ export function createPois(): PoiSystem {
       });
       inst.push({ key, meshes, mats, pos, range });
     }
+    const tInst = performance.now();
     // 4) merged clusters per location: big (always) + small props (near only)
     const byPoi = new Map<string, PlacedPiece[]>();
     for (const p of POI_PIECES) { const a = byPoi.get(p.poi) ?? []; a.push(p); byPoi.set(p.poi, a); }
     const m4 = new THREE.Matrix4();
+    // Merge groups: each big location is its own group; the 8 homesteads and the cays (small, identical-ish layouts
+    // far apart) share one "outer ring" group, so their ~12 materials each don't multiply into ~130 draw calls.
+    type Buckets = { big: Map<THREE.Material, THREE.BufferGeometry[]>; small: Map<THREE.Material, THREE.BufferGeometry[]> };
+    const groups = new Map<string, Buckets>();
+    const groupOf = (poi: string) => (/^home_|^cay/.test(poi) ? 'outer' : poi);
+    let busy = 0;
     for (const [poi, list] of byPoi) {
-      const buckets = { big: new Map<THREE.Material, THREE.BufferGeometry[]>(), small: new Map<THREE.Material, THREE.BufferGeometry[]>() };
+      const tb = performance.now();
+      const gk = groupOf(poi);
+      const buckets = groups.get(gk) ?? { big: new Map(), small: new Map() }; groups.set(gk, buckets);
       for (const p of list) {
         if (p.key === '@waterfall') {
           const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6 * p.scale, 10.5 * (p.sy ?? 1), 3.6 * p.scale); group.add(w); waterfalls.push(w); continue;
@@ -230,20 +260,27 @@ export function createPois(): PoiSystem {
           const a = bucket.get(part.material) ?? []; a.push(g); bucket.set(part.material, a);
         }
       }
-      for (const [kind, map] of Object.entries(buckets)) {
+      busy += performance.now() - tb;
+      await yieldFrame();
+    }
+    for (const [gk, buckets] of groups) {
+      const tb = performance.now();
+      for (const [kind0, map] of Object.entries(buckets)) {
+        const kind = gk === 'outer' ? 'big' : kind0; // a ring-wide mesh can't be range-culled as "small"
         for (const [mat, geos] of map) {
           const merged = mergeGeometries(geos, false); geos.forEach((g) => g.dispose());
           if (!merged) continue;
           merged.computeBoundingSphere();
-          const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `poi_${poi}_${kind}`;
+          const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `poi_${gk}_${kind0}`;
           mesh.matrixAutoUpdate = false; group.add(mesh);
           (kind === 'small' ? small : big).push(mesh);
         }
       }
+      busy += performance.now() - tb;
       await yieldFrame();
     }
     if (glows.length) group.add(lampGlows(glows));
-    console.info(`[pois] ${POI_PIECES.length} pieces: load ${(tLoad - t0).toFixed(0)} ms, build ${(performance.now() - tLoad).toFixed(0)} ms, ${group.children.length} meshes`);
+    console.info(`[pois] ${POI_PIECES.length} pieces: load ${(tLoad - t0).toFixed(0)} ms, build ${(performance.now() - tLoad).toFixed(0)} ms (rocks wait ${(tRocks - tLoad).toFixed(0)}, instanced ${(tInst - tRocks).toFixed(0)}, merge ${(performance.now() - tInst).toFixed(0)}, of which main-thread busy ${busy.toFixed(0)}), ${group.children.length} meshes (${inst.reduce((a, g) => a + g.meshes.length, 0)} instanced, ${big.length} big, ${small.length} small)`);
     lastFill.set(1e9, 0, 0);
   })();
 

@@ -23,6 +23,11 @@ export interface Environment {
   sunDir: THREE.Vector3;
   update(dt: number, t: number, camera: THREE.Camera): void;
   render(camera: THREE.Camera): void;
+  /**
+   * Skip drawing until `p` settles (the loading screen covers the canvas meanwhile). Drawing half-built frames while
+   * the world streams in only stole main-thread time from the build (in software GL a frame costs ~1 s).
+   */
+  holdRender(p: Promise<unknown>): void;
   resize(w: number, h: number): void;
   /**
    * Register a moving boat for this frame (call every frame per boat). (x,z) = the water particle under the bow
@@ -224,6 +229,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   }
 
   let underwater = false;
+  let held = false;
   let lastT = 0;
   let contextLost = false;
   installContextLossHandling(renderer, () => { contextLost = true; }, () => {
@@ -286,8 +292,9 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       updateShadowFrustum(camera);
       underwater = camera.position.y < waveHeight(camera.position.x, camera.position.z, t) + 0.05;
     },
+    holdRender(p) { held = true; const done = () => { held = false; }; p.then(done, done); },
     render(camera) {
-      if (contextLost) { wakes.endFrame(); return; }
+      if (contextLost || held) { wakes.endFrame(); return; }
       if (camera !== currentCam) { post.setCamera(camera); currentCam = camera; }
       camera.updateMatrixWorld();
       post.update(camera, lastT, underwater);

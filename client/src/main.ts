@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createEnvironment } from './render/environment';
 import { createWorldVisuals } from './render/worldVisuals';
+import { menuCamera } from './render/menuShot';
 import { Game } from './game/game';
 import { KeyboardMouseInput, ScriptedInput, type InputSource } from './game/input';
 import { autotestPlan } from './game/autotest';
@@ -50,6 +51,7 @@ camera.position.set(num('cx', 260), num('cy', 70), num('cz', 260));
 
 const env = createEnvironment(renderer, scene);
 const world = createWorldVisuals(scene, renderer);
+env.holdRender(world.ready); // no half-built frames while the world streams in (loading screen covers the canvas)
 
 const settings = loadSettings();
 const hud = new Hud(uiRoot);
@@ -205,10 +207,8 @@ renderer.setAnimationLoop((now) => {
     }
   }
   if (menuCam && !game) {
-    // Slow scenic orbit behind the menu.
-    const a = elapsed * 0.02 + 0.6;
-    camera.position.set(Math.cos(a) * 330, 52 + Math.sin(elapsed * 0.05) * 6, Math.sin(a) * 330);
-    camera.lookAt(0, 18, 0);
+    // Composed hero shot behind the menu (environment art owns the framing: render/menuShot.ts).
+    menuCamera(camera, elapsed);
   }
   controls?.update();
   const t = game ? game.waveTime : elapsed;

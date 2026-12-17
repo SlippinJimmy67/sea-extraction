@@ -66,7 +66,7 @@ function stackGeo(seed: number): THREE.BufferGeometry {
   const lean = (r() - 0.5) * 0.5, leanZ = (r() - 0.5) * 0.3, ph = r() * 50;
   const joints = Array.from({ length: 4 }, () => { const a = r() * Math.PI * 2; return [Math.cos(a), Math.sin(a), 0.72 + r() * 0.22] as [number, number, number]; });
   const topY = 1.75 + r() * 0.2;
-  const g = sdfMesh(44, [-2.2, -0.4, -2.2], [2.2, 2.4, 2.2], (x, y, z) => {
+  const g = sdfMesh(32, [-2.2, -0.4, -2.2], [2.2, 2.4, 2.2], (x, y, z) => {
     const t = Math.max(0, Math.min(1, y / 2));
     const cx = x - lean * t * t * 1.4, cz = z - leanZ * t;
     const a = Math.atan2(cz, cx);
@@ -104,7 +104,7 @@ function outcropGeo(seed: number, basalt: boolean): THREE.BufferGeometry {
   const r = mulberry32(seed); const ph = r() * 40;
   const cuts = Array.from({ length: 7 }, () => { const a = r() * Math.PI * 2, e = (r() - 0.3) * 0.9; return [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e), 0.5 + r() * 0.3] as [number, number, number, number]; });
   const tilt = [(r() - 0.5) * 0.5, (r() - 0.5) * 0.4];
-  const g = sdfMesh(34, [-1.5, -0.4, -1.5], [1.5, 1.4, 1.5], (x, y, z) => {
+  const g = sdfMesh(26, [-1.5, -0.4, -1.5], [1.5, 1.4, 1.5], (x, y, z) => {
     const yy = (y - 0.35) / 0.8;
     let d = Math.hypot(x, yy * 0.9, z) - 1.0;
     for (const [nx, ny, nz2, off] of cuts) d = Math.max(d, x * nx + yy * ny + z * nz2 - off);
@@ -129,10 +129,10 @@ function rubbleGeo(seed: number): THREE.BufferGeometry {
  */
 const ARCH_CUTS: [number, number, number, number][] = (() => {
   const r = mulberry32(606); const out: [number, number, number, number][] = [];
-  for (let k = 0; k < 9; k++) {
-    const a = r() * Math.PI * 2; const up = 0.35 + r() * 0.6; const h = Math.sqrt(1 - up * up);
-    const n: [number, number, number] = [Math.cos(a) * h, up, Math.sin(a) * h * 0.6];
-    const l = Math.hypot(...n); out.push([n[0] / l, n[1] / l, n[2] / l, 20 + r() * 9]);
+  for (let k = 0; k < 7; k++) {
+    const a = r() * Math.PI * 2; const up = 0.15 + r() * 0.5; const h = Math.sqrt(1 - up * up);
+    const n: [number, number, number] = [Math.cos(a) * h, up, Math.sin(a) * h * 0.7];
+    const l = Math.hypot(...n); out.push([n[0] / l, n[1] / l, n[2] / l, 27 + r() * 8]);
   }
   return out;
 })();
@@ -219,4 +219,18 @@ export function buildRockGeos(): Record<string, THREE.BufferGeometry[]> {
     '@rubble': [0, 1].map((i) => rubbleGeo(91 + i)), '@arch': [archGeo()], '@tunnel': [tunnelGeo()],
     '@drift': [driftGeo(3), driftGeo(9)],
   };
+}
+
+/** Transferable form of a BufferGeometry (attributes + index). */
+export interface PackedGeo { attrs: Record<string, { array: Float32Array; size: number }>; index: Uint32Array | null }
+export function packGeo(g: THREE.BufferGeometry): PackedGeo {
+  const attrs: PackedGeo['attrs'] = {};
+  for (const [name, a] of Object.entries(g.attributes)) attrs[name] = { array: new Float32Array((a as THREE.BufferAttribute).array as ArrayLike<number>), size: a.itemSize };
+  return { attrs, index: g.index ? new Uint32Array(g.index.array as ArrayLike<number>) : null };
+}
+export function unpackGeo(p: PackedGeo): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(p.attrs)) g.setAttribute(name, new THREE.BufferAttribute(a.array, a.size));
+  if (p.index) g.setIndex(new THREE.BufferAttribute(p.index, 1));
+  return g;
 }

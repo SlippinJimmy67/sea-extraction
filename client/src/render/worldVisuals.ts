@@ -8,6 +8,7 @@ import { createTerrain } from './terrain';
 import { createVegetation, type VegetationSystem } from './vegetation';
 import { buildAllTiles } from './terrainData';
 import { createPois } from './pois';
+import { applyWeathering } from './weathering';
 import { getColliders, setScatter, type Collider, type ScatterItem } from '@shared/scatter';
 import { importHeightCache, warmHeightCache, ISLANDS } from '@shared/world';
 import type { WorldJob, HeightsResult, BuildResult } from './worldWorker';
@@ -42,11 +43,25 @@ export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRen
   scene.add(terrain.group);
   let veg: VegetationSystem | null = null;
   const pois = createPois(); scene.add(pois.group);
+  let boatScan = 0; const weathered = new WeakSet<THREE.Object3D>();
   const out: WorldVisuals = {
     colliders: [],
     ready: Promise.resolve(),
     update(dt, camera) {
       terrain.update(camera); veg?.update(dt, camera); pois.update(dt, camera);
+      // boats join the shared weathering (waterline grime, streaks, chipped paint): docs/STYLE.md §5
+      boatScan -= dt;
+      if (boatScan <= 0) {
+        boatScan = 1.5;
+        for (const o of scene.children) {
+          if (o.name === 'pois' || o.name === 'vegetation' || o.name === 'ocean') continue;
+          o.traverse((b) => {
+            if (!/^boat_/.test(b.name) || weathered.has(b)) return;
+            weathered.add(b);
+            b.traverse((m) => { const mesh = m as THREE.Mesh; if (!mesh.isMesh) return; for (const mt of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) if (!/glass|glow|lamp/i.test(mt.name)) applyWeathering(mt, { moss: 0.2, streaks: 1.2, grime: 0.8 }); });
+          });
+        }
+      }
       if (STATS && veg && performance.now() - statT > 1500) { statT = performance.now(); console.info('[world stats]', JSON.stringify(worldStats(scene))); }
     },
   };

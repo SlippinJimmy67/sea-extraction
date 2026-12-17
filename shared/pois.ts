@@ -628,9 +628,11 @@ function buildHollow(isl: IslandDef): void {
   const S = Site.island('hollow', isl);
   addPoi('hollow', isl.name, isl.id, 4, 'hollow', isl.x, isl.z);
   // 1. Sea Arch: arch rock over the inlet + roofed tunnel running north under the cliff
-  S.put('@arch', 30, 128, 0, { y: 0, clear: 36 }); S.put('@tunnel', 30, 108, 0, { y: 0, clear: 0 });
-  // smugglers' dressing that reads from a boat: lanterns hung under the arch, a plank landing just inside the mouth
-  for (const [lx, lz, y, rope] of [[21.5, 131, 8.5, 7], [38.5, 131, 9.5, 6], [22.5, 116, 6.5, 4], [37.5, 108, 6.5, 4], [23, 96, 6, 4]] as [number, number, number, number][]) S.put('@lamp', lx, lz, 0, { y, sy: rope, noCol: true, clear: 0 });
+  // the arch stands proud at the inlet mouth (a rock bridge over the water, legs on the flanking cliffs); the roofed
+  // tunnel opens at the inner end of the inlet behind it
+  S.put('@arch', 30, 162, 0, { y: 0, clear: 36 }); S.put('@tunnel', 30, 108, 0, { y: 0, clear: 0 });
+  // smugglers' dressing that reads from a boat: lanterns hung under the arch and in the tunnel mouth, a plank landing
+  for (const [lx, lz, y, rope] of [[25, 162, 12, 6], [35, 162, 12.5, 5.5], [24, 127, 7, 3.5], [36, 127, 7, 3.5], [22.5, 116, 6.5, 2.2], [37.5, 108, 6.5, 2.2], [23, 96, 6, 3]] as [number, number, number, number][]) S.put('@lamp', lx, lz, 0, { y, sy: rope, noCol: true, clear: 0 });
   S.run('boardwalk', [38.6, 110], [38.6, 126], 4, { y: 0.9, clear: 0 });
   S.put('dock_posts', 37.2, 126.5, Math.PI / 2, { y: 0.6, noCol: true, clear: 0 });
   S.put('lantern_post', 39.4, 124.5, face(-1, 0), { y: 0.9, clear: 0 }); S.put('crate_wood', 39.2, 114, 0.3, { y: 0.9, clear: 0 }); S.put('barrel', 39.1, 117.5, 0, { y: 0.9, clear: 0 });
