@@ -15,7 +15,7 @@
     "shot": "node tools/screenshot.mjs",
     "electron": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win --publish never",
-    "build:client": "vite build --config client/vite.config.ts",
+    "build:client": "vite build --config client/vite.config.ts && node tools/assets/optimize-dist.mjs dist-client",
     "build:server": "esbuild server/src/index.ts --bundle --platform=node --target=node20 --format=cjs --external:bufferutil --external:utf-8-validate --outfile=dist-server/server.cjs",
     "server:dist": "node dist-server/server.cjs",
     "icons": "node build/make-icon.mjs",
@@ -62,6 +62,10 @@
       "!node_modules/**/*"
     ],
     "asar": true,
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "maximum",
     "asarUnpack": [
       "dist-server/**",
       "electron/server-host.cjs"
