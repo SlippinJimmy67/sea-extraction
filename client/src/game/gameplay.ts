@@ -171,6 +171,7 @@ export class Gameplay {
       this.useTarget = me.mode === 'seat' ? null : findUse(me, wp, net.loot.values(), net.home, canUnload);
     } else this.useTarget = null;
     this.prog.update(dt, me, !!me?.boat); // prog3
+    this.hud.setModal(this.uiOpen);
     for (const e of net.takeEvents()) this.onEvent(e);
     if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); this.prog.onTrip(); }
     // Respawn: snap the camera behind the new body.

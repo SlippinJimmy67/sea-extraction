@@ -18,9 +18,9 @@ import { createBoat } from '../../shared/sim/boat';
 import { sitInSeat, leaveSeat } from '../../shared/sim/interact';
 import { attachToBoat, detachFromBoat } from '../../shared/sim/player';
 import { beachSpawn, homeSpawn, HOME_ISLANDS } from '../../shared/sim/spawn';
-import { bodyBlocked } from '../../shared/sim/staticWorld';
+import { bodyBlocked, raycastStructures } from '../../shared/sim/staticWorld';
 import { BOATS, type BoatType, BOAT_TYPES } from '../../shared/boats';
-import { ISLANDS } from '../../shared/world';
+import { ISLANDS, sampleHeight } from '../../shared/world';
 import { seaState } from '../../shared/waves';
 import { localToWorld, wrapAngle, clamp, type Vec3 } from '../../shared/sim/math';
 import { lootProvider } from '../../shared/sim/lootSpots';
@@ -485,7 +485,8 @@ export class GameServer {
       const [x, y, z, yaw] = dbg.at;
       p.x = x; p.z = z; p.y = groundHeight(x, z, y + 0.3); p.face = p.yaw = yaw;
     }
-    if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
+    if (dbg?.start === 'sea') { boat.yaw = openWaterHeading(boat.x, boat.z); sitInSeat(attachHelper(p, boat), boat, 0); }
+    else if (dbg?.start === 'helm') sitInSeat(attachHelper(p, boat), boat, 0);
     else if (dbg?.start === 'deck' || dbg?.start === 'dock') attachToBoat(p, boat, 0, BOATS[boat.type].deckY, 0, 0, 0, 0);
     else if (dbg?.start === 'water') {
       const def = BOATS[boat.type]; const wp = localToWorld(boat, def.beam / 2 + 1.6, 0, -def.length * 0.15);
@@ -1087,6 +1088,24 @@ function publicState(p: PlayerState): PlayerState {
 function attachHelper(p: PlayerState, b: BoatState): PlayerState {
   attachToBoat(p, b, 0, BOATS[b.type].deckY, 0, 0, 0, 0);
   return p;
+}
+
+/** Heading (yaw) from (x, z) with the longest run of water at least 2 m deep and no structure (debug starts). */
+function openWaterHeading(x: number, z: number): number {
+  let best = 0, bestD = -1;
+  for (let k = 0; k < 48; k++) {
+    const yaw = (k / 48) * Math.PI * 2; const dx = Math.sin(yaw), dz = Math.cos(yaw);
+    let d = 4;
+    for (; d < 400; d += 2) {
+      // A boat's beam either side of the line.
+      const ok = [-3, 0, 3].every((o) => sampleHeight(x + dx * d - dz * o, z + dz * d + dx * o) < -2);
+      if (!ok) break;
+    }
+    const hit = raycastStructures(x, 0.6, z, dx, 0, dz, d);
+    if (hit) d = Math.min(d, hit.t);
+    if (d > bestD) { bestD = d; best = yaw; }
+  }
+  return best;
 }
 
 function now(): number {

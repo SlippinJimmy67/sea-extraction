@@ -31,7 +31,8 @@ export const RECONNECT_HOLD_S = 60;
 
 /** Debug options honoured only by servers started with allowDebug (offline / dev). */
 export interface DebugJoin {
-  boat?: BoatType; start?: 'shore' | 'helm' | 'deck' | 'water' | 'loot' | 'dock';
+  /** 'sea': at the helm at your mooring, turned toward the longest stretch of open water (boat autotest). */
+  boat?: BoatType; start?: 'shore' | 'helm' | 'deck' | 'water' | 'loot' | 'dock' | 'sea';
   /** Spawn the boat (and player) out at sea near another island's mooring instead of at your homestead. */
   near?: string;
   /** Spawn with this loadout instead of the stash-less default (ids from shared/items.ts). */

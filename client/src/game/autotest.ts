@@ -188,8 +188,8 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
       debug: { start: 'shore' },
       steps: [{ dur: 0.6 }, { dur: 1.0, look: [1100, 0] }, { dur: 1.5, mz: 1 }, { dur: 1.0, mx: 0.6, btn: BTN.AIM }],
     };
-    case 'boat': return {
-      debug: { start: 'helm', boat: boat ?? 'skiff' },
+    case 'boat': return { // at the helm, turned toward open water: full throttle, then a gentle right turn
+      debug: { start: 'sea', boat: boat ?? 'skiff' },
       steps: [{ dur: 0.8 }, { dur: 3.0, mz: 1 }, { dur: 4.0, mz: 1, mx: 0.35, look: [-60, 10] }],
     };
     case 'board': return {
