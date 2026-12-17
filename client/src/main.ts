@@ -24,8 +24,8 @@ import { Game } from './game/game';
 import { KeyboardMouseInput, ScriptedInput, type InputSource } from './game/input';
 import { autotestPlan } from './game/autotest';
 import { AvatarLab } from './game/avatarLab';
-import { LoopbackTransport, WsTransport, type Transport } from './net/transport';
-import { getOfflineServer, stopOfflineServer } from './net/offline';
+import { WsTransport, type Transport } from './net/transport';
+import { offlineTransport, stopOfflineServer } from './net/offline'; // play7: solo server in a Web Worker
 import { Hud } from './ui/hud';
 import { Menu, desktopBridge, loadSettings } from './ui/menu';
 import { onSettingsChanged, type Settings } from './ui/settings';
@@ -110,7 +110,7 @@ function setupOrbit(): void {
 }
 
 const menu = new Menu(uiRoot, {
-  play: () => startGame(new LoopbackTransport(getOfflineServer(), num('lag', 0))),
+  play: () => startGame(offlineTransport(num('lag', 0))),
   host: async () => {
     try { const r = await desktopBridge()!.hostServer!(DEFAULT_SERVER_PORT); startGame(wsTransport(`ws://localhost:${r.port}`)); }
     catch (e) { menu.setError(`Could not host: ${String(e)}`); }
@@ -194,7 +194,7 @@ function enterMode(): void {
       const script = new ScriptedInput(plan.steps, () => markReady());
       const near = params.get('near');
       if (near) plan.debug.near = near;
-      startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
+      startGame(serverUrl ? new WsTransport(serverUrl) : offlineTransport(num('lag', 0)), plan.debug, script);
     }
   } else if (gameParams) {
     const debug: DebugJoin = BENCH ? { boat: 'skiff', start: 'sea', patrol: 90 } : { // perf6: bench scene
@@ -202,7 +202,7 @@ function enterMode(): void {
       start: (params.get('start') as DebugJoin['start']) ?? undefined,
       near: params.get('near') ?? undefined,
     };
-    startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
+    startGame(serverUrl ? new WsTransport(serverUrl) : offlineTransport(num('lag', 0)), debug);
     if (debugCam && !BENCH) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
   } else {
     menu.show(true); audio.setMusic('menu'); // polish5
