@@ -70,11 +70,11 @@ export const HEAR_SWING = 14;
 
 /**
  * Aim error (1-sigma, metres at the target) for one shot: grows with distance and target speed, shrinks the longer
- * the bot has had the target in its sights (down to 45 %).
+ * the bot has had the target in its sights (down to 35 %).
  */
 export function aimSigma(role: RoleCfg, dist: number, targetSpeed: number, onTarget: number, shooterSpeed = 0): number {
   const base = 0.22 + 0.021 * dist;
   const motion = 1 + 0.24 * targetSpeed + 0.18 * shooterSpeed;
-  const settle = 0.45 + 0.55 * Math.exp(-onTarget / 2.5);
+  const settle = 0.35 + 0.65 * Math.exp(-onTarget / 2.5);
   return base * motion * settle * role.aimErr;
 }

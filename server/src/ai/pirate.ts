@@ -216,7 +216,9 @@ export abstract class PirateBase {
     const fresh = h && this.targetVisible && this.tick - this.lastSeenTick < SIM_HZ;
     if (h && fresh) {
       // Where the target was trackLag ago (strafing makes the bot trail behind).
-      const lagTicks = Math.round(this.cfg.trackLag * SIM_HZ);
+      // A shooter that has been on the target for a while reads the strafe rhythm: the lag shrinks to ~35 %.
+      const onFor = this.onTargetSince ? (this.tick - this.onTargetSince) / SIM_HZ : 0;
+      const lagTicks = Math.round(this.cfg.trackLag * (0.35 + 0.65 * Math.exp(-onFor / 2)) * SIM_HZ);
       if (!this.host.delayedChest(h.pid, lagTicks, P)) { P[0] = (h.box.ax + h.box.bx) / 2; P[1] = (h.box.ay + h.box.by) / 2 + 0.1; P[2] = (h.box.az + h.box.bz) / 2; }
       const dist = Math.hypot(P[0] - this.pos[0], P[2] - this.pos[2]);
       // New error sample per shot (and slowly drifting otherwise).

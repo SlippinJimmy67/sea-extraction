@@ -127,14 +127,12 @@ if (range20) {
   check(avg <= 2.5, `but does react (avg ${avg.toFixed(2)} s)`);
 }
 
-// ───────── 4. Accuracy at 50 m vs a strafing player ─────────
-const range50 = openRange(50);
-check(!!range50, 'found an open 50 m range');
-if (range50) {
-  const r = range50;
-  let shots2 = 0, hits2 = 0, shotsAll = 0, hitsAll = 0;
-  for (let trial = 0; trial < 8; trial++) {
-    const s = pirateServer({ budget: 0, patrols: 0, seed: 1000 + trial });
+// ───────── 4. Accuracy vs a strafing player (SMG gunner) ─────────
+/** Strafing duel: hits / shots over the first 2 s after the first shot, after that (to 10 s), and overall. */
+function duel(r: NonNullable<ReturnType<typeof openRange>>, trials: number, seed: number) {
+  let shots2 = 0, hits2 = 0, shotsLate = 0, hitsLate = 0, shotsAll = 0, hitsAll = 0;
+  for (let trial = 0; trial < trials; trial++) {
+    const s = pirateServer({ budget: 0, patrols: 0, seed: seed + trial });
     const hu = humanInput(s, [r.bx, r.by, r.bz, r.yaw + Math.PI], 'Strafer'); pump(s, 2);
     const bot = addTestBot(s, 'gunner', r.ax, r.ay, r.az, r.yaw, ['smg']);
     let k = trial * 17; let lastShots = 0;
@@ -147,15 +145,31 @@ if (range50) {
       const t = bot.firstShotTick >= 0 ? (s.tick - bot.firstShotTick) / SIM_HZ : -1;
       const newShots = bp.shots - lastShots; lastShots = bp.shots;
       const hit = p.hp < 100 ? 1 : 0; p.hp = 100;
-      if (t >= 0) { shotsAll += newShots; hitsAll += hit; if (t <= 2) { shots2 += newShots; hits2 += hit; } }
+      if (t >= 0 && t <= 10) { shotsAll += newShots; hitsAll += hit; if (t <= 2) { shots2 += newShots; hits2 += hit; } else { shotsLate += newShots; hitsLate += hit; } }
     });
   }
+  return { shots2, hits2, shotsLate, hitsLate, shotsAll, hitsAll };
+}
+const range50 = openRange(50);
+check(!!range50, 'found an open 50 m range');
+if (range50) {
+  const { shots2, hits2, shotsAll, hitsAll } = duel(range50, 8, 1000);
   const r2 = hits2 / Math.max(1, shots2), rAll = hitsAll / Math.max(1, shotsAll);
   console.log(`  accuracy @50 m strafing: first 2 s ${hits2}/${shots2} = ${(r2 * 100).toFixed(0)} %, first 10 s ${hitsAll}/${shotsAll} = ${(rAll * 100).toFixed(0)} %`);
   check(shots2 >= 10, 'bots fired in the first 2 s');
   check(r2 < 0.3, `hit rate over the first 2 s well under 50 % (${(r2 * 100).toFixed(0)} %)`);
   check(rAll < 0.45, `still no aimbot over 10 s (${(rAll * 100).toFixed(0)} %)`);
   check(hitsAll > 0, 'but they do land hits eventually');
+}
+// A 1v1 against a gunner at 30 m is a real threat once it has settled, while the opening shots still miss.
+const range30 = openRange(30);
+check(!!range30, 'found an open 30 m range');
+if (range30) {
+  const d = duel(range30, 10, 2000);
+  const r2 = d.hits2 / Math.max(1, d.shots2), rLate = d.hitsLate / Math.max(1, d.shotsLate);
+  console.log(`  accuracy @30 m strafing: first 2 s ${d.hits2}/${d.shots2} = ${(r2 * 100).toFixed(0)} %, 2-10 s ${d.hitsLate}/${d.shotsLate} = ${(rLate * 100).toFixed(0)} %`);
+  check(r2 < rLate, 'opening shots (warning shots) miss more than settled fire');
+  check(rLate >= 0.18 && rLate <= 0.35, `settled hit rate 2-10 s is a real threat: ${(rLate * 100).toFixed(0)} % (target 20-30 %)`);
 }
 
 finish('pirates-senses');
