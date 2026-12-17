@@ -61,7 +61,7 @@ export class Hud {
   private cross: HTMLDivElement;
   private hit: HTMLDivElement;
   private dmgLayer: HTMLDivElement;
-  private prompt: HTMLDivElement; private promptKey: HTMLSpanElement; private promptText: HTMLSpanElement;
+  private prompt: HTMLDivElement; private promptKey: HTMLSpanElement; private promptText: HTMLSpanElement; private promptBar: HTMLElement;
   private hpBar: HTMLElement; private hpVal: HTMLElement; private hpWrap: HTMLElement; private hpGhost: HTMLElement;
   private boat: HTMLDivElement; private boatName: HTMLElement; private boatSpeed: HTMLElement; private thrBar: HTMLElement; private hullBar: HTMLElement; private hullWrap: HTMLElement; private hullVal: HTMLElement;
   private deckHull: HTMLDivElement;
@@ -101,6 +101,7 @@ export class Hud {
     this.prompt = el('div', 'hud-prompt', this.root);
     this.promptKey = el('span', 'key', this.prompt, 'E');
     this.promptText = el('span', '', this.prompt);
+    this.promptBar = el('b', 'pbar', this.prompt); // vis7: hold progress lives inside the prompt chip (one label, no duplicate)
     const v = el('div', 'hud-vitals', this.root);
     const lab = el('div', 'hud-label', v, '<span><b class="cross-ico"></b>Health</span>'); this.hpVal = el('span', 'val', lab);
     this.hpWrap = el('div', 'hud-bar hp', v); this.hpGhost = el('i', 'ghost', this.hpWrap); this.hpBar = el('b', '', this.hpWrap);
@@ -237,7 +238,12 @@ export class Hud {
       if (this.ammo.innerHTML !== html) this.ammo.innerHTML = html;
     }
     // Timed action
-    this.act.classList.toggle('show', !!s.action && !s.dead);
+    // vis7: a hold action while its prompt chip is up (buoy banking, prying the drop, stash unload) fills the chip
+    // itself instead of stacking a second label under the crosshair.
+    const merged = !!s.action && !!p && !s.dead;
+    this.prompt.classList.toggle('holding', merged);
+    this.promptBar.style.width = merged ? `${Math.round(s.action!.p * 100)}%` : '0%';
+    this.act.classList.toggle('show', !!s.action && !s.dead && !merged);
     if (s.action) { this.actLabel.textContent = s.action.label; this.actBar.style.width = `${Math.round(s.action.p * 100)}%`; }
     // Death
     this.death.classList.toggle('show', !!s.dead);

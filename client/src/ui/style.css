@@ -50,6 +50,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
   padding: 7px 16px 7px 8px; background: var(--panel); border-left: 2px solid var(--rust); font-weight: 600; font-size: 19px; letter-spacing: 0.06em;
   text-transform: uppercase; opacity: 0; transition: opacity 0.12s; white-space: nowrap; }
 .hud-prompt.show { opacity: 1; }
+/* vis7: hold progress drawn along the bottom of the prompt chip */
+.hud-prompt { overflow: hidden; } .hud-prompt .pbar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--rust); transition: width 0.1s linear; }
+.hud-prompt.holding { border-left-color: var(--ink); }
 .hud-prompt.low { left: 50%; top: 80%; transform: translateX(-50%); font-size: 16px; }
 .key { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 6px; border: 1.5px solid var(--ink);
   border-radius: 3px; font-weight: 700; font-size: 15px; letter-spacing: 0; }
