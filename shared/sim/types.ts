@@ -42,7 +42,7 @@ export interface InputCmd {
   vt?: number;
 }
 
-export type PlayerMode = 'ground' | 'air' | 'swim' | 'seat';
+export type PlayerMode = 'ground' | 'air' | 'swim' | 'seat' | 'climb';
 
 /**
  * Player state. When `boat` != 0 the position/velocity/face are in that boat's local frame

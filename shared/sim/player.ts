@@ -9,6 +9,8 @@ import { collidersNear, type Collider } from '../scatter';
 import { BTN, SIM_DT, type BoatState, type InputCmd, type PlayerState } from './types';
 import { approach, approachAngle, clamp, localToWorld, rotate, unrotate, worldToLocal, wrapAngle, type Vec3 } from './math';
 import { boatPointVelocity } from './boat';
+import { structureGround, structureCeiling, resolveBody } from './staticWorld';
+import { autoGrab, releaseClimb, stepClimb } from './ladder';
 
 export const PLAYER = {
   radius: 0.4, height: 1.8, crouchHeight: 1.2, eye: 1.62,
@@ -106,16 +108,39 @@ function collideScatter(p: PlayerState): void {
   }
 }
 
-/** Player on foot / swimming in world space. */
+/** Radius of the foot disc that can stand on structure edges (no falling into seams between dock planks). */
+const FOOT_R = 0.22;
+/** Body radius against structure walls (narrower than the boat / player capsule so doorways fit). */
+const WALL_R = 0.34;
+
+/** Ground under the feet: terrain, or the highest walkable structure top at most `stepUp` above `yFeet`. */
+export function groundHeight(x: number, z: number, yFeet: number, stepUp: number = PLAYER.stepUp): number {
+  return Math.max(sampleHeight(x, z), structureGround(x, z, yFeet, stepUp, FOOT_R));
+}
+
+/** Player on foot / swimming / climbing in world space. */
 function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: number, t: number): void {
   const dt = SIM_DT;
+  if (p.mode === 'climb') {
+    if (edge & BTN.JUMP) releaseClimb(p, true);
+    else if (stepClimb(p, sanitize(cmd).mz)) return;
+    if (p.mode === 'climb') return;
+  }
   let water = waveHeight(p.x, p.z, t);
-  let gh = sampleHeight(p.x, p.z);
-  const wade = clamp((water - p.y - 0.35) / 1.0, 0, 1);
+  const stepUpFor = () => (p.mode === 'ground' ? PLAYER.stepUp : p.mode === 'air' ? (p.vy > 0 ? 0.05 : 0.3) : 0.3);
+  let stepUp = stepUpFor();
+  let th = sampleHeight(p.x, p.z);
+  let sh = structureGround(p.x, p.z, p.y, stepUp, FOOT_R);
+  let gh = Math.max(th, sh);
+  let onStructure = sh > -Infinity && sh >= th - 0.02;
+  const wade = onStructure ? 0 : clamp((water - p.y - 0.35) / 1.0, 0, 1);
   moveHorizontal(p, cmd, p.mode === 'swim' ? 1 : 1 - wade * 0.35);
 
+  // Walking / swimming into the foot of a ladder grabs it.
+  if ((p.mode === 'ground' || p.mode === 'swim') && sanitize(cmd).mz > 0.3 && autoGrab(p, p.vx, p.vz)) return;
+
   // Steep ground under the feet: slide down, no control uphill.
-  if (p.mode === 'ground') {
+  if (p.mode === 'ground' && !onStructure) {
     const [gx, gz] = terrainGrad(p.x, p.z); const gl = Math.hypot(gx, gz);
     if (gl > PLAYER.maxSlope) {
       const ux = gx / gl, uz = gz / gl; const up = p.vx * ux + p.vz * uz;
@@ -130,19 +155,31 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
     const ngh = sampleHeight(nx, nz);
     const footY = p.mode === 'swim' ? p.y + 0.2 : p.y;
     const dist = Math.hypot(nx - p.x, nz - p.z);
-    if (dist > 1e-6 && ngh > footY + PLAYER.stepUp * 0.25 && (ngh - gh) / dist > PLAYER.maxSlope) {
+    if (dist > 1e-6 && ngh > footY + PLAYER.stepUp * 0.25 && (ngh - th) / dist > PLAYER.maxSlope) {
       const [gx, gz] = terrainGrad(nx, nz); const gl = Math.hypot(gx, gz) || 1;
       const ux = gx / gl, uz = gz / gl; const up = p.vx * ux + p.vz * uz;
       if (up > 0) { p.vx -= ux * up; p.vz -= uz * up; }
       nx = p.x + p.vx * dt; nz = p.z + p.vz * dt;
       const ngh2 = sampleHeight(nx, nz);
       const d2 = Math.hypot(nx - p.x, nz - p.z);
-      if (d2 > 1e-6 && ngh2 > footY + PLAYER.stepUp * 0.25 && (ngh2 - gh) / d2 > PLAYER.maxSlope) { nx = p.x; nz = p.z; p.vx = 0; p.vz = 0; }
+      if (d2 > 1e-6 && ngh2 > footY + PLAYER.stepUp * 0.25 && (ngh2 - th) / d2 > PLAYER.maxSlope) { nx = p.x; nz = p.z; p.vx = 0; p.vz = 0; }
     }
   }
   p.x = clamp(nx, -HALF + 1, HALF - 1); p.z = clamp(nz, -HALF + 1, HALF - 1);
   collideScatter(p);
-  gh = sampleHeight(p.x, p.z);
+  // Structure walls (anything taller than a step at the contact point).
+  {
+    const hgt = p.mode === 'swim' ? 1.0 : p.crouch ? PLAYER.crouchHeight : PLAYER.height;
+    const ob = resolveBody(p.x, p.z, WALL_R, p.y, p.y + hgt, stepUp);
+    if (ob.hit) {
+      p.x = ob.x; p.z = ob.z;
+      const vn = p.vx * ob.nx + p.vz * ob.nz;
+      if (vn < 0) { p.vx -= ob.nx * vn; p.vz -= ob.nz * vn; }
+    }
+  }
+  th = sampleHeight(p.x, p.z);
+  sh = structureGround(p.x, p.z, p.y, stepUp, FOOT_R);
+  gh = Math.max(th, sh);
   water = waveHeight(p.x, p.z, t);
 
   // Vertical
@@ -152,19 +189,26 @@ function stepWorld(world: PlayerWorld, p: PlayerState, cmd: InputCmd, edge: numb
     else { p.mode = 'air'; p.vy = 0; }
   } else if (p.mode === 'air') {
     if ((edge & BTN.JUMP) && p.coyote > 0 && !p.crouch) { p.vy = PLAYER.jumpVel; p.coyote = 0; }
+    const y0 = p.y;
     p.vy -= PLAYER.gravity * dt; p.y += p.vy * dt;
+    if (p.vy > 0) { // head bump on decks / beams overhead
+      const hgt = p.crouch ? PLAYER.crouchHeight : PLAYER.height;
+      const c = structureCeiling(p.x, p.z, WALL_R * 0.8, y0 + 0.6, p.y + hgt);
+      if (c < Infinity) { p.y = Math.max(y0, c - hgt - 0.01); p.vy = 0; }
+    }
     if (p.y <= gh) { p.y = gh; p.vy = 0; p.mode = 'ground'; }
   }
   p.coyote = p.mode === 'ground' ? 7 : Math.max(0, p.coyote - 1);
+  onStructure = sh > -Infinity && sh >= th - 0.02;
   const restDepth = -gh;
   if (p.mode === 'swim') {
     const target = water - PLAYER.swimFloat;
     p.vy += ((target - p.y) * 9 - p.vy * 5) * dt;
     if (p.vy > 3) p.vy = 3;
     p.y += p.vy * dt;
-    if (p.y < gh) { p.y = gh; if (p.vy < 0) p.vy = 0; }
+    if (p.y < th) { p.y = th; if (p.vy < 0) p.vy = 0; }
     if (restDepth < PLAYER.swimExit) { p.mode = 'ground'; p.y = gh; p.vy = 0; }
-  } else if (restDepth > PLAYER.swimEnter && water - p.y > PLAYER.swimEnterWet && (p.mode === 'air' ? p.vy < 1 : true)) {
+  } else if (!onStructure && restDepth > PLAYER.swimEnter && water - p.y > PLAYER.swimEnterWet && (p.mode === 'air' ? p.vy < 1 : true)) {
     p.mode = 'swim'; p.crouch = false; p.vy *= 0.3;
   }
 
@@ -300,7 +344,7 @@ export function stepPlayer(world: PlayerWorld, p: PlayerState, cmd: InputCmd, t:
   p.yaw = Number.isFinite(cmd.yaw) ? wrapAngle(cmd.yaw) : p.yaw;
   p.pitch = Number.isFinite(cmd.pitch) ? clamp(cmd.pitch, -1.45, 1.45) : 0;
   if (p.hp <= 0) return;
-  p.aim = (cmd.btn & BTN.AIM) !== 0 && p.mode !== 'swim';
+  p.aim = (cmd.btn & BTN.AIM) !== 0 && p.mode !== 'swim' && p.mode !== 'climb';
   p.crouch = (cmd.btn & BTN.CROUCH) !== 0 && (p.mode === 'ground' || p.mode === 'air');
   p.sprint = (cmd.btn & BTN.SPRINT) !== 0 && !p.aim && !p.crouch && p.use <= 0;
   if (edge & BTN.INTERACT) interact(p);

@@ -3,8 +3,9 @@ import { BOATS, deckHalfWidth, hullHalfBeam, onDeck, type BoatDef, type SeatDef 
 import type { BoatState, PlayerState } from './types';
 import { attachToBoat, playerWorldPos, seatPos, type PlayerWorld } from './player';
 import { clamp, worldToLocal, type Vec3 } from './math';
+import { findLadder, releaseClimb, startClimb, ladderExitTop } from './ladder';
 
-export type InteractionKind = 'board' | 'helm' | 'seat' | 'leave';
+export type InteractionKind = 'board' | 'helm' | 'seat' | 'leave' | 'climb' | 'release';
 export interface Interaction { kind: InteractionKind; boat: number; seat: number; label: string; }
 
 const BOARD_REACH = 2.1;
@@ -36,6 +37,12 @@ export function findInteraction(world: PlayerWorld, p: PlayerState): Interaction
     });
     if (best < 0) return null;
     return { kind: best === 0 ? 'helm' : 'seat', boat: b.id, seat: best, label: best === 0 ? 'Take helm' : 'Sit' };
+  }
+  // Ladders: let go, or grab the one at your feet / the top of the one you stand above.
+  if (p.mode === 'climb') return { kind: 'release', boat: 0, seat: -1, label: 'Let go' };
+  {
+    const li = findLadder(p.x, p.y, p.z, true);
+    if (li >= 0) return { kind: 'climb', boat: 0, seat: li, label: Math.abs(p.y - ladderExitTop(li)) < 0.4 ? 'Climb down' : 'Climb ladder' };
   }
   // On foot / swimming: board the nearest boat in reach.
   const wp = playerWorldPos(p, world.boats, [0, 0, 0]);
@@ -90,6 +97,8 @@ export function leaveSeat(p: PlayerState, b: BoatState | undefined): void {
 export function doInteract(world: PlayerWorld, p: PlayerState): void {
   const it = findInteraction(world, p);
   if (!it) return;
+  if (it.kind === 'climb') { startClimb(p, it.seat); return; }
+  if (it.kind === 'release') { releaseClimb(p, false); return; }
   const b = world.boats.get(it.boat);
   if (!b) return;
   if (it.kind === 'leave') { leaveSeat(p, b); return; }

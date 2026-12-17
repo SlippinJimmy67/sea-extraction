@@ -45,7 +45,7 @@ export function activeWeapon(p: PlayerState): WeaponStats | undefined {
 export function canUseHands(p: PlayerState): boolean {
   if (p.hp <= 0) return false;
   if (p.mode === 'swim') return false;
-  if (p.mode === 'seat') return false;
+  if (p.mode === 'seat' || p.mode === 'climb') return false;
   return true;
 }
 

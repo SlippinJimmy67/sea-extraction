@@ -4,7 +4,8 @@
  * Vertical: buoyancy springs at hull points sampled on the shared Gerstner surface → heave, pitch, roll.
  * Terrain: hull points rest on sand (friction), steep rock bounces the boat and dents the hull.
  */
-import { BOATS, boatCircles, type BoatDef, type BoatType } from '../boats';
+import { BOATS, boatCircles, hullHalfBeam, type BoatDef, type BoatType } from '../boats';
+import { boatStaticPush } from './staticWorld';
 import { waveHeight, GRAVITY } from '../waves';
 import { sampleHeight, BOUNDARY_RADIUS, HALF } from '../world';
 import { SIM_DT, type BoatState } from './types';
@@ -160,6 +161,8 @@ export function stepBoat(b: BoatState, t: number): void {
     }
   }
 
+  collideStructures(b, def);
+
   // --- Soft world boundary ---
   const r = Math.hypot(b.x, b.z);
   if (r > BOUNDARY_RADIUS) {
@@ -167,6 +170,48 @@ export function stepBoat(b: BoatState, t: number): void {
     b.vx -= (b.x / r) * k; b.vz -= (b.z / r) * k;
   }
   b.x = clamp(b.x, -HALF, HALF); b.z = clamp(b.z, -HALF, HALF);
+}
+
+/** Hull circles (local z, radius) along the waterline for structure contacts. */
+const structCircles = new Map<BoatType, { z: number; r: number }[]>();
+function hullCircles(def: BoatDef): { z: number; r: number }[] {
+  let c = structCircles.get(def.type);
+  if (!c) {
+    c = [];
+    const hl = def.length / 2; const hb = def.beam / 2;
+    const n = Math.max(2, Math.ceil((def.length - def.beam) / (hb * 1.2)) + 1);
+    for (let i = 0; i < n; i++) {
+      const z = -hl + hb * 0.8 + (i / (n - 1)) * (def.length - hb * 1.6);
+      c.push({ z, r: Math.max(0.45, hullHalfBeam(def, z) * 0.95) });
+    }
+    structCircles.set(def.type, c);
+  }
+  return c;
+}
+
+/**
+ * Docks, landings, rig legs, wreck hulls, arch pillars: push the hull out along the contact normal and kill the
+ * approach speed (a little bounce, hard hits dent the hull like rock does).
+ */
+function collideStructures(b: BoatState, def: BoatDef): void {
+  const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw);
+  const yKeel = b.y - def.draft, yTop = b.y + def.freeboard + 1.2;
+  for (const c of hullCircles(def)) {
+    const cx = b.x + fx * c.z, cz = b.z + fz * c.z;
+    const h = boatStaticPush(cx, cz, c.r, yKeel, yTop);
+    if (!h) continue;
+    b.x += h.px; b.z += h.pz;
+    // velocity of the contact point (linear + yaw)
+    const rx = cx - b.x, rz = cz - b.z;
+    const pvx = b.vx + b.wYaw * rz, pvz = b.vz - b.wYaw * rx;
+    const vn = pvx * h.nx + pvz * h.nz;
+    if (vn < 0) {
+      b.vx -= 1.15 * vn * h.nx; b.vz -= 1.15 * vn * h.nz;
+      b.vx *= 0.97; b.vz *= 0.97;
+      b.wYaw *= 0.6;
+      if (vn < -3) b.hull = Math.max(0, b.hull - (-vn - 3) * 5);
+    }
+  }
 }
 
 /** Simple circle-vs-circle boat collisions (two circles per hull). */
