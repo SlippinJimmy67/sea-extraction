@@ -20,6 +20,17 @@ function lookAt(game: () => Game | null | undefined, x: number, y: number, z: nu
 
 export function eventsAutotest(name: string, boat: BoatType | null, game: () => Game | null | undefined): AutotestPlan | null {
   switch (name) {
+    case 'barge_close': { // vis7: 16 m off the barge's port quarter, looking along the hull at the wheelhouse and funnel
+      const s = bargeSites()[0];
+      const side = new URLSearchParams(location.search).get('side') === 'stbd' ? -1 : 1; // &side=stbd: the other beam
+      const [bx, bz] = bargeToWorld(s.x, s.z, s.yaw, side * 17, -5);
+      const [tx, tz] = bargeToWorld(s.x, s.z, s.yaw, 0, 3);
+      const face = Math.atan2(tx - bx, tz - bz);
+      return {
+        debug: { start: 'deck', boat: boat ?? 'skiff', boatAt: [bx, bz, face], event: 'barge', kit: ['rifle', 'revolver', 'bandage'] },
+        steps: [{ dur: 1.0, each: lookAt(game, tx, BARGE.deck + 2, tz, 1) }, { dur: 3.0, each: lookAt(game, tx, BARGE.deck + 2.5, tz, 0.2) }],
+      };
+    }
     case 'barge': { // the supply barge in a sea lane west of Palm Cay, its crew on deck, black smoke; you idle 60 m off her port bow
       const s = bargeSites()[0];
       const [bx, bz] = bargeToWorld(s.x, s.z, s.yaw, 32, 18);

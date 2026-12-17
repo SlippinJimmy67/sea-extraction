@@ -12,13 +12,14 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { waveHeight, squallStrength } from '@shared/waves';
 import { SIM_DT } from '@shared/sim/types';
 import type { PlayerState } from '@shared/sim/types';
-import { BARGE, BARGE_BOXES, BUOY, DROP, EVENT_COLOR, FLARE, squallCentre, type WorldEventView, type RadioCall } from '@shared/events';
-import { loadAsset, getTexture } from '../assets/loader';
+import { BARGE, BUOY, DROP, EVENT_COLOR, FLARE, squallCentre, type WorldEventView, type RadioCall } from '@shared/events';
+import { loadAsset } from '../assets/loader';
 import { totalValue } from '@shared/items';
 import { applyWeathering } from '../render/weathering';
 import { EventsPanel } from '../ui/events';
 import { EventsMap } from '../ui/eventsMap';
 import { eventSound } from './eventsAudio';
+import { buildBarge } from './eventsBarge'; // vis7
 import type { NetClient } from '../net/netClient';
 
 export interface EventsHooks {
@@ -34,24 +35,48 @@ const WIND = new THREE.Vector3(0.9, 0, 0.45); // m/s drift of smoke per second o
 
 // ───────────────────────── smoke column (soft points) ─────────────────────────
 let puffTex: THREE.Texture | null = null;
+/** vis7: 2x2 atlas of lumpy billows (cauliflower lobes, a denser core, ragged edges), so a column reads as many
+ *  distinct puffs instead of one soft smear. */
 function puff(): THREE.Texture {
   if (puffTex) return puffTex;
-  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d')!;
-  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-  // a little lumpiness
-  for (let k = 0; k < 14; k++) { g.globalCompositeOperation = 'destination-out'; g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.arc(32 + Math.sin(k * 2.4) * 20, 32 + Math.cos(k * 1.7) * 20, 6 + (k % 4) * 2, 0, Math.PI * 2); g.fill(); }
+  const S = 128, c = document.createElement('canvas'); c.width = c.height = S * 2; const g = c.getContext('2d')!;
+  let seed = 7; const R = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let q = 0; q < 4; q++) {
+    const ox = (q % 2) * S, oy = Math.floor(q / 2) * S;
+    g.save(); g.beginPath(); g.rect(ox, oy, S, S); g.clip();
+    const lobes = 7 + Math.floor(R() * 5);
+    for (let k = 0; k < lobes; k++) {
+      const a = R() * Math.PI * 2, d = (k === 0 ? 0 : 0.12 + R() * 0.2) * S, r = (k === 0 ? 0.3 : 0.14 + R() * 0.13) * S;
+      const x = ox + S / 2 + Math.cos(a) * d, y = oy + S / 2 + Math.sin(a) * d * 0.85;
+      const gr = g.createRadialGradient(x, y, r * 0.1, x, y, r);
+      // red channel = lobe shading (lit top-left), alpha = density
+      gr.addColorStop(0, 'rgba(255,255,255,0.85)'); gr.addColorStop(0.55, 'rgba(200,200,200,0.55)'); gr.addColorStop(1, 'rgba(120,120,120,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    // ragged edge + inner holes
+    g.globalCompositeOperation = 'destination-out';
+    for (let k = 0; k < 26; k++) { const a = R() * Math.PI * 2, d = (0.3 + R() * 0.2) * S; g.fillStyle = `rgba(0,0,0,${0.15 + R() * 0.25})`; g.beginPath(); g.arc(ox + S / 2 + Math.cos(a) * d, oy + S / 2 + Math.sin(a) * d, (0.03 + R() * 0.06) * S, 0, Math.PI * 2); g.fill(); }
+    g.globalCompositeOperation = 'source-over'; g.restore();
+  }
   puffTex = new THREE.CanvasTexture(c); return puffTex;
 }
-const SMOKE_VS = `attribute float aSize; attribute float aAlpha; varying float vA; varying float vH; uniform float uScale;
-void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale / max(1.0, -mv.z); vA = aAlpha; vH = position.y; }`;
-const SMOKE_FS = `uniform sampler2D uTex; uniform vec3 uColor; uniform vec3 uTop; uniform float uH; varying float vA; varying float vH;
-void main(){ vec4 t = texture2D(uTex, gl_PointCoord); float a = t.a * vA; if (a < 0.01) discard; vec3 c = mix(uColor, uTop, clamp(vH / uH, 0.0, 1.0)); gl_FragColor = vec4(c * (0.75 + 0.35 * t.r), a); }`;
+const SMOKE_VS = `attribute float aSize; attribute float aAlpha; attribute float aRot; attribute float aVar; varying float vA; varying float vH; varying float vRot; varying float vVar; uniform float uScale;
+void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale / max(1.0, -mv.z); vA = aAlpha; vH = position.y; vRot = aRot; vVar = aVar; }`;
+const SMOKE_FS = `uniform sampler2D uTex; uniform vec3 uColor; uniform vec3 uTop; uniform float uH; varying float vA; varying float vH; varying float vRot; varying float vVar;
+void main(){
+  vec2 p = gl_PointCoord - 0.5; float cs = cos(vRot), sn = sin(vRot); vec2 r = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) + 0.5;
+  if (r.x < 0.0 || r.y < 0.0 || r.x > 1.0 || r.y > 1.0) discard;
+  float q = floor(vVar * 3.999); vec2 uv = (r + vec2(mod(q, 2.0), floor(q / 2.0))) * 0.5;
+  vec4 t = texture2D(uTex, uv); float a = t.a * vA; if (a < 0.01) discard;
+  vec3 c = mix(uColor, uTop, clamp(vH / uH, 0.0, 1.0));
+  float lit = 0.62 + 0.55 * (1.0 - gl_PointCoord.y) * t.r; // sky/sun from above: billow tops lighter, undersides darker
+  gl_FragColor = vec4(c * lit, a); }`;
 
 class Smoke {
   readonly points: THREE.Points;
   private pos: Float32Array; private size: Float32Array; private alpha: Float32Array;
   private age: Float32Array; private life: Float32Array; private seed: Float32Array; private vel: Float32Array;
+  private rot: Float32Array; private vr: Float32Array; private vari: Float32Array; // vis7
   private next = 0; private acc = 0;
   /** Emitter on / off (live particles finish their life). */
   on = true;
@@ -59,8 +84,10 @@ class Smoke {
   constructor(private n: number, color: number, top: number, private o: { rate: number; rise: number; life: number; s0: number; s1: number; alpha: number; height: number }) {
     this.pos = new Float32Array(n * 3); this.size = new Float32Array(n); this.alpha = new Float32Array(n);
     this.age = new Float32Array(n).fill(1e9); this.life = new Float32Array(n).fill(1); this.seed = new Float32Array(n); this.vel = new Float32Array(n * 3);
+    this.rot = new Float32Array(n); this.vr = new Float32Array(n); this.vari = new Float32Array(n);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3)); g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1)); g.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1));
+    g.setAttribute('aRot', new THREE.BufferAttribute(this.rot, 1)); g.setAttribute('aVar', new THREE.BufferAttribute(this.vari, 1));
     const m = new THREE.ShaderMaterial({
       uniforms: { uTex: { value: puff() }, uColor: { value: new THREE.Color(color) }, uTop: { value: new THREE.Color(top) }, uScale: { value: 600 }, uH: { value: o.height } },
       vertexShader: SMOKE_VS, fragmentShader: SMOKE_FS, transparent: true, depthWrite: false,
@@ -74,6 +101,7 @@ class Smoke {
       while (this.acc >= 1) {
         this.acc -= 1; const i = this.next; this.next = (this.next + 1) % this.n;
         this.age[i] = 0; this.life[i] = this.o.life * (0.8 + Math.random() * 0.4); this.seed[i] = Math.random();
+        this.rot[i] = Math.random() * Math.PI * 2; this.vr[i] = (Math.random() - 0.5) * 0.5; this.vari[i] = Math.random();
         this.pos[i * 3] = this.origin.x + (Math.random() - 0.5) * 0.6; this.pos[i * 3 + 1] = this.origin.y; this.pos[i * 3 + 2] = this.origin.z + (Math.random() - 0.5) * 0.6;
         this.vel[i * 3] = (Math.random() - 0.5) * 0.8; this.vel[i * 3 + 1] = this.o.rise * (0.8 + Math.random() * 0.4); this.vel[i * 3 + 2] = (Math.random() - 0.5) * 0.8;
       }
@@ -82,14 +110,18 @@ class Smoke {
       const a = (this.age[i] += dt); const k = a / this.life[i];
       if (k >= 1) { this.alpha[i] = 0; continue; }
       const slow = Math.exp(-a * 0.08);
+      this.rot[i] += this.vr[i] * dt;
+      // vis7: a little curl so the column breaks into billows instead of a straight smear
+      const sd = this.seed[i] * 40; const curl = 0.9 * Math.min(1, a / 2);
+      this.vel[i * 3] += Math.sin(a * 0.7 + sd) * curl * dt; this.vel[i * 3 + 2] += Math.cos(a * 0.6 + sd * 1.3) * curl * dt;
       this.pos[i * 3] += (this.vel[i * 3] * slow + WIND.x * Math.min(1, a / 6)) * dt;
       this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * slow * dt;
       this.pos[i * 3 + 2] += (this.vel[i * 3 + 2] * slow + WIND.z * Math.min(1, a / 6)) * dt;
-      this.size[i] = this.o.s0 + (this.o.s1 - this.o.s0) * Math.sqrt(k);
-      this.alpha[i] = this.o.alpha * Math.min(1, a / 0.6) * (1 - k) * (1 - k);
+      this.size[i] = (this.o.s0 + (this.o.s1 - this.o.s0) * Math.sqrt(k)) * (0.75 + 0.5 * this.seed[i]);
+      this.alpha[i] = this.o.alpha * Math.min(1, a / 0.6) * (1 - k) * (1 - k) * (0.7 + 0.6 * this.vari[i] * (1 - this.vari[i]) * 2);
     }
     const g = this.points.geometry;
-    g.attributes.position.needsUpdate = true; g.attributes.aSize.needsUpdate = true; g.attributes.aAlpha.needsUpdate = true;
+    g.attributes.position.needsUpdate = true; g.attributes.aSize.needsUpdate = true; g.attributes.aAlpha.needsUpdate = true; g.attributes.aRot.needsUpdate = true; g.attributes.aVar.needsUpdate = true;
   }
   get alive(): boolean { if (this.on) return true; for (let i = 0; i < this.n; i++) if (this.alpha[i] > 0.002) return true; return false; }
   dispose(): void { this.points.geometry.dispose(); (this.points.material as THREE.Material).dispose(); this.points.removeFromParent(); }
@@ -97,60 +129,8 @@ class Smoke {
 
 // ───────────────────────── materials ─────────────────────────
 function std(color: number, rough = 0.82, metal = 0.25): THREE.MeshStandardMaterial { return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }); }
-function texturedSteel(color: number, rep: [number, number], key: 'tex_rusty_metal_02_diff' | 'tex_rusty_metal_sheet_diff' = 'tex_rusty_metal_02_diff'): THREE.MeshStandardMaterial {
-  const m = std(color, 0.78, 0.3);
-  getTexture(key).then((t) => { const c = t.clone(); c.repeat.set(rep[0], rep[1]); c.needsUpdate = true; m.map = c; m.needsUpdate = true; }, () => {});
-  applyWeathering(m, { streaks: 1.4, moss: 0.3, chips: 1.2 });
-  return m;
-}
 
-// ───────────────────────── barge ─────────────────────────
-function buildBarge(): { root: THREE.Group; stack: THREE.Vector3 } {
-  const root = new THREE.Group(); root.name = 'event_barge';
-  const hullM = texturedSteel(0x7a3b28, [6, 1]);             // red-oxide hull
-  const deckM = texturedSteel(0x6d675c, [3, 8], 'tex_rusty_metal_sheet_diff');
-  const railM = texturedSteel(0x4f7f7a, [8, 1]);             // faded teal bulwarks
-  const houseM = texturedSteel(0xcfc6b2, [2, 1]);            // off-white wheelhouse
-  const contA = texturedSteel(0x3f6c6a, [3, 1], 'tex_rusty_metal_sheet_diff');
-  const contB = texturedSteel(0x8a4a2e, [3, 1], 'tex_rusty_metal_sheet_diff');
-  const rampM = texturedSteel(0x5b5a55, [1, 2], 'tex_rusty_metal_sheet_diff');
-  const dark = std(0x1c2226, 0.4, 0.1);
-  const mats = [hullM, railM, railM, railM, railM, railM, houseM, contA, contB, rampM];
-  BARGE_BOXES.forEach((b, i) => {
-    const h = b.y1 - b.y0;
-    if (b.ramp) {
-      // Hinged loading ramp: a slab from the stern down into the water.
-      const len = Math.hypot(b.hz * 2, b.ramp[1] - b.ramp[0]); const ang = Math.atan2(b.ramp[1] - b.ramp[0], b.hz * 2);
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(b.hx * 2, 0.28, len), rampM);
-      slab.position.set(b.lx, (b.ramp[0] + b.ramp[1]) / 2 - 0.14, b.lz); slab.rotation.x = -ang; slab.castShadow = slab.receiveShadow = true; root.add(slab);
-      for (let k = 0; k < 7; k++) { const rib = new THREE.Mesh(new THREE.BoxGeometry(b.hx * 2 - 0.2, 0.08, 0.1), dark); rib.position.set(0, 0.17, -len / 2 + 0.5 + k * (len - 1) / 6); slab.add(rib); }
-      return;
-    }
-    const geo = new THREE.BoxGeometry(b.hx * 2, h, b.hz * 2);
-    const m = new THREE.Mesh(geo, i === 0 ? [hullM, hullM, deckM, hullM, hullM, hullM] : mats[i]);
-    m.position.set(b.lx, b.y0 + h / 2, b.lz); m.castShadow = m.receiveShadow = true; root.add(m);
-  });
-  // Raked bow (visual wedge under the bow bulwark) and a darker waterline band.
-  const bow = new THREE.Mesh(new THREE.BoxGeometry(BARGE.hx * 2 - 0.02, 2.6, 2.4), hullM); bow.position.set(0, 0.2, BARGE.hz + 0.55); bow.rotation.x = 0.55; root.add(bow);
-  const band = new THREE.Mesh(new THREE.BoxGeometry(BARGE.hx * 2 + 0.04, 0.55, BARGE.hz * 2 + 0.04), std(0x3a2a22, 0.9, 0.2)); band.position.y = 0.05; root.add(band);
-  // Wheelhouse: window band, roof lip, funnel.
-  const win = new THREE.Mesh(new THREE.BoxGeometry(5.7, 0.7, 4.1), new THREE.MeshStandardMaterial({ color: 0x15202a, roughness: 0.15, metalness: 0.6 })); win.position.set(0, BARGE.deck + 2.1, 10.2); root.add(win);
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.18, 4.4), railM); roof.position.set(0, BARGE.deck + 3.15, 10.2); root.add(roof);
-  const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 2.4, 14), contB); funnel.position.set(1.6, BARGE.deck + 4.3, 11.2); funnel.castShadow = true; root.add(funnel);
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.25, 14), dark); cap.position.set(1.6, BARGE.deck + 5.55, 11.2); root.add(cap);
-  // Container door ends + corrugation ribs.
-  for (const [lx, lz] of [[-2.3, 1.6], [2.1, -4.0]] as const) for (let k = -5; k <= 5; k++) {
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(2.56, 2.5, 0.06), dark); rib.position.set(lx, BARGE.deck + 1.3, lz + k * 0.55); rib.scale.x = 1; (rib.material as THREE.MeshStandardMaterial).transparent = false; rib.visible = k % 5 === 0; root.add(rib);
-  }
-  // Tyre fenders along both sides, a mooring bitt pair, a slack chain at the bow.
-  const tyreG = new THREE.TorusGeometry(0.42, 0.17, 8, 16); const tyreM = std(0x1b1d1e, 0.95, 0);
-  for (const side of [-1, 1]) for (let k = 0; k < 6; k++) { const t = new THREE.Mesh(tyreG, tyreM); t.position.set(side * (BARGE.hx + 0.12), 0.95, -9 + k * 3.6 + (side > 0 ? 0.9 : 0)); t.rotation.y = Math.PI / 2; root.add(t); }
-  for (const s of [-1, 1]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.7, 10), dark); b.position.set(s * 1.1, BARGE.deck + 0.35, BARGE.hz - 1.2); root.add(b); }
-  // Tarp-covered cargo heap mid-deck (soft lump).
-  const tarp = new THREE.Mesh(new THREE.SphereGeometry(1.4, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), std(0x5d6640, 0.95, 0)); tarp.scale.set(1.2, 0.7, 1.6); tarp.position.set(0.3, BARGE.deck, -0.4); root.add(tarp);
-  return { root, stack: new THREE.Vector3(1.6, BARGE.deck + 5.7, 11.2) };
-}
-
+// ───────────────────────── barge: see eventsBarge.ts (vis7) ─────────────────────────
 // ───────────────────────── buoy ─────────────────────────
 function buildBuoy(): { root: THREE.Group; lamp: THREE.MeshStandardMaterial; beam: THREE.Mesh } {
   const root = new THREE.Group(); root.name = 'event_buoy';
@@ -348,9 +328,11 @@ export class EventsClient {
     switch (e.kind) {
       case 'barge': {
         const b = buildBarge(); root.add(b.root); root.position.set(e.x, 0, e.z); root.rotation.y = e.yaw;
-        const s = new Smoke(70, 0x2a2724, 0x6a6560, { rate: 7, rise: 5, life: 11, s0: 3, s1: 16, alpha: 0.55, height: 90 });
-        s.origin.copy(b.stack).applyMatrix4(new THREE.Matrix4().makeRotationY(e.yaw)).add(new THREE.Vector3(e.x, 0, e.z));
-        this.root.add(s.points); v.smoke = s; v.extra!.hull = b.root;
+        // vis7: layered funnel smoke: a dense sooty core of small fast puffs + slower, broad, greyer billows that spread
+        const s = new Smoke(90, 0x1c1a18, 0x4a4642, { rate: 9, rise: 6, life: 7, s0: 1.0, s1: 6, alpha: 0.5, height: 45 });
+        const s2 = new Smoke(70, 0x34302c, 0x8a857e, { rate: 3.5, rise: 3.6, life: 16, s0: 4, s1: 20, alpha: 0.34, height: 90 });
+        for (const k of [s, s2]) { k.origin.copy(b.stack).applyMatrix4(new THREE.Matrix4().makeRotationY(e.yaw)).add(new THREE.Vector3(e.x, 0, e.z)); this.root.add(k.points); }
+        v.smoke = s; v.smoke2 = s2; v.extra!.hull = b.root;
         break;
       }
       case 'drop': {
@@ -464,7 +446,7 @@ export class EventsClient {
   }
 
   private animateDying(v: View, dt: number): void {
-    v.smoke?.update(dt, this.camera, innerHeight);
+    v.smoke?.update(dt, this.camera, innerHeight); v.smoke2?.update(dt, this.camera, innerHeight); // vis7
     const k = v.dying!;
     if (v.e.kind === 'barge') { const hull = v.extra!.hull as THREE.Group; hull.position.y = -Math.min(9, k * k * 0.12); hull.rotation.x = -Math.min(0.5, k * 0.05); hull.rotation.z = 0.05 + k * 0.01; v.root.visible = k < 11; }
     else if (v.e.kind === 'squall') { const ex = v.extra!; (ex.curtain as THREE.ShaderMaterial).uniforms.uA.value *= 0.97; for (const c of ex.cloud as THREE.Mesh[]) (c.material as THREE.MeshStandardMaterial).opacity *= 0.97; }
