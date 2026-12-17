@@ -11,7 +11,8 @@ import { aimRay, stepWeapon, spreadDir } from '../../shared/sim/weapons';
 import { playerWorldPos, createPlayer } from '../../shared/sim/player';
 import { traceRay, playerHitbox } from '../../shared/sim/hitscan';
 import { sampleHeight } from '../../shared/world';
-import { ITEMS, falloffMul } from '../../shared/items';
+import { ITEMS, falloffMul, rangeNote } from '../../shared/items';
+import { ROLES } from '../../server/src/ai/config';
 import { rewindCap, MAX_REWIND_S, REWIND_UNMEASURED_S } from '../../server/src/combat';
 import { RESPAWN_S } from '../../server/src/game';
 import { beachSpawn } from '../../shared/sim/spawn';
@@ -117,6 +118,13 @@ function lagRun(useVt: boolean, rttTicks = 9, fakeVtTicks = 0): { shots: number;
   for (const [id, t] of want) check(Math.abs(ttk(id) - t) < 0.08, `${ITEMS[id].name} TTK ${ttk(id).toFixed(2)} s (target ~${t} s)`);
   const r = ITEMS.rifle.weapon!; check(r.damage * 2 >= 100 && r.damage < 100 && r.damage * r.headMul >= 100, 'Driftwood Rifle: 2 body shots / 1 headshot');
   check(ITEMS.pipe_pistol.weapon!.misfire > 0, 'pipe pistol still misfires');
+  // econ5 balance: pipe pistol has a spare round; harpoon bolt drops and takes ~1.2 s to 100 m; gunners engage ≤ 35 m.
+  const pp = ITEMS.pipe_pistol.weapon!; check(pp.mag === 5 && pp.mag > Math.ceil(100 / pp.damage), `pipe pistol: ${pp.mag}-round mag, ${Math.ceil(100 / pp.damage)} shots to kill (one spare)`);
+  const hw = ITEMS.harpoon.weapon!;
+  { let x = 0, y = 0, vx = hw.projSpeed, vy = 0, t = 0; while (x < 100 && t < 5) { vy -= hw.projGravity * SIM_DT; x += vx * SIM_DT; y += vy * SIM_DT; t += SIM_DT; }
+    check(t > 1.05 && t < 1.35 && -y > 4, `harpoon bolt: ${t.toFixed(2)} s and ${(-y).toFixed(1)} m drop at 100 m (server integration: no laser)`); }
+  check(ROLES.gunner.engage <= 35, `pirate gunners engage inside ${ROLES.gunner.engage} m (was 70)`);
+  check(rangeNote(ITEMS.ar.weapon!) === 'effective to 40 m' && rangeNote(ITEMS.smg.weapon!) === 'effective to 15 m' && rangeNote(hw).includes('100 m'), `bench tooltip ranges: AR "${rangeNote(ITEMS.ar.weapon!)}", SMG "${rangeNote(ITEMS.smg.weapon!)}", harpoon "${rangeNote(hw)}"`);
   const sg = ITEMS.shotgun.weapon!; const killPct = (aim: boolean, r: number) => {
     const p = createPlayer(1, 0, 0); p.aim = aim; const t = createPlayer(2, -1800, -1800 + r); t.y = 0; const box = playerHitbox(t, new Map());
     let kills = 0; const N = 300; const PD: Vec3 = [0, 0, 0];

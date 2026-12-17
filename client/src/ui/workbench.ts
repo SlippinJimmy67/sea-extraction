@@ -3,7 +3,7 @@
  * listed with exactly what is missing (blueprint, bench tier, materials), costs against your stash, the craft
  * button and the running job's progress. Requests go to the server (`prog` craft op); it validates everything.
  */
-import { ITEMS, RARITY_COLOR, weaponOf } from '@shared/items';
+import { ITEMS, RARITY_COLOR, weaponOf, rangeNote } from '@shared/items';
 import { RECIPES, missingFor, BENCH_NAME, BASE_PART_NAME, type Recipe, type RecipeCat } from '@shared/crafting';
 import type { ProgView } from '@shared/progression';
 import { WEAPON_MODS } from '@shared/progressionItems';
@@ -27,7 +27,7 @@ function recipeRarity(r: Recipe): string { return r.out.kind === 'item' ? RARITY
 function stat(r: Recipe): string {
   if (r.out.kind !== 'item') return r.out.kind === 'bench' ? `Unlocks tier ${r.out.level} recipes` : `${BASE_PART_NAME[r.out.part]} · level ${r.out.level}`;
   const d = ITEMS[r.out.id]; const w = weaponOf(r.out.id);
-  if (w) return w.cls === 'melee' ? `${w.damage} dmg · melee` : `${w.pellets > 1 ? `${w.pellets}×` : ''}${w.damage} dmg · ${w.rpm} rpm · ${w.mag} rd · ${w.range} m`;
+  if (w) return w.cls === 'melee' ? `${w.damage} dmg · melee` : `${w.pellets > 1 ? `${w.pellets}×` : ''}${w.damage} dmg · ${w.rpm} rpm · ${w.mag} rd · ${rangeNote(w)}`; // econ5: effective range
   if (d.heal) return `+${d.heal.hp} health · ${d.heal.time}s`;
   if (d.armor) return d.desc ?? '';
   return `value ${d.value}`;

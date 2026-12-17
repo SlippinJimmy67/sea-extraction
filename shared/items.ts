@@ -105,7 +105,7 @@ export const ITEMS: Record<string, ItemDef> = {
   pipe_pistol: {
     id: 'pipe_pistol', name: 'Pipe Pistol', category: 'weapon', stack: 1, value: 25, rarity: 'common', model: 'wpn_pipe_pistol',
     desc: 'Welded pipe and a prayer. Misfires.',
-    weapon: W({ cls: 'sidearm', slot: 1, damage: 26, rpm: 150, mag: 4, reload: 2.2, ammo: 'ammo_pistol', model: 'wpn_pipe_pistol', sfxShot: 'sfx_shot_pipe_pistol',
+    weapon: W({ cls: 'sidearm', slot: 1, damage: 26, rpm: 150, mag: 5 /* econ5: 4 → 5 (one spare round over the 4-shot kill) */, reload: 2.2, ammo: 'ammo_pistol', model: 'wpn_pipe_pistol', sfxShot: 'sfx_shot_pipe_pistol',
       spreadHip: 0.045, spreadAim: 0.014, bloomPerShot: 0.45, bloomMax: 0.05, recoil: 0.04, recoilYaw: 0.012, falloff0: 18, falloff1: 60, minMul: 0.45, range: 140, misfire: 1 / 12,
       moveSpread: 0.03, recoilRecover: 0.85, recoilPattern: [0.3, -0.5, 0.6, -0.4], shake: 0.2, adsFov: 0.8, shell: { kind: 'brass', when: 'reload' } }),
   },
@@ -141,8 +141,8 @@ export const ITEMS: Record<string, ItemDef> = {
     id: 'harpoon', name: 'Harpoon Gun', category: 'weapon', stack: 1, value: 300, rarity: 'epic', model: 'wpn_harpoon',
     desc: 'Slow bolt, huge damage. Punches through wooden hulls.',
     weapon: W({ cls: 'special', slot: 0, damage: 95, rpm: 40, mag: 1, reload: 2.8, ammo: 'ammo_harpoon', model: 'wpn_harpoon', sfxShot: 'sfx_shot_harpoon', sfxReload: 'sfx_reload_rifle', twoHanded: true,
-      spreadHip: 0.02, spreadAim: 0.003, bloomPerShot: 0, bloomMax: 0, recoil: 0.05, recoilYaw: 0.01, falloff0: 200, falloff1: 300, minMul: 1, range: 160, hullMul: 3.2, headMul: 1.5,
-      projSpeed: 70, projGravity: 5, moveSpread: 0.02, recoilRecover: 0.9, shake: 0.3, adsFov: 0.7, shell: null }),
+      spreadHip: 0.02, spreadAim: 0.003, bloomPerShot: 0, bloomMax: 0, recoil: 0.05, recoilYaw: 0.01, falloff0: 80, falloff1: 180, minMul: 0.75, range: 180, hullMul: 3.2, headMul: 1.5,
+      projSpeed: 84, projGravity: 9 /* econ5: real bolt drop, ~1.2 s and ~6 m of drop at 100 m (was 70 / 5) */, moveSpread: 0.02, recoilRecover: 0.9, shake: 0.3, adsFov: 0.7, shell: null }),
   },
   ar: {
     id: 'ar', name: 'Rigger AR', category: 'weapon', stack: 1, value: 480, rarity: 'legendary', model: 'wpn_ar',
@@ -210,4 +210,16 @@ export function falloffMul(w: WeaponStats, d: number): number {
   if (d <= w.falloff0) return 1;
   if (d >= w.falloff1) return w.minMul;
   return 1 + (w.minMul - 1) * ((d - w.falloff0) / (w.falloff1 - w.falloff0));
+}
+
+/** econ5: projectile flight to a horizontal distance (fired level): time (s) and drop (m). */
+export function boltFlight(w: WeaponStats, dist: number): { t: number; drop: number } {
+  if (!w.projSpeed) return { t: 0, drop: 0 };
+  const t = dist / w.projSpeed; return { t, drop: 0.5 * w.projGravity * t * t };
+}
+/** econ5: the range line for tooltips (bench, stash): "effective to 40 m", or the bolt's flight for slow projectiles. */
+export function rangeNote(w: WeaponStats): string {
+  if (w.cls === 'melee') return 'melee';
+  if (w.projSpeed > 0) { const f = boltFlight(w, 100); return `slow bolt: ${f.t.toFixed(1)} s and ${f.drop.toFixed(0)} m drop at 100 m · full damage to ${w.falloff0} m`; }
+  return `effective to ${w.falloff0} m`;
 }

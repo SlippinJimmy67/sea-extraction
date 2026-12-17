@@ -3,7 +3,7 @@
  * expected pellet damage by range, hip vs ADS (Monte Carlo through the real spread + hitbox code).
  *   npx tsx tools/weapon-table.ts
  */
-import { ITEMS, falloffMul, type WeaponStats } from '../shared/items';
+import { ITEMS, falloffMul, rangeNote, boltFlight, type WeaponStats } from '../shared/items';
 import { createPlayer } from '../shared/sim/player';
 import { spreadDir } from '../shared/sim/weapons';
 import { traceRay, playerHitbox } from '../shared/sim/hitscan';
@@ -12,17 +12,22 @@ import type { Vec3 } from '../shared/sim/math';
 const HP = 100;
 const ttk = (shots: number, w: WeaponStats) => (shots - 1) * (60 / w.rpm);
 const rows: string[] = [];
-rows.push('| Weapon | Dmg | RPM | Mag | Body shots | Body TTK | Head shots | Head TTK | Spread hip / ADS (rad) | Move | Falloff (m) | ADS FOV |');
-rows.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
+rows.push('| Weapon | Dmg | RPM | Mag | Body shots | Body TTK | Head shots | Head TTK | Spread hip / ADS (rad) | Move | Falloff (m) | Bench tooltip | ADS FOV |');
+rows.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 for (const id of ['pipe_pistol', 'revolver', 'smg', 'shotgun', 'rifle', 'ar', 'harpoon', 'machete']) {
   const w = ITEMS[id].weapon!;
   const per = w.damage * w.pellets;
   const body = Math.ceil(HP / w.damage / (w.pellets > 1 ? w.pellets : 1));
   const head = Math.ceil(HP / (w.damage * w.headMul) / (w.pellets > 1 ? w.pellets : 1));
-  rows.push(`| ${ITEMS[id].name} | ${w.damage}${w.pellets > 1 ? `×${w.pellets}` : ''} | ${w.rpm} | ${w.mag || '-'} | ${body} | ${ttk(body, w).toFixed(2)} s | ${head} | ${ttk(head, w).toFixed(2)} s | ${w.spreadHip} / ${w.spreadAim} | ${w.moveSpread} | ${w.falloff0}→${w.falloff1} (×${w.minMul}) | ${w.adsFov}${w.scope ? ' scope' : ''} |`);
+  rows.push(`| ${ITEMS[id].name} | ${w.damage}${w.pellets > 1 ? `×${w.pellets}` : ''} | ${w.rpm} | ${w.mag || '-'} | ${body} | ${ttk(body, w).toFixed(2)} s | ${head} | ${ttk(head, w).toFixed(2)} s | ${w.spreadHip} / ${w.spreadAim} | ${w.moveSpread} | ${w.falloff0}→${w.falloff1} (×${w.minMul}) | ${rangeNote(w)} | ${w.adsFov}${w.scope ? ' scope' : ''} |`);
   void per;
 }
 console.log(rows.join('\n'));
+
+// Harpoon bolt flight (econ5): real drop, no laser.
+const hp = ITEMS.harpoon.weapon!;
+console.log(`\n| Harpoon bolt (${hp.projSpeed} m/s, g ${hp.projGravity} m/s²) | 25 m | 50 m | 100 m | 150 m |\n|---|---|---|---|---|`);
+console.log(`| Flight time / drop (fired level) | ${[25, 50, 100, 150].map((d) => { const f = boltFlight(hp, d); return `${f.t.toFixed(2)} s / ${f.drop.toFixed(1)} m`; }).join(' | ')} |`);
 
 // Coachgun pellets vs range.
 const sg = ITEMS.shotgun.weapon!;

@@ -333,9 +333,11 @@ export class LandPirate extends PirateBase {
       const hb = this.host.human(this.target)!.box;
       if (losClear(hb.hx, hb.hy, hb.hz, c.x, c.y + 0.75, c.z)) this.cover = null;
     }
-    if (shotgun && dist > 18 && this.targetVisible) {
-      // Shotguns close the distance between cover hops.
-      this.cover = null; this.moveTo([tx, ty, tz], 12); this.moveSpeed = 0.85; this.sprint = dist > 30; return;
+    // Shotguns close the distance between cover hops; econ5: so do gunners out of their (35 m) engage range, instead
+    // of chip-shooting an SMG from 70 m.
+    const closeIn = shotgun ? 18 : this.role === 'gunner' ? this.cfg.engage : Infinity;
+    if (dist > closeIn && this.targetVisible) {
+      this.cover = null; this.moveTo([tx, ty, tz], shotgun ? 12 : this.cfg.prefer); this.moveSpeed = 0.85; this.sprint = dist > 30; return;
     }
     if (!this.cover) {
       const c = this.pickCover(tx, ty, tz, this.cfg.prefer, 16);

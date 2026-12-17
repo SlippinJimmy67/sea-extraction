@@ -124,8 +124,8 @@ export const CREDIT_CAP = 6;
 export const MAX_QUEUE = 30;
 const MAX_CMDS_PER_TICK = 2;
 export const RESPAWN_S = 6;
-const NEW_PLAYER_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 4 }, { id: 'ammo_pistol', n: 16 }, { id: 'bandage', n: 1 }];
-const PITY_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 4 }, { id: 'ammo_pistol', n: 12 }];
+const NEW_PLAYER_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 5 } /* econ5: 5-round mag */, { id: 'ammo_pistol', n: 16 }, { id: 'bandage', n: 1 }];
+const PITY_KIT: ItemStack[] = [{ id: 'pipe_pistol', n: 1, m: 5 }, { id: 'ammo_pistol', n: 12 }];
 
 function randomHex(bytes: number): string {
   const a = new Uint8Array(bytes);
