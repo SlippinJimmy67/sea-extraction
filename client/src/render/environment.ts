@@ -185,10 +185,10 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   }
   function applyCave() {
     sun.intensity = caveBase.sun * (1 - 0.6 * caveK);
-    hemi.intensity = caveBase.hemi * (1 - 0.9 * caveK);
+    hemi.intensity = caveBase.hemi * (1 - 0.8 * caveK);
     scene.environmentIntensity = caveBase.env * (1 - 0.85 * caveK);
     const U = post.atmosphere.uniforms;
-    U.get('uExposure')!.value = 0.92 * (1 + 0.55 * caveK);
+    U.get('uExposure')!.value = 0.92 * (1 + 0.8 * caveK);
     U.get('uFogDensity')!.value = 0.0003 * (1 - caveK);
   }
 

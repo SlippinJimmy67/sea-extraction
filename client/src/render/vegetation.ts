@@ -6,7 +6,8 @@
  */
 import * as THREE from 'three';
 import { getScatter, inClearing, SCATTER_VARIANTS, type ScatterItem, type ScatterKind } from '@shared/scatter';
-import { sampleHeight, surfaceAt } from '@shared/world';
+import { sampleTopHeight as sampleHeight, surfaceAt } from '@shared/world'; // cave4: the mountain surface (not cave floors)
+import { caveSkyOpenNear } from '@shared/sim/caveRoof'; // cave4
 import { hash2 } from '@shared/rng';
 import { Noise2D } from '@shared/noise';
 import { buildModel, grassTuft, vegMaterials, vegUniforms, type Part } from './vegetationMeshes';
@@ -101,6 +102,7 @@ export function createVegetation(): VegetationSystem {
         const x = ci * GCELL + (i + r0) * step, z = cj * GCELL + (j + r1) * step;
         const h = sampleHeight(x, z); if (h < 1.25) continue;
         if (inClearing(x, z, -0.3)) continue;
+        if (Math.abs(x) < 200 && Math.abs(z) < 130 && caveSkyOpenNear(x, z, 1.5)) continue; // cave4: not over a cave opening
         const sl = Math.hypot(sampleHeight(x + 1, z) - sampleHeight(x - 1, z), sampleHeight(x, z + 1) - sampleHeight(x, z - 1)) / 2;
         if (sl > 0.75) continue;
         const sf = surfaceAt(x, z);

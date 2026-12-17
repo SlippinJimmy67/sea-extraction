@@ -229,9 +229,8 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     case 'cave_den': return { // [bots] at the den gate with an SMG: the Quartermaster's gunners open up, you return fire
       debug: { at: [27, 3.6, -27, Math.atan2(46 - 27, -44 + 27)], kit: ['ar', 'revolver', 'machete', 'bandage', 'vest_scrap'] },
       steps: [
-        { dur: 0.6, slot: 0 }, { dur: 1.6, slot: 0, btn: BTN.AIM, each: track },
-        { dur: 0.5, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.4, btn: BTN.AIM, each: track, slot: 0 },
-        { dur: 0.3, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
+        { dur: 0.5, slot: 0 }, { dur: 0.9, slot: 0, btn: BTN.AIM, each: track },
+        { dur: 0.4, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 }, { dur: 0.2, btn: BTN.AIM | BTN.FIRE, each: track, slot: 0 },
       ],
     };
     case 'cave_sink': return { // the Summit Sinkhole: walk off the rim and drop into the pool, looking up the light shaft

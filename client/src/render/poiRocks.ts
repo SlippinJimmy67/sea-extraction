@@ -132,7 +132,10 @@ function rubbleGeo(seed: number): THREE.BufferGeometry {
     b.rotateX((r() - 0.5) * 0.9); b.rotateZ((r() - 0.5) * 0.9); b.rotateY(r() * 6.28);
     b.translate(x, top + (r() - 0.3) * 0.12, z); parts.push(b);
   }
-  return finishRock(mergeGeometries(parts.map((g) => g.index ? g.toNonIndexed() : g))!, (q) => [1.05 + nz.noise(q.x * 3, q.z * 3) * 0.1, 0.35, q.y < 0.05 ? 0.7 : 1]);
+  const merged = mergeGeometries(parts.map((g) => g.index ? g.toNonIndexed() : g))!;
+  // cave4: indexed like every other rock form, so it can merge into the same POI bucket (mixed buckets failed to merge)
+  { const seq = new Uint32Array(merged.attributes.position.count); for (let i = 0; i < seq.length; i++) seq[i] = i; merged.setIndex(new THREE.BufferAttribute(seq, 1)); }
+  return finishRock(merged, (q) => [1.05 + nz.noise(q.x * 3, q.z * 3) * 0.1, 0.35, q.y < 0.05 ? 0.7 : 1]);
 }
 /**
  * Sea arch: a massive headland rock (~70 m wide, ~32 m tall) pierced by a 24 m wide, ~17 m high opening that the

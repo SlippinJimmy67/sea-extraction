@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createWaterfall } from './caveFalls'; // cave4
 import { buildRockGeos, unpackGeo, type PackedGeo } from './poiRocks';
 import { applyWeathering } from './weathering';
 import { POI_PIECES, type PlacedPiece } from '@shared/pois';
@@ -69,48 +70,7 @@ async function modelParts(key: string): Promise<PartSrc[]> {
   return out;
 }
 
-// ───────────────────────── waterfall ─────────────────────────
-function waterfallMesh(): THREE.Mesh {
-  // a curved sheet: unit width (x), unit height (y 0..1), bulging toward +z at the bottom
-  const g = new THREE.PlaneGeometry(1, 1, 6, 16); g.translate(0, 0.5, 0);
-  const p = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) { const y = p.getY(i), x = p.getX(i); p.setZ(i, Math.pow(1 - y, 2) * 0.18 + Math.cos(x * 3) * 0.02); p.setX(i, x * (1 + (1 - y) * 0.35)); }
-  g.computeVertexNormals();
-  const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: { uTime: poiUniforms.uTime },
-    vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: /* glsl */`
-      uniform float uTime; varying vec2 vUv;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
-      void main(){
-        vec2 q = vec2(vUv.x * 7.0, vUv.y * 3.0 + uTime * 2.2);
-        float s = n(q) * 0.6 + n(q * 2.3 + 4.0) * 0.4;
-        float streak = smoothstep(0.35, 0.85, s);
-        float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
-        float a = (0.35 + 0.55 * streak) * edge * smoothstep(1.0, 0.92, vUv.y);
-        vec3 c = mix(vec3(0.55, 0.7, 0.72), vec3(0.95, 0.97, 0.95), streak);
-        c += (1.0 - vUv.y) * 0.15;
-        gl_FragColor = vec4(c, a);
-      }`,
-  });
-  const m = new THREE.Mesh(g, mat); m.renderOrder = 2; m.name = 'waterfall';
-  // churning foam at the base
-  const fg = new THREE.CircleGeometry(1, 24); fg.rotateX(-Math.PI / 2);
-  const fm = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, uniforms: { uTime: poiUniforms.uTime },
-    vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: /* glsl */`uniform float uTime; varying vec2 vUv;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-      void main(){ vec2 c = vUv - 0.5; float r = length(c) * 2.0; float a = atan(c.y, c.x);
-        float ring = fract(r * 3.0 - uTime * 0.8 + h(floor(vec2(a * 6.0, r * 3.0 - uTime * 0.8))) * 0.3);
-        float f = smoothstep(1.0, 0.3, r) * (0.45 + 0.4 * smoothstep(0.6, 0.9, ring));
-        gl_FragColor = vec4(vec3(0.93, 0.96, 0.95), f * 0.8); }`,
-  });
-  const foam = new THREE.Mesh(fg, fm); foam.position.set(0, 0.05, 0.25); foam.scale.set(0.9, 1, 0.6); foam.renderOrder = 2; m.add(foam);
-  return m;
-}
+// cave4: the waterfall lives in caveFalls.ts
 
 export const poiUniforms = { uTime: { value: 0 } };
 
@@ -234,7 +194,7 @@ export function createPois(): PoiSystem {
       const buckets = groups.get(gk) ?? { big: new Map(), small: new Map() }; groups.set(gk, buckets);
       for (const p of list) {
         if (p.key === '@waterfall') {
-          const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6 * p.scale, 10.5 * (p.sy ?? 1), 3.6 * p.scale); group.add(w); waterfalls.push(w); continue;
+          const w = createWaterfall(3.6 * p.scale, 10.5 * (p.sy ?? 1), poiUniforms.uTime); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; group.add(w); waterfalls.push(w); continue; // cave4: layered falling water
         }
         if (p.key === '@lamp') {
           // hanging lantern: glass body + cap on a rope running `sy` metres up to whatever it hangs from

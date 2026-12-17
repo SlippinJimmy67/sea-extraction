@@ -44,7 +44,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0 });
   const U = {
     tRD: { value: rd }, tRN: { value: rn }, tDirt: { value: dd }, tMoss: { value: gd }, uTime,
-    uSkyIrr: { value: new THREE.Color(1.15, 1.3, 1.6) }, uFill: { value: new THREE.Color(0.006, 0.008, 0.011) }, uLampK: { value: LAMP_K }, uPointK: { value: 0.45 },
+    uSkyIrr: { value: new THREE.Color(1.15, 1.3, 1.6) }, uFill: { value: new THREE.Color(0.17, 0.18, 0.22) }, uLampK: { value: LAMP_K }, uPointK: { value: 0.45 },
   };
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, U);
@@ -68,7 +68,7 @@ function rockMaterial(): THREE.MeshStandardMaterial {
         c *= 0.75 + 0.5 * big;
         float rl = dot(c, vec3(0.3, 0.59, 0.11));
         // cave limestone / basalt: desaturated, cool, a little ochre in the low-frequency field
-        c = mix(vec3(rl), c, 0.35) * mix(vec3(0.78, 0.8, 0.84), vec3(0.95, 0.86, 0.72), smoothstep(0.35, 0.75, big));
+        c = mix(vec3(rl), c, 0.35) * mix(vec3(0.78, 0.8, 0.84), vec3(0.95, 0.86, 0.72), smoothstep(0.35, 0.75, big)) * 1.45;
         vec3 nx = texture2D(tRN, ux).xyz * 2.0 - 1.0, ny = texture2D(tRN, uy).xyz * 2.0 - 1.0, nz = texture2D(tRN, uz).xyz * 2.0 - 1.0;
         nx = vec3(nx.xy + N.zy, abs(nx.z) * N.x); ny = vec3(ny.xy + N.xz, abs(ny.z) * N.y); nz = vec3(nz.xy + N.xy, abs(nz.z) * N.z);
         gRockN = normalize(nx.zyx * tw.x + ny.xzy * tw.y + nz.xyz * tw.z);
@@ -225,8 +225,8 @@ function buildStructures(group: THREE.Group): void {
     const lean = (R() - 0.5) * 0.05;
     for (const sd of [-1, 1]) { const px = x + sn * hw * sd, pz = z + cs * hw * sd; wood.add(px, y + h / 2 - 0.1, pz, 0.24, h + 0.2, 0.24, yaw, 0, lean * sd); }
     if (R() < 0.12) { // a fallen brace in a few sets
-      wood.add(x, y + 0.5, z, 0.2, 0.2, hw * 2.1, yaw + Math.PI / 2 + 0.4, 0.4, 0);
-    } else wood.add(x, top - 0.12, z, hw * 2 + 0.5, 0.26, 0.3, yaw - Math.PI / 2 + Math.PI / 2, 0, (R() - 0.5) * 0.04);
+      wood.add(x + sn * hw * 0.5, y + 1.0, z + cs * hw * 0.5, 0.2, 0.2, hw * 2.1, yaw, 0.75, 0); // one end on the floor, one on a post
+    } else wood.add(x, top - 0.12, z, 0.3, 0.26, hw * 2 + 0.5, yaw, (R() - 0.5) * 0.04, 0);
   }
   // rails: two iron rails on sleepers
   for (const line of CAVE_RAILS) {
@@ -352,7 +352,7 @@ function buildGlow(group: THREE.Group): void {
         float streak = n(vec2(ang * 5.0, y * 2.0 - uTime * 0.05)) * 0.6 + n(vec2(ang * 13.0, y * 5.0 + uTime * 0.03)) * 0.4;
         vec3 V = normalize(cameraPosition - vW); float edge = pow(1.0 - abs(dot(normalize(vN), V)), 1.5);
         float a = (0.35 + 0.65 * streak) * smoothstep(0.0, 0.25, y) * (1.0 - smoothstep(0.75, 1.0, y) * 0.6) * (0.25 + 0.75 * (1.0 - edge));
-        gl_FragColor = vec4(vec3(0.95, 0.9, 0.78) * a * 0.09, 1.0); }`,
+        gl_FragColor = vec4(vec3(0.95, 0.9, 0.78) * a * a * 0.04, 1.0); }`,
   });
   const shaft = new THREE.Mesh(sg, sm); shaft.position.set(CAVE_SHAFT.x, 0, CAVE_SHAFT.z); shaft.renderOrder = 5; shaft.name = 'cave_lightshaft'; group.add(shaft);
 }
@@ -372,9 +372,9 @@ function motes(): { points: THREE.Points; update(cam: THREE.Vector3): void } {
         // wrap around the camera
         vec3 w = vec3(uCam.x + mod(p.x - uCam.x + 20.0, 40.0) - 20.0, uCam.y - 6.0 + p.y, uCam.z + mod(p.z - uCam.z + 20.0, 40.0) - 20.0);
         float inShaft = smoothstep(9.0, 3.0, length(w.xz - uShaft));
-        vA = drip ? 0.5 : (0.18 + inShaft * 1.2);
+        vA = drip ? 0.35 : (0.05 + inShaft * 0.8);
         vec4 mv = viewMatrix * vec4(w, 1.0);
-        gl_PointSize = (drip ? 2.0 : 3.0) * 120.0 / max(-mv.z, 1.0);
+        gl_PointSize = clamp((drip ? 1.5 : 2.0) * 60.0 / max(-mv.z, 1.0), 1.0, drip ? 3.0 : 5.0);
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */`varying float vA; varying float vDrip;

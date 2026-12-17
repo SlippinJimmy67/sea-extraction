@@ -269,11 +269,15 @@ export function buildCaveMesh(): CaveMeshResult {
         if (list) for (const li of list) {
           const L = CAVE_LIGHTS[li]; let dx = L.x - ox, dy = L.y - oy, dz = L.z - oz; const d = Math.hypot(dx, dy, dz);
           if (d > L.range || d < 1e-3) continue; dx /= d; dy /= d; dz /= d;
-          const ndl = gx * dx + gy * dy + gz * dz; const wrap = Math.max(0, ndl * 0.8 + 0.2); if (wrap <= 0) continue;
-          const win = 1 - (d / L.range) ** 2; const fall = L.power * win * win * 9 / (d * d + 2.5);
+          const ndl = gx * dx + gy * dy + gz * dz; const wrap = Math.max(0, ndl * 0.8 + 0.2);
+          const win = 1 - (d / L.range) ** 2; const col = LIGHT_COL[L.kind];
+          // bounce: a soft unshadowed glow around every light (lights the rock it can't see directly, a little)
+          const ind = L.power * win * 1.7 / (d * d * 0.15 + 4) * (0.6 + 0.4 * wrap);
+          lr += col[0] * ind; lg += col[1] * ind; lb += col[2] * ind;
+          if (wrap <= 0) continue;
+          const fall = L.power * win * win * 14 / (d * d * 0.7 + 3);
           if (fall * wrap < 0.004) continue;
           if (!clearRay(ox, oy, oz, dx, dy, dz, d - 0.5, false)) continue;
-          const col = LIGHT_COL[L.kind];
           lr += col[0] * fall * wrap; lg += col[1] * fall * wrap; lb += col[2] * fall * wrap;
         }
       }
@@ -296,6 +300,8 @@ export function buildCaveMesh(): CaveMeshResult {
           if (clearRay(ox, oy, oz, dx, dy, dz, 90, true)) acc += w;
         }
         sky = acc / wsum;
+        // daylight bounced in from the mouth: fades with distance from the opening
+        sky = Math.max(sky, 0.3 * Math.exp(-sd / 9) * (0.5 + 0.5 * Math.max(0, gy)));
         const ns = gx * SUN[0] + gy * SUN[1] + gz * SUN[2];
         if (ns > 0 && sky > 0) sun = clearRay(ox, oy, oz, SUN[0], SUN[1], SUN[2], 140, true) ? 1 : 0;
       }
