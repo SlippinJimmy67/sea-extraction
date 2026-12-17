@@ -87,7 +87,7 @@
   border-radius: 2px; font-size: 12px; font-weight: 700; color: var(--ink); letter-spacing: 0.06em; vertical-align: 1px; }
 .tut .bar { height: 2px; background: var(--line); margin-top: 10px; }
 .tut .bar b { display: block; height: 100%; background: var(--rust); transition: width 0.4s; }
-.tut .skip { position: absolute; right: 10px; bottom: 10px; background: none; border: none; color: var(--ink-faint); font-family: var(--font); font-size: 12px; letter-spacing: 0.18em;
+.tut .skip { position: absolute; right: 10px; top: 9px; background: none; border: none; color: var(--ink-faint); font-family: var(--font); font-size: 12px; letter-spacing: 0.18em;
   text-transform: uppercase; cursor: pointer; padding: 2px 4px; }
 .tut .skip:hover { color: var(--ink); }
 .tut.done { border-left-color: var(--teal); }

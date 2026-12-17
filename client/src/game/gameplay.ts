@@ -7,6 +7,7 @@
  *  - "use" targets (search / stash / unload) → E mapping + prompt; inventory screen; trip summary
  *  - HUD gameplay state (hotbar, ammo, bloom, actions, death)
  */
+import { tutorialEvent } from '../ui/tutorial'; // polish5
 import * as THREE from 'three';
 import { ITEMS, RARITIES, weaponOf, itemDef, type Rarity } from '@shared/items';
 import { BTN, type BoatState, type InputCmd, type PlayerState } from '@shared/sim/types';
@@ -174,7 +175,7 @@ export class Gameplay {
     this.prog.update(dt, me, !!me?.boat); // prog3
     this.hud.setModal(this.uiOpen);
     for (const e of net.takeEvents()) this.onEvent(e);
-    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.sting('extract'); this.prog.onTrip(); } // polish5: extraction sting
+    if (net.trip) { this.hud.showTrip(net.trip); net.trip = null; audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.sting('extract'); tutorialEvent('extract'); this.prog.onTrip(); } // polish5: extraction sting + tutorial
     // Respawn: snap the camera behind the new body.
     const dead = net.deadFor > 0 || (!!me && me.hp <= 0);
     if (this.wasDead && !dead && me) { this.rig.snap(); this.rig.yaw = me.face; this.rig.pitch = -0.1; (this.input as { setSlot?: (s: number) => void }).setSlot?.(me.slot); }

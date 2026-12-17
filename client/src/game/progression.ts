@@ -4,6 +4,7 @@
  * the progression HUD layer (toasts, raid alarm, vault bar, blueprint card, fuel, craft bar, next unlock), base
  * visuals in the world, the alarm horn, and the local "fixing at the bench" pose.
  */
+import { tutorialEvent } from '../ui/tutorial'; // polish5
 import * as THREE from 'three';
 import type { PlayerState, BoatState } from '@shared/sim/types';
 import { baseLayout, nearStation } from '@shared/baseLayout';
@@ -84,7 +85,7 @@ export class ProgressionClient {
     if (net.progOpen) { const st = net.progOpen; net.progOpen = null; this.openStation(st); }
     for (const e of net.takeProgEvents()) {
       this.hud.event(e, (x, y, z) => this.horn(x, y, z));
-      if (e.e === 'crafted') { audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.uiSfx('craft'); } // polish5
+      if (e.e === 'crafted') { audio.play('sfx_ui_confirm', { vol: 0.8 }); audio.uiSfx('craft'); tutorialEvent('crafted'); } // polish5
       if (e.e === 'error') audio.play('sfx_ui_error', { vol: 0.6 });
       if ((e.e === 'blueprint' || e.e === 'boatClaimed') && e.mine) { audio.play('sfx_ui_confirm', { vol: 1, rate: 0.8 }); audio.play('sfx_pickup', { vol: 0.8, rate: 0.7 }); this.input.uiOpen = true; if (document.pointerLockElement) document.exitPointerLock(); }
       if (e.e === 'raidAlert') audio.play('sfx_ui_error', { vol: 1, rate: 0.7 });

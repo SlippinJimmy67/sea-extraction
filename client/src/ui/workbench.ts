@@ -3,6 +3,7 @@
  * listed with exactly what is missing (blueprint, bench tier, materials), costs against your stash, the craft
  * button and the running job's progress. Requests go to the server (`prog` craft op); it validates everything.
  */
+import { tutorialEvent } from './tutorial'; // polish5
 import { audio } from '../audio/audio'; // polish5: panel sounds
 import { ITEMS, RARITY_COLOR, weaponOf } from '@shared/items';
 import { RECIPES, missingFor, BENCH_NAME, BASE_PART_NAME, type Recipe, type RecipeCat } from '@shared/crafting';
@@ -57,7 +58,7 @@ export class WorkbenchUI {
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); audio.uiSfx('open'); }
+  open(): void { this.isOpen = true; this.root.classList.remove('hidden'); this.render(); audio.uiSfx('open'); tutorialEvent('bench'); }
   close(): void { if (!this.isOpen) return; this.isOpen = false; this.root.classList.add('hidden'); audio.uiSfx('close'); this.onClose(); }
   set(v: ProgView | null): void { this.view = v; this.recv = this.clock(); if (this.isOpen) this.render(); }
   /** Seconds clock for the job countdown (the net's server clock, so it tracks the sim rather than wall time). */

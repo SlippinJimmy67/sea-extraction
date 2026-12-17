@@ -116,6 +116,7 @@ const menu = new Menu(uiRoot, {
 applySettings(settings);
 menu.onResume = () => { menu.showPause(false); (input as KeyboardMouseInput | null)?.requestLock?.(); };
 menu.onLeave = () => leaveGame();
+menu.settings.onReplayTutorial = () => game?.tutorial.restart(); // polish5
 
 function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedInput): void {
   leaveGame(false);
