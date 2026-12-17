@@ -1013,6 +1013,7 @@ export class GameServer {
       humans: () => humans(this),
       everyone: () => [...this.world.players.values()].map((p) => ({ pid: p.id, p, wp: playerWorldPos(p, this.world.boats) })),
       pos,
+      online: (pid) => !!this.clients.get(pid)?.session,
       isDead: (pid) => { const c = this.clients.get(pid); const p = this.world.players.get(pid); return !!c?.deadUntil || !p || p.hp <= 0; },
       pushTo: (pid, x, z) => {
         const p = this.world.players.get(pid); if (!p) return;

@@ -34,7 +34,7 @@ let stampN = 0;
 
 function matSurface(m: SurfaceMat): HitSurface { return m === 'stone' || m === 'rock' ? 'rock' : m === 'metal' ? 'metal' : m === 'sand' ? 'sand' : 'wood'; }
 
-for (const c of getStaticColliders()) {
+function makeSC(c: StaticCollider): SC {
   const box = c.shape === 'box';
   const s: SC = {
     box, x: c.x, z: c.z, cs: box ? Math.cos(c.rot) : 1, sn: box ? Math.sin(c.rot) : 0,
@@ -42,10 +42,36 @@ for (const c of getStaticColliders()) {
     ramp: box && !!c.ramp, ya: box && c.ramp ? c.ramp[0] : 0, k: box && c.ramp ? (c.ramp[1] - c.ramp[0]) / (2 * c.hz) : 0,
     walk: c.walk, br: box ? Math.hypot(c.hx, c.hz) : c.r, surface: matSurface(c.mat), stamp: 0, src: c,
   };
-  ALL.push(s);
-  const i0 = Math.floor((s.x - s.br) / CELL), i1 = Math.floor((s.x + s.br) / CELL), j0 = Math.floor((s.z - s.br) / CELL), j1 = Math.floor((s.z + s.br) / CELL);
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = key(i, j); let a = grid.get(k); if (!a) grid.set(k, (a = [])); a.push(s); }
+  return s;
 }
+function cellsOf(s: SC, each: (k: number) => void): void {
+  const i0 = Math.floor((s.x - s.br) / CELL), i1 = Math.floor((s.x + s.br) / CELL), j0 = Math.floor((s.z - s.br) / CELL), j1 = Math.floor((s.z + s.br) / CELL);
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) each(key(i, j));
+}
+function insertSC(s: SC): void { cellsOf(s, (k) => { let a = grid.get(k); if (!a) grid.set(k, (a = [])); a.push(s); }); }
+function removeSC(s: SC): void { cellsOf(s, (k) => { const a = grid.get(k); if (!a) return; const i = a.indexOf(s); if (i >= 0) a.splice(i, 1); }); }
+for (const c of getStaticColliders()) { const s = makeSC(c); ALL.push(s); insertSC(s); }
+
+// ───────────────────────── dynamic structures (built base walls / gate) ─────────────────────────
+/**
+ * Runtime structures that join the static set (movement, boats, bullets, camera, LOS): one keyed group per id.
+ * Idempotent: setting the same id + key again is a no-op, so a client and an in-browser server that share this module
+ * (offline play) register each group once, and prediction sees exactly what the server simulates.
+ */
+const dynamic = new Map<string, { key: string; list: SC[] }>();
+export function setDynamicColliders(id: string, key: string, cols: readonly StaticCollider[]): void {
+  const cur = dynamic.get(id);
+  if (cur && cur.key === key) return;
+  if (cur) for (const s of cur.list) removeSC(s);
+  if (!cols.length) { dynamic.delete(id); return; }
+  const list = cols.map(makeSC); for (const s of list) insertSC(s);
+  dynamic.set(id, { key, list });
+}
+/** Remove every dynamic group (or the ones whose id starts with `prefix`). */
+export function clearDynamicColliders(prefix = ''): void {
+  for (const [id, g] of [...dynamic]) if (id.startsWith(prefix)) { for (const s of g.list) removeSC(s); dynamic.delete(id); }
+}
+export function dynamicColliderCount(prefix = ''): number { let n = 0; for (const [id, g] of dynamic) if (id.startsWith(prefix)) n += g.list.length; return n; }
 
 const q: SC[] = [];
 /** Colliders whose cells touch the AABB [x0,x1]x[z0,z1] (appended to `out`, de-duplicated by stamp). */

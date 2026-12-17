@@ -90,7 +90,7 @@ export class RaidHud {
       case 'raidEnd': {
         this.alarmUntil = 0;
         if (e.mine === 'defender') this.toast(e.result === 'success' ? `<small>Raid</small> ${e.attacker} cracked your vault · −${e.value} value. Hunt them down before they extract.` : `<small>Raid</small> You held off ${e.attacker}${e.why ? ` (${e.why})` : ''}${e.value ? ` · their gear (+${e.value}) is in your stash` : ''}`, e.result === 'success' ? 'err' : 'ok', 8);
-        else if (e.mine === 'attacker') this.toast(e.result === 'success' ? `<small>Vault cracked</small> +${e.value} value in your pack · get it home to keep it` : `<small>Raid failed</small> ${e.why === 'left' ? 'You left the plot' : e.why === 'timeout' ? 'Out of time' : 'You fell'}`, e.result === 'success' ? 'ok' : 'err', 8);
+        else if (e.mine === 'attacker') this.toast(e.result === 'success' ? `<small>Vault cracked</small> +${e.value} value in your pack · get it home to keep it` : `<small>Raid failed</small> ${e.why === 'left' ? 'You left the plot' : e.why === 'timeout' ? 'Out of time' : e.why === 'offline' ? `${e.owner} went offline · raid called off` : 'You fell'}`, e.result === 'success' ? 'ok' : 'err', 8);
         return;
       }
       case 'horn': hornAt(e.x, e.y, e.z); return;

@@ -7,7 +7,8 @@
  * layout. World coordinates; yaw = three.js rotation.y. Server (ray blockers, station reach) and client (meshes,
  * prompts) both use it.
  */
-import { HOMESTEADS, type Homestead } from './pois';
+import { HOMESTEADS, type Homestead, type StaticCollider } from './pois';
+import { setDynamicColliders, clearDynamicColliders } from './sim/staticWorld';
 import { ISLANDS, terrainHeight, type IslandDef } from './world';
 import type { BasePart } from './crafting';
 import type { BoxCollider } from './sim/colliders';
@@ -114,3 +115,21 @@ export function baseBlockerBoxes(home: string, parts: Record<BasePart, number>):
   }
   return out;
 }
+
+/**
+ * Built walls + gate leaves as solid structure (movement, boats, bullets, camera, bot LOS) through the shared static
+ * world. Idempotent per (home, parts): the server calls it when a base changes and the client when it receives the
+ * base view; in offline play both run in one page and share the registry, so each base registers once.
+ * The gate is a choke, not a lock: its two leaves stand half open, leaving a ~4 m passage for everyone (raiders go
+ * through the gate or over the beach where the wall ring has gaps at the waterline).
+ */
+export function syncBaseColliders(home: string, parts: Record<BasePart, number>): void {
+  const key = `${parts.walls ?? 0}:${parts.gate ?? 0}`;
+  const cols: StaticCollider[] = baseBlockerBoxes(home, parts).map((b) => ({
+    shape: 'box', x: b.x, z: b.z, rot: b.yaw ?? 0, hx: b.hx, hz: b.hz, y0: b.y - b.hy, y1: b.y + b.hy,
+    walk: false, mat: b.surface === 'metal' ? 'metal' : 'wood', poi: `base:${home}`,
+  }));
+  setDynamicColliders(`base:${home}`, key, cols);
+}
+/** Drop every base's colliders (server shutdown, leaving a game). */
+export function clearBaseColliders(): void { clearDynamicColliders('base:'); }

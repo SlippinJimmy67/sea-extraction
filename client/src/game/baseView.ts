@@ -12,8 +12,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { HOMESTEADS } from '@shared/pois';
 import { baseLayout, WALL_H, type BaseLayout } from '@shared/baseLayout';
 import { RAID, type BaseView } from '@shared/progression';
-import { baseBlockerBoxes } from '@shared/baseLayout';
-import { boxBlocker, registerStaticBlocker } from '@shared/sim/colliders';
+import { syncBaseColliders, clearBaseColliders } from '@shared/baseLayout';
 
 const MAT = {
   wood: new THREE.MeshStandardMaterial({ color: 0x6f5236, roughness: 0.92, vertexColors: true }),
@@ -196,7 +195,7 @@ const domeMat = new THREE.ShaderMaterial({
     }`,
 });
 
-interface HomeView { L: BaseLayout; parts: THREE.Group | null; key: string; dome: THREE.Mesh | null; beacon: THREE.PointLight | null; beaconMesh: THREE.Mesh | null; blockerOff: (() => void) | null; }
+interface HomeView { L: BaseLayout; parts: THREE.Group | null; key: string; dome: THREE.Mesh | null; beacon: THREE.PointLight | null; beaconMesh: THREE.Mesh | null; }
 
 export class BaseWorldView {
   readonly root = new THREE.Group();
@@ -210,7 +209,7 @@ export class BaseWorldView {
     for (const h of HOMESTEADS) {
       const L = baseLayout(h.islandId); if (!L) continue;
       this.root.add(buildStations(L));
-      this.homes.set(h.islandId, { L, parts: null, key: '', dome: null, beacon: null, beaconMesh: null, blockerOff: null });
+      this.homes.set(h.islandId, { L, parts: null, key: '', dome: null, beacon: null, beaconMesh: null });
     }
     // Bench sparks (pool of 60).
     const n = 60; const pos = new Float32Array(n * 3).fill(-9999);
@@ -234,8 +233,8 @@ export class BaseWorldView {
         if (b.parts.tower) buildTower(k, hv.L, b.parts.tower);
         if (b.parts.vault) buildVault(k, hv.L, b.parts.vault);
         hv.parts = k.build(); this.root.add(hv.parts);
-        // Same bullet cover as the server.
-        hv.blockerOff?.(); const boxes = baseBlockerBoxes(b.home, b.parts); hv.blockerOff = boxes.length ? registerStaticBlocker(boxBlocker(boxes)) : null;
+        // Same solid walls as the server (movement prediction + bullets); idempotent, so offline play registers once.
+        syncBaseColliders(b.home, b.parts);
       }
       const warded = !b.online;
       if (warded && !hv.dome) {
@@ -273,7 +272,7 @@ export class BaseWorldView {
   }
 
   dispose(): void {
-    for (const hv of this.homes.values()) hv.blockerOff?.();
+    clearBaseColliders();
     this.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
     this.root.removeFromParent();
   }

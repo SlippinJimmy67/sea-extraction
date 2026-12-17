@@ -12,8 +12,8 @@ export function raidLogHtml(log: readonly RaidLogEntry[], max = 8): string {
   return [...log].reverse().slice(0, max).map((e) => {
     const win = (e.role === 'attacker') === (e.result === 'success');
     const what = e.role === 'attacker'
-      ? (e.result === 'success' ? `Raided ${e.other}` : `Raid on ${e.other} failed${e.why ? ` (${e.why})` : ''}`)
-      : (e.result === 'success' ? `${e.other} cracked your vault` : `Held off ${e.other}${e.why ? ` (${e.why})` : ''}`);
+      ? (e.result === 'success' ? `Raided ${e.other}` : e.why === 'offline' ? `Raid on ${e.other} called off (they went offline)` : `Raid on ${e.other} failed${e.why ? ` (${e.why})` : ''}`)
+      : (e.result === 'success' ? `${e.other} cracked your vault` : e.why === 'offline' ? `${e.other}'s raid called off (you went offline)` : `Held off ${e.other}${e.why ? ` (${e.why})` : ''}`);
     const val = e.value ? `${e.role === 'defender' && e.result === 'success' ? '−' : '+'}${e.value}` : '';
     return `<div class="${win ? 'win' : 'loss'}"><span>${ago(e.t)}</span><em style="font-style:normal">${what}</em><b>${val}</b></div>`;
   }).join('');

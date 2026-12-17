@@ -10,14 +10,15 @@ import { Harness, openAll } from './_harness';
 import { FileStore } from '../../server/src/persist';
 import { computeRaidTake } from '../../server/src/raids';
 import { BTN, SIM_HZ } from '../../shared/sim/types';
-import { baseLayout } from '../../shared/baseLayout';
+import { baseLayout, syncBaseColliders } from '../../shared/baseLayout';
 import { BOATS } from '../../shared/boats';
 import { ITEMS, totalValue, weaponOf, type ItemStack } from '../../shared/items';
 import { RAID, migrateProfile, usedInAll, PROFILE_SCHEMA, boatDef, fuelCap, upgradeCost, BOAT_OFFERS, type MigratableProfile } from '../../shared/progression';
 import { countList, RECIPE_BY_ID, missingFor } from '../../shared/crafting';
 import { eqIdOf, WEAPON_MODS } from '../../shared/progressionItems';
 import { createBoat, stepBoat } from '../../shared/sim/boat';
-import { playerWorldPos } from '../../shared/sim/player';
+import { playerWorldPos, createPlayer, groundHeight } from '../../shared/sim/player';
+import { dynamicColliderCount, raycastStructures } from '../../shared/sim/staticWorld';
 import type { GameServer, Profile } from '../../server/src/game';
 import { check, finish } from './_util';
 
@@ -28,6 +29,18 @@ const front = (st: { x: number; z: number; yaw: number }, d: number): [number, n
 const give = (p: Profile, list: [string, number][]) => { for (const [id, n] of list) p.stash.push({ id, n }); };
 const count = (p: Profile, id: string) => countList(p.stash, id);
 const events = (g: GameServer) => g; void events;
+/** Walk a player in 3 m steps (one tick each) to (x, z): an arrival, not a teleport. */
+const walkTo = (h: Harness, pid: number, x: number, z: number, yaw: number) => {
+  const p = h.server.world.players.get(pid)!; const wp = playerWorldPos(p, h.server.world.boats);
+  const n = Math.max(1, Math.ceil(Math.hypot(x - wp[0], z - wp[2]) / 3));
+  for (let i = 1; i <= n; i++) { h.server.debugPlace(pid, wp[0] + ((x - wp[0]) * i) / n, wp[2] + ((z - wp[2]) * i) / n, yaw); h.run(1); }
+};
+/** From just outside a plot (teleport there), walk to (x, z) on it. */
+const arrive = (h: Harness, pid: number, L: { cx: number; cz: number }, x: number, z: number, yaw: number) => {
+  const a = Math.atan2(x - L.cx, z - L.cz); const r = RAID.PLOT_R + 8;
+  h.server.debugPlace(pid, L.cx + Math.sin(a) * r, L.cz + Math.cos(a) * r, yaw); h.run(2);
+  walkTo(h, pid, x, z, yaw);
+};
 
 // ───────────────────────── 1. crafting ─────────────────────────
 {
@@ -153,10 +166,13 @@ const events = (g: GameServer) => g; void events;
   const LB = baseLayout(pb.home)!;
   check(RAID.HOLD_S === 45 && RAID.GRACE_S === 15 && RAID.COOLDOWN_S === 1200 && RAID.LOSS === 0.3 && RAID.TIMEOUT_S === 300, 'raid rules: 15 s grace, 45 s hold, 5 min timeout, 20 min cooldown, 30%');
   g.prog.raids.graceS = 1; g.prog.raids.holdS = 3;
-  // Land in B's yard next to the vault → raid + alarm.
   const [vx, vz, vyaw] = front(LB.vault, 1.4);
-  g.debugPlace(A, vx, vz, vyaw); h.run(3);
-  check(g.prog.raids.raids.has(pb.home), 'landing on an online owner\'s plot starts a raid');
+  // Teleported (spawn / respawn / placement) onto the plot: no raid. It takes an arrival from outside.
+  g.debugPlace(A, vx, vz, vyaw); h.run(5);
+  check(!g.prog.raids.raids.has(pb.home), 'teleporting onto a plot does not start a raid');
+  // Walk in from outside the plot to B's vault → raid + alarm.
+  arrive(h, A, LB, vx, vz, vyaw); h.run(2);
+  check(g.prog.raids.raids.has(pb.home), 'arriving on an online owner\'s plot starts a raid');
   // Holding Use during the grace does nothing.
   g.prog.raids.onInput(A, BTN.USE, BTN.USE); h.run(20);
   check((g.prog.raids.vaultOf(A)?.p ?? 1) === 0, 'vault is locked during the alarm grace');
@@ -184,10 +200,10 @@ const events = (g: GameServer) => g; void events;
   check(totalValue(db.stash) === V - lost && db.prog?.raidLog.at(-1)?.result === 'success' && (db.prog?.raidCooldownUntil ?? 0) > Date.now(), 'defender loss + log + cooldown persisted to disk');
   check(da.prog?.raidLog.at(-1)?.role === 'attacker', 'attacker log persisted to disk');
   // Cooldown: landing again doesn't start a raid.
-  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(5); g.debugPlace(A, vx, vz, vyaw); h.run(5);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(!g.prog.raids.raids.has(pb.home), '20 min cooldown: no new raid');
   g.prog.skewMs = (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
-  g.debugPlace(A, LB.cx + 40, LB.cz + 40, 0); h.run(3); g.debugPlace(A, vx, vz, vyaw); h.run(3);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
   check(g.prog.raids.raids.has(pb.home), 'raidable again after the cooldown');
   // Raider dies on the plot: raid fails, defender gets the drop.
   g.clientInventory(A)!.bag[0] = { id: 'optics', n: 1 };
@@ -198,15 +214,76 @@ const events = (g: GameServer) => g; void events;
   check(!g.prog.raids.raids.has(pb.home) && pb.prog!.raidLog.at(-1)?.result === 'fail' && pb.prog!.raidLog.at(-1)?.why === 'died', 'raider death fails the raid');
   check(totalValue(pb.stash) === defBefore + dropValue && dropValue > 0, `defender's stash got the raider's drop (+${dropValue})`);
   check(![...g.containers.values()].some((k) => k.kind === 'sack' && k.name === "raider's body"), 'no death sack left behind');
-  // Owner offline → warded: no raid, pushed out.
+  // Owner disconnects mid-raid: the raid goes on through the 60 s reconnect hold; when the hold expires (owner gone
+  // for good) it is called off ('offline'), nothing changes hands.
   g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
   h.run(SIM_HZ * 7); // raider respawns
-  own.client.close(); g.kick(B); h.run(5);
+  arrive(h, A, LB, vx, vz, vyaw); h.run(3);
+  check(g.prog.raids.raids.has(pb.home), 'raid running again');
+  const ownerStash = totalValue(pb.stash);
+  own.client.close(); h.run(SIM_HZ * 2);
+  check(g.isHeld(B) && g.prog.raids.raids.has(pb.home), 'owner disconnects mid-raid: raid continues during the reconnect hold');
+  g.kick(B); h.run(3);
+  check(!g.prog.raids.raids.has(pb.home) && pa.prog!.raidLog.at(-1)?.why === 'offline' && totalValue(pb.stash) === ownerStash, 'hold expired: raid called off as "offline", owner stash untouched');
+  // Owner offline → warded: no raid, pushed out.
+  g.prog.skewMs += (RAID.COOLDOWN_S + 5) * 1000; g.prog.raids.cooldown.clear();
+  h.run(5);
   const pA = g.world.players.get(A)!; g.debugPlace(A, vx, vz, vyaw); h.run(4);
   const wp = playerWorldPos(pA, g.world.boats);
   check(!g.prog.raids.raids.has(pb.home), 'can\'t raid an offline owner');
   check(Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz) >= RAID.WARD_R, `warded plot pushes intruders out (${Math.hypot(wp[0] - LB.cx, wp[2] - LB.cz).toFixed(1)} m from centre)`);
   att.client.close();
+}
+
+// ───────────────────────── 3b. base walls are solid, the gate is a choke ─────────────────────────
+{
+  const h = new Harness({ seed: 9 });
+  const own = h.client('builder'); openAll(); h.run(20);
+  const g = h.server; const B = own.client.myId; const prof = g.profileOf(B)!;
+  prof.prog!.base.walls = 1; prof.prog!.base.gate = 1; g.prog.raids.dirty = true; h.run(8);
+  const L = baseLayout(prof.home)!;
+  check(dynamicColliderCount(`base:${prof.home}`) === L.walls.length + 2, `walls + gate leaves registered as structure (${dynamicColliderCount(`base:${prof.home}`)})`);
+  // Same registration again (the offline client sharing this module): no duplicates.
+  syncBaseColliders(prof.home, prof.prog!.base); syncBaseColliders(prof.home, prof.prog!.base);
+  check(dynamicColliderCount(`base:${prof.home}`) === L.walls.length + 2, 'registering the same base twice is a no-op');
+  const walk = (x: number, z: number, yaw: number, secs: number) => {
+    const p = createPlayer(900, x, z, yaw); p.y = groundHeight(x, z, p.y + 1);
+    for (let i = 0; i < secs * SIM_HZ; i++) g.world.applyCmd(p, { seq: i + 1, mx: 0, mz: 1, yaw, pitch: 0, btn: BTN.SPRINT });
+    return p;
+  };
+  const runs = () => { let crossed = 0, tried = 0;
+  for (const w of L.walls.filter((_, i) => i % 3 === 0)) {
+    const nx = Math.sin(w.yaw), nz = Math.cos(w.yaw);
+    for (const side of [1, -1]) {
+      const sx = w.x + nx * 2.2 * side, sz = w.z + nz * 2.2 * side;
+      if (Math.abs(groundHeight(sx, sz, w.y + 1) - w.y) > 1.2) continue;
+      tried++;
+      const p = walk(sx, sz, Math.atan2(-nx * side, -nz * side), 3);
+      if (((p.x - w.x) * nx + (p.z - w.z) * nz) * side < 0) crossed++;
+    }
+  }
+  return { crossed, tried }; };
+  const { crossed, tried } = runs();
+  check(tried >= 6 && crossed === 0, `sprinting into the palisade never gets through (${crossed}/${tried})`);
+  const gn = [Math.sin(L.gate.yaw), Math.cos(L.gate.yaw)];
+  let through = 0;
+  for (const side of [1, -1]) {
+    const p = walk(L.gate.x + gn[0] * 4 * side, L.gate.z + gn[1] * 4 * side, Math.atan2(-gn[0] * side, -gn[1] * side), 4);
+    if (((p.x - L.gate.x) * gn[0] + (p.z - L.gate.z) * gn[1]) * side < -1) through++;
+  }
+  check(through === 2, `the gate passage lets you through both ways (${through}/2)`);
+  let stopped = 0;
+  for (const w of L.walls) {
+    const nx = Math.sin(w.yaw), nz = Math.cos(w.yaw);
+    const hit = raycastStructures(w.x + nx * 1.5, w.y + 1, w.z + nz * 1.5, -nx, 0, -nz, 3);
+    if (hit && hit.src.poi === `base:${prof.home}`) stopped++;
+  }
+  check(stopped === L.walls.length, `walls stop bullets (${stopped}/${L.walls.length})`);
+  g.prog.dispose();
+  check(dynamicColliderCount('base:') === 0, 'dispose clears base colliders');
+  const open = runs();
+  check(open.crossed > open.tried / 2, `(control: without walls the same runs cross: ${open.crossed}/${open.tried})`);
+  own.client.close();
 }
 
 // ───────────────────────── 4. 30% math (pure) ─────────────────────────

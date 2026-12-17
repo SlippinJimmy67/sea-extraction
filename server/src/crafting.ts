@@ -16,10 +16,9 @@ import {
   fuelCap, isReinforced, migrateProfile, packUpgrades, upgradeCost,
   type BoatSlot, type ContractEvent, type ContractView, type ProgEvent, type ProgOp, type ProgProfile, type ProgView, type Station,
 } from '../../shared/progression';
-import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe } from '../../shared/crafting';
-import { baseLayout, baseBlockerBoxes, nearStation, STATION_REACH } from '../../shared/baseLayout';
+import { RECIPES, consumeCost, countList, missingFor, recipe, rollMods, BASE_PART_NAME, BENCH_NAME, type Recipe, type BasePart } from '../../shared/crafting';
+import { baseLayout, nearStation, syncBaseColliders, clearBaseColliders, STATION_REACH } from '../../shared/baseLayout';
 import { extractAt } from '../../shared/sim/lootSpots';
-import { boxBlocker, registerStaticBlocker } from '../../shared/sim/colliders';
 import { SIM_HZ, type BoatState } from '../../shared/sim/types';
 import type { ServerMsg } from '../../shared/protocol';
 import { RaidSystem, type RaidHost } from './raids';
@@ -57,7 +56,6 @@ export class ProgressionServer {
   private pending = new Map<number, ProgEvent[]>();
   private viewDirty = new Set<number>();
   private lastVault = new Map<number, string>();
-  private blockers = new Map<string, { key: string; off: () => void }>();
   /** Wall-clock skew for tests (cooldowns, daily rollover). */
   skewMs = 0;
 
@@ -296,18 +294,12 @@ export class ProgressionServer {
     }
   }
 
+  /** Built walls / gate become solid structure (movement + bullets) in the shared static world. */
   private syncBlockers(list: { home: string; parts: Record<string, number> }[]): void {
-    for (const b of list) {
-      const key = `${b.parts.walls}:${b.parts.gate}`;
-      const cur = this.blockers.get(b.home);
-      if (cur?.key === key) continue;
-      cur?.off();
-      const boxes = baseBlockerBoxes(b.home, b.parts as never);
-      this.blockers.set(b.home, { key, off: boxes.length ? registerStaticBlocker(boxBlocker(boxes)) : () => {} });
-    }
+    for (const b of list) syncBaseColliders(b.home, b.parts as Record<BasePart, number>);
   }
-  /** Unregister all ray blockers (server shutdown / tests creating many servers). */
-  dispose(): void { for (const b of this.blockers.values()) b.off(); this.blockers.clear(); }
+  /** Unregister all base colliders (server shutdown / tests creating many servers). */
+  dispose(): void { clearBaseColliders(); }
 
   private finishJob(j: Job, prof: Profile): void {
     this.jobs.delete(j.pid);
