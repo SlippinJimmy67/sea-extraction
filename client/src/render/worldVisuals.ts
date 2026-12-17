@@ -23,16 +23,17 @@ export interface WorldVisuals {
 const STATS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('worldStats');
 let statT = 0;
 /** Draw calls / triangles submitted by terrain + vegetation (approximate, ignores frustum culling). */
-export function worldStats(scene: THREE.Scene): { draws: number; tris: number; instances: number } {
-  let draws = 0, tris = 0, instances = 0;
+export function worldStats(scene: THREE.Scene): { draws: number; tris: number; instances: number; terrain: number; vegetation: number; pois: number } {
+  let draws = 0, tris = 0, instances = 0; const by = { terrain: 0, vegetation: 0, pois: 0 };
   scene.traverseVisible((o) => {
     const m = o as THREE.Mesh; if (!m.isMesh) return;
     if (!(m.name === 'terrainTile' || (o.parent && (o.parent.name === 'vegetation' || o.parent.name === 'pois')))) return;
     const g = m.geometry; const t = (g.index ? g.index.count : g.attributes.position.count) / 3;
     const im = o as THREE.InstancedMesh; const n = im.isInstancedMesh ? im.count : 1;
     draws++; tris += t * n; instances += im.isInstancedMesh ? n : 0;
+    by[m.name === 'terrainTile' ? 'terrain' : (o.parent!.name as 'vegetation' | 'pois')]++;
   });
-  return { draws, tris: Math.round(tris), instances };
+  return { draws, tris: Math.round(tris), instances, ...by };
 }
 
 export function createWorldVisuals(scene: THREE.Scene, renderer?: THREE.WebGLRenderer): WorldVisuals {

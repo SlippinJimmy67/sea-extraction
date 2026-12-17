@@ -141,6 +141,8 @@ const TEMPLATES: Record<string, Tpl> = {
   mine_cart: [bx(0, 0, 0.5, 0.75, 0, 1.1, true, 'metal')],
   // client-procedural rocks: unit radius 1; stack unit height 2, outcrop 1, rubble 0.6
   '@stack': [cy(0, 0, 0.85, 0, 2.0, true, 'rock')], '@outcrop': [cy(0, 0, 0.8, 0, 1.0, true, 'rock')], '@rubble': [cy(0, 0, 0.9, 0, 0.6, true, 'rock')],
+  '@arch': [cy(-20, 0, 6.5, -6, 18, false, 'rock'), cy(20, 0, 6.5, -6, 18, false, 'rock')],
+  '@tunnel': [bx(-12, 0, 2.2, 21, -6, 20, false, 'rock'), bx(12, 0, 2.2, 21, -6, 20, false, 'rock')],
 };
 
 // ───────────────────────── outputs ─────────────────────────
@@ -604,12 +606,20 @@ function buildHollow(isl: IslandDef): void {
   // 2. Sinkhole: hoist + plank platform on the south rim, rope down into the dark
   const sink: [number, number] = [2, -30];
   const hp = rotAround(sink, 17, face(0.3, 1));
-  S.put('hoist', hp[0], hp[1], face(-0.3, -1), { ground: 'max' });
+  // shaft in the sinkhole floor (dark box laid on its back, opening flush with the floor) with the hoist straddling it
+  const sh = rotAround(sink, 7, face(0.3, 1)); const fy = S.ground(sh[0], sh[1]);
+  S.put('cave_mouth', sh[0], sh[1], face(0.3, 1), { y: fy - 2.75, rx: -Math.PI / 2, noCol: true, clear: 5 });
+  for (let k = 0; k < 6; k++) { const a = (k / 6) * TAU + 0.4; S.put('@rubble', sh[0] + Math.sin(a) * 4.2, sh[1] + Math.cos(a) * 4.2, a, { s: 1.1 + (k % 3) * 0.35, y: fy - 0.25 }); }
+  const hs = rotAround(sh, 1.6, face(0.3, 1)); S.put('hoist', hs[0], hs[1], face(-0.3, -1), { y: fy + 0.05 });
   S.put('rig_scaffold', hp[0] + 3.4, hp[1] + 1.6, 0.4, { ground: 'min', noCol: true });
   S.put('crate_wood', hp[0] - 3, hp[1] + 2.5, 0.6); S.put('lantern_post', hp[0] + 2.6, hp[1] - 1.2, face(-0.3, -1));
   S.cache(hp[0] - 2.2, hp[1] + 3.6, 0.2, 3, 'military');
   // 3. Mine Adit on the east ledge: portal into the cliff, rails out to a loading jetty
-  S.put('adit_frame', 154, 18, Math.PI / 2, { y: 3.0 });
+  S.put('adit_frame', 154, 18, Math.PI / 2, { y: 3.0, s: 1.35 });
+  // headframe lookout + spoil heap so the ledge reads from the sea
+  S.put('tower_wood', 171, 12.5, face(1, 0)); S.ladder(168.8, 12.5, 3.0, 9.4, Math.PI / 2);
+  S.put('@rubble', 172, 26, 0.7, { s: 3.2, y: 2.6 }); S.put('@rubble', 166, 27.5, 2.1, { s: 2.2, y: 2.8 });
+  S.put('timber_frame', 160, 18, Math.PI / 2, { y: 3.0, noCol: true });
   S.run('mine_rails', [157, 18], [175, 18], 6, { y: 3.0, noCol: true, clear: 2 });
   S.put('mine_cart', 166, 18, Math.PI / 2, { y: 3.15 });
   S.run('boardwalk', [178.5, 18], [190.5, 18], 4, { y: 2.4 });
@@ -621,8 +631,11 @@ function buildHollow(isl: IslandDef): void {
   S.put('cave_mouth', rx + 5.5, rz + 1, face(-1, 0.2), { ground: 'min' });
   S.put('lantern_post', rx - 3, rz - 4, face(1, 0)); S.cache(rx - 2, rz + 2, 0.4, 3, 'crate');
   // 5. Smugglers' Stair: cave door behind the waterfall, plunge pool, carved stair up the scarp
-  S.put('cave_mouth', -178.5, 36, -Math.PI / 2, { y: -0.6 });
-  S.put('@waterfall', -177.2, 36, -Math.PI / 2, { y: 0, clear: 6 });
+  S.put('cave_mouth', -174.6, 36, -Math.PI / 2, { y: -0.6 });
+  // rock jambs + lintel wrap the cave box into a scarp; the fall drops from the lintel in front of the door
+  S.put('@outcrop', -176.2, 30.8, 0.4, { s: 4.6, sy: 2.3, y: -1.2, clear: 4 }); S.put('@outcrop', -176.2, 41.2, 2.6, { s: 4.6, sy: 2.1, y: -1.2, clear: 4 });
+  S.put('@outcrop', -174.4, 36, 1.3, { s: 4.4, sy: 1.1, y: 5.2, noCol: true, clear: 4 });
+  S.put('@waterfall', -178.4, 36, -Math.PI / 2, { y: 0, sy: 8.6 / 10.5, clear: 6 });
   const [ax, az] = HOLLOW_STAIR.a; const [bx2] = HOLLOW_STAIR.b;
   const flights = Math.round((bx2 - ax) / 3.6);
   for (let k = 0; k < flights; k++) S.put('stone_steps', ax + k * 3.6, az, -Math.PI / 2, { y: HOLLOW_STAIR.ha + k * 2.4 - 0.05, noCol: true, clear: 3 });

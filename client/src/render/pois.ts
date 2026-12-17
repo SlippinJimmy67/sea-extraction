@@ -18,6 +18,8 @@ import { vegMaterials } from './vegetationMeshes';
 
 const SMALL_RANGE = 230;
 const PROP_RANGE = 170;
+/** Merged "big" clusters (hulls, houses, rig) are culled past this; the map is ~1.8 km across, so this only drops the far side. */
+const BIG_RANGE = 1100;
 
 export interface PoiSystem {
   group: THREE.Group;
@@ -124,20 +126,20 @@ function rubbleGeo(seed: number): THREE.BufferGeometry {
 /** Sea arch: thick rock bridge spanning ~30 m along x, apex ~19 m, 10 m deep (z). */
 function archGeo(): THREE.BufferGeometry {
   const pts: THREE.Vector3[] = [];
-  for (let i = 0; i <= 24; i++) { const t = i / 24; const a = Math.PI * (1 - t); pts.push(new THREE.Vector3(Math.cos(a) * 15.5, -4 + Math.sin(a) * 19, 0)); }
+  for (let i = 0; i <= 24; i++) { const t = i / 24; const a = Math.PI * (1 - t); pts.push(new THREE.Vector3(Math.cos(a) * 19, -4 + Math.sin(a) * 23, 0)); }
   const curve = new THREE.CatmullRomCurve3(pts);
-  let g: THREE.BufferGeometry = new THREE.TubeGeometry(curve, 48, 5.2, 14, false);
+  let g: THREE.BufferGeometry = new THREE.TubeGeometry(curve, 48, 4.6, 14, false);
   g.deleteAttribute('uv'); g.deleteAttribute('normal'); g = mergeVertices(g, 1e-3);
   const p = g.attributes.position as THREE.BufferAttribute; const v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const n = nz.fbm(v.x * 0.12 + 3, v.y * 0.12 + v.z * 0.1, 4) * 2.2 + nz.noise(v.x * 0.5, v.y * 0.5 + v.z * 0.3) * 0.5;
-    const thick = 1.0 + 0.6 * Math.max(0, 1 - v.y / 8); // fatter legs
+    const thick = 1.0 + 0.5 * Math.max(0, 1 - v.y / 8); // fatter legs
     const zs = 1.5 + 0.3 * Math.sin(v.x * 0.2);
-    p.setXYZ(i, v.x * (1 + 0.04 * Math.sign(v.x)) + n * 0.6, v.y + n * 0.5 + (v.y > 14 ? (v.y - 14) * 0.25 : 0), v.z * zs * thick + n * 0.8);
+    p.setXYZ(i, v.x * (1 + 0.04 * Math.sign(v.x)) + n * 0.6, v.y + n * 0.5 + (v.y > 17 ? (v.y - 17) * 0.25 : 0), v.z * zs * thick + n * 0.8);
   }
-  const legs = [-15.5, 15.5].map((x, k) => { const o = outcropGeo(500 + k, false); o.scale(9, 9, 10); o.translate(x, -6, 0); return o; });
-  return finishRock(mergeGeometries([finishRock(g, () => [0, 0, 0]), ...legs])!, (q) => [q.y > 12 ? 1.05 : 0.9, q.y > 14 ? 1 : 0.25, q.y < 10 && Math.abs(q.x) < 9 && Math.abs(q.z) < 6 ? 0.55 : 1]);
+  const legs = [-21, 21].map((x, k) => { const o = outcropGeo(500 + k, false); o.scale(7, 9, 9); o.translate(x, -6, 0); return o; });
+  return finishRock(mergeGeometries([finishRock(g, () => [0, 0, 0]), ...legs])!, (q) => [q.y > 15 ? 1.05 : 0.9, q.y > 17 ? 1 : 0.25, q.y < 13 && Math.abs(q.x) < 13 && Math.abs(q.z) < 6 ? 0.55 : 1]);
 }
 /** Roofed channel: vault over x -12..12, along z (-21..21), dark inside. Water level 0. */
 function tunnelGeo(): THREE.BufferGeometry {
@@ -227,7 +229,7 @@ const yieldFrame = async () => { if (performance.now() - sliceStart > 12) { awai
 
 export function createPois(): PoiSystem {
   const group = new THREE.Group(); group.name = 'pois';
-  const small: THREE.Object3D[] = []; const inst: InstGroup[] = []; const waterfalls: THREE.Object3D[] = [];
+  const small: THREE.Object3D[] = []; const big: THREE.Object3D[] = []; const inst: InstGroup[] = []; const waterfalls: THREE.Object3D[] = [];
   const t0 = performance.now();
   const cam = new THREE.Vector3(); const lastFill = new THREE.Vector3(1e9, 0, 0); let timer = 0;
   const ready = (async () => {
@@ -266,7 +268,7 @@ export function createPois(): PoiSystem {
       const buckets = { big: new Map<THREE.Material, THREE.BufferGeometry[]>(), small: new Map<THREE.Material, THREE.BufferGeometry[]>() };
       for (const p of list) {
         if (p.key === '@waterfall') {
-          const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6, 10.5, 3.6); group.add(w); waterfalls.push(w); continue;
+          const w = waterfallMesh(); w.position.set(p.x, p.y, p.z); w.rotation.y = p.rotY; w.scale.set(3.6, 10.5 * (p.sy ?? 1), 3.6); group.add(w); waterfalls.push(w); continue;
         }
         let src: PartSrc[];
         if (p.key.startsWith('@')) { const vs = rockGeos[p.key]; if (!vs) continue; src = [{ geometry: vs[p.seed % vs.length], material: rockMat }]; }
@@ -286,7 +288,7 @@ export function createPois(): PoiSystem {
           merged.computeBoundingSphere();
           const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `poi_${poi}_${kind}`;
           mesh.matrixAutoUpdate = false; group.add(mesh);
-          if (kind === 'small') small.push(mesh);
+          (kind === 'small' ? small : big).push(mesh);
         }
       }
       await yieldFrame();
@@ -307,6 +309,7 @@ export function createPois(): PoiSystem {
       for (const m of g.meshes) { m.count = n; m.visible = n > 0; m.instanceMatrix.needsUpdate = true; if (n) m.computeBoundingSphere(); }
     }
     for (const m of small) { const s = (m as THREE.Mesh).geometry.boundingSphere!; m.visible = s.center.distanceTo(cam) - s.radius < SMALL_RANGE; }
+    for (const m of big) { const s = (m as THREE.Mesh).geometry.boundingSphere!; m.visible = s.center.distanceTo(cam) - s.radius < BIG_RANGE; }
   }
   return {
     group, ready,

@@ -42,7 +42,7 @@ function shipShell(m, { z0, z1, N, hb, gun, keel, R = 1.8, skip = () => false, m
 /** Ring frames (ribs) inside a hull. */
 function ribs(m, zs, hb, gun, keel, mat = 'metal_rust') {
   for (const z of zs) {
-    const b = hb(z) - 0.12, g = gun(z), k = keel(z) + 0.9;
+    const b = hb(z) - 0.12, g = gun(z), k = keel(z) + 2.0; // start above the bilge turn so ribs stay inside the shell
     for (const s of [-1, 1]) m.add(box(0.12, g - k, 0.35), mat, T([s * b, (g + k) / 2, z]));
     m.add(box(2 * b, 0.25, 0.12), mat, T([0, g - 0.3, z]));
   }
@@ -70,7 +70,7 @@ export function freighterBow() {
     matAt: (y) => (y < 3.2 ? 'rust_heavy' : y < 5.2 ? 'red_oxide' : 'navy_paint'),
   });
   // tank top (hold floor) + bulkhead between holds with a doorway
-  m.add(box(10.6, 0.12, 24.5), 'rust_heavy', T([0, 0.86, 12.6]));
+  m.add(box(10.5, 0.12, 19.65), 'rust_heavy', T([0, 0.86, 10.175])); m.add(box(9.4, 0.12, 4.0), 'rust_heavy', T([0, 0.86, 22.0]));
   m.add(box(4.6, 7.1, 0.12), 'sheet_rust', T([-3.0, 4.45, 12.5])); m.add(box(4.6, 7.1, 0.12), 'sheet_rust', T([3.0, 4.45, 12.5]));
   m.add(box(1.4, 4.6, 0.12), 'sheet_rust', T([0, 5.7, 12.5]));
   m.add(box(10.6, 2.4, 0.12), 'sheet_rust', T([0, 9.2, 24])); // forecastle front
