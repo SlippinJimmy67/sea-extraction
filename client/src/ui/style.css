@@ -41,7 +41,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
 .hud-hit.kill i { background: var(--red); height: 14px; width: 3px; }
 
 .hud-dmg { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
-.hud-dmg .arc { position: absolute; left: -120px; top: -120px; width: 240px; height: 240px; border-radius: 50%; border-top: 5px solid rgba(184, 69, 47, 0.95);
+.hud-dmg .arc { position: absolute; left: -120px; top: -120px; width: 240px; height: 240px; border-radius: 50%; border-top: 7px solid rgba(200, 62, 40, 0.98); /* play7: 5 -> 7 px */
   -webkit-mask: linear-gradient(90deg, transparent 32%, #000 45%, #000 55%, transparent 68%); mask: linear-gradient(90deg, transparent 32%, #000 45%, #000 55%, transparent 68%);
   transition: opacity 1.3s ease-in; filter: drop-shadow(0 0 3px rgba(0,0,0,.6)); }
 .hud-dmg .arc.fade { opacity: 0 !important; }
@@ -118,8 +118,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; }
   display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; max-width: min(600px, calc(100vw - 700px)); min-width: 380px; transition: opacity 1s; white-space: nowrap; }
 .hud-hint .key { min-width: 18px; height: 18px; font-size: 11px; margin-right: 4px; border-color: var(--ink-dim); }
 /* feel3: low-health vignette, ammo by the crosshair, scope overlay */
-.hud-lowhp { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(110, 12, 8, 0.55) 85%, rgba(70, 6, 4, 0.85) 100%); }
-.hud-dmgflash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(150, 20, 10, 0.5) 100%); transition: opacity 0.35s ease-out; }
+/* play7: stronger low-HP vignette (desaturating dark-red edge that still reads in a dark cave) + a hit flash on every hit */
+.hud-lowhp { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse 75% 70% at center, rgba(0,0,0,0) 40%, rgba(140, 14, 8, 0.5) 72%, rgba(90, 4, 2, 0.92) 100%);
+  box-shadow: inset 0 0 90px 20px rgba(120, 8, 4, 0.55); }
+.hud-lowhp.crit { background: radial-gradient(ellipse 72% 66% at center, rgba(0,0,0,0) 34%, rgba(160, 16, 8, 0.6) 68%, rgba(95, 4, 2, 0.96) 100%); backdrop-filter: saturate(0.6); }
+.hud-dmgflash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, rgba(160, 20, 10, 0.08) 30%, rgba(170, 22, 10, 0.45) 70%, rgba(150, 14, 6, 0.8) 100%); transition: opacity 0.45s ease-out; }
+/* play7: hit-direction chevron (tracks the shooter while you turn) */
+.hud-dmg .chev { position: absolute; left: -150px; top: -150px; width: 300px; height: 300px; pointer-events: none; transition: opacity 0.2s; }
+.hud-dmg .chev i { position: absolute; left: 50%; top: 0; margin-left: -17px; width: 0; height: 0; border-left: 17px solid transparent; border-right: 17px solid transparent;
+  border-bottom: 26px solid rgba(214, 64, 40, 0.95); filter: drop-shadow(0 0 4px rgba(0,0,0,.8)) drop-shadow(0 0 10px rgba(200, 40, 20, .6)); }
 .hud-xammo { position: absolute; left: calc(50% + 26px); top: calc(50% + 18px); font-size: 13px; font-weight: 600; letter-spacing: 0.06em; color: var(--ink); opacity: 0.5; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgba(0,0,0,0.8); transition: opacity 0.2s; }
 .hud-xammo.low { color: #e0a060; opacity: 0.85; } .hud-xammo.out { color: var(--red); opacity: 0.95; } .hud-xammo.hidden { opacity: 0; }
 .hud-scope { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.12s; }

@@ -372,7 +372,7 @@ export class Gameplay {
           const dx = e.from[0] - this.hooks.myPos.x, dz = e.from[2] - this.hooks.myPos.z;
           const attackerYaw = Math.atan2(dx, dz);
           let rel = this.rig.yaw - attackerYaw; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-          this.hud.damageFrom(rel, e.dmg);
+          this.hud.damageFrom(rel, e.dmg, attackerYaw); // play7: chevron tracks the shooter
           this.rig.addShake(Math.min(0.8, 0.25 + e.dmg / 60));
           audio.play('sfx_impact_flesh', { vol: 0.8 });
           if (!e.kill) this.hooks.avatar(myId)?.flinch(v1.set(e.from[0], e.from[1], e.from[2]), e.head, e.dmg / 60);
