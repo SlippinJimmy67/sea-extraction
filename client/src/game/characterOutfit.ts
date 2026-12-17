@@ -39,14 +39,14 @@ export interface Look {
 // ───────────────────────── looks ─────────────────────────
 /** Castaways: sun-bleached, faded, never red (red belongs to pirates). Lighter tops than any pirate. */
 const PLAYER_LOOKS: Look[] = [
-  { skin: 0xc8956e, hair: 0x2a1a10, shirt: 0xc9c0aa, shirt2: 0, stripes: 0, trousers: 0x353c46, belt: 0x4a3322,
+  { skin: 0xc8956e, hair: 0x2a1a10, shirt: 0xb3a990, shirt2: 0, stripes: 0, trousers: 0x353c46, belt: 0x4a3322, // vis7: shirt was 0xc9c0aa (blew out flat in the sun)
     head: 'bandana', headCol: 0x40605c, sleeve: 0.3, pouches: true, sash: null, coat: null, coatTrim: 0, tattoo: false, scar: false },
   { skin: 0xa8734f, hair: 0x15100c, shirt: 0x7a8690, shirt2: 0, stripes: 0, trousers: 0x7a6e58, belt: 0x3a2a1e,
     head: 'hair', headCol: 0, sleeve: 0.18, pouches: true, sash: null, coat: null, coatTrim: 0, tattoo: false, scar: false },
   { skin: 0xd9a984, hair: 0x6a4024, shirt: 0x9e8a62, shirt2: 0, stripes: 0, trousers: 0x3e342a, belt: 0x2c2118,
     head: 'cap', headCol: 0x4a4e52, sleeve: 0.42, pouches: true, sash: null, coat: null, coatTrim: 0, tattoo: false, scar: false },
   { skin: 0x7d5238, hair: 0x0e0b09, shirt: 0x8a8f78, shirt2: 0, stripes: 0, trousers: 0x55584a, belt: 0x4a3322,
-    head: 'bandana', headCol: 0x8e7a4c, sleeve: 0.25, pouches: true, sash: null, coat: null, coatTrim: 0, tattoo: false, scar: false },
+    head: 'bandana', headCol: 0x5e2a20, sleeve: 0.25, pouches: true, sash: null, coat: null, coatTrim: 0, tattoo: false, scar: false }, // vis7: bandana was ochre 0x8e7a4c (a yellow hard hat from behind)
 ];
 /** Pirates: dark cloth, a red/oxblood accent (sash or headwear) on every one, tattoos and scars. */
 const PIRATE_LOOKS: Record<string, Look> = {
@@ -326,7 +326,7 @@ float a6n(vec3 x) { vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0
   return mix(mix(mix(a6h(i), a6h(i + vec3(1,0,0)), f.x), mix(a6h(i + vec3(0,1,0)), a6h(i + vec3(1,1,0)), f.x), f.y),
              mix(mix(a6h(i + vec3(0,0,1)), a6h(i + vec3(1,0,1)), f.x), mix(a6h(i + vec3(0,1,1)), a6h(i + vec3(1,1,1)), f.x), f.y), f.z); }`;
 
-interface ClothOpts { knee?: number; elbow?: number; color: number; color2?: number; stripes?: number; armX: number; hemY: number; weaveScale?: number; lining?: number; trimW?: number; dirt?: number; rough?: number }
+interface ClothOpts { yoke?: number; print?: number; foldK?: number; knee?: number; elbow?: number; color: number; color2?: number; stripes?: number; armX: number; hemY: number; weaveScale?: number; lining?: number; trimW?: number; dirt?: number; rough?: number }
 /** Bind-space cloth: canvas weave, soft folds, stripes, lining at the rolled cuff, grime at hems and seat. */
 function clothMaterial(o: ClothOpts): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({ color: o.color, roughness: o.rough ?? 0.97, metalness: 0, side: THREE.DoubleSide });
@@ -335,6 +335,7 @@ function clothMaterial(o: ClothOpts): THREE.MeshStandardMaterial {
     uWeave: { value: weave() }, uC2: { value: new THREE.Color(o.color2 ?? o.color) }, uStripes: { value: o.stripes ?? 0 },
     uArmX: { value: o.armX }, uHemY: { value: o.hemY }, uWS: { value: o.weaveScale ?? 9 }, uLining: { value: o.lining ?? 0 },
     uTrimW: { value: o.trimW ?? 0 }, uDirt: { value: o.dirt ?? 1 }, uKnee: { value: o.knee ?? -9 }, uElbow: { value: o.elbow ?? 9 },
+    uYoke: { value: o.yoke ?? -9 }, uPrint: { value: o.print ?? 0 }, uFoldK: { value: o.foldK ?? 0.22 }, // vis7
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
@@ -343,7 +344,7 @@ function clothMaterial(o: ClothOpts): THREE.MeshStandardMaterial {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = aRest; vRestN = normal; vEdge = aEdge;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform sampler2D uWeave; uniform vec3 uC2; uniform float uStripes, uArmX, uHemY, uWS, uLining, uTrimW, uDirt, uKnee, uElbow;
+uniform sampler2D uWeave; uniform vec3 uC2; uniform float uStripes, uArmX, uHemY, uWS, uLining, uTrimW, uDirt, uKnee, uElbow, uYoke, uPrint, uFoldK;
 varying vec3 vRest; varying vec3 vRestN; varying float vEdge;
 float a6H = 0.0;
 ${NOISE}
@@ -371,8 +372,34 @@ vec3 a6Bump(vec3 p, vec3 n, float h, float fd) {
   bunch = max(bunch, smoothstep(0.1, 0.0, vEdge) * 0.8);
   if (!arm && bp.y < uKnee + 0.3) bunch = max(bunch, smoothstep(0.1, 0.0, abs(bp.y - uKnee)) * 0.7);
   float fold = mix(drape, ring, clamp(bunch, 0.0, 1.0));
-  a6H = fold * 0.0045 + (wv - 0.45) * 0.0006;
-  float shade = 0.88 + (wv - 0.45) * 0.4 + (fold - 0.5) * 0.22;
+  // vis7: the back (what the camera sees 95 % of the time): a yoke seam across the shoulder blades, a centre-back box
+  // pleat, and diagonal tension folds running from the blades down to the belt
+  float seamD = 0.0;
+  if (uYoke > -5.0 && !arm && uPrint < 0.5) {
+    float back = smoothstep(-0.01, -0.05, bp.z);
+    float seam = 1.0 - smoothstep(0.0015, 0.005, abs(bp.y - uYoke));
+    float pleat = (1.0 - smoothstep(0.002, 0.01, abs(abs(bp.x) - 0.022))) * step(bp.y, uYoke) * smoothstep(uHemY, uHemY + 0.1, bp.y);
+    float diag = sin((abs(bp.x) * 0.9 + (uYoke - bp.y) * 0.7) * 62.0 + nz * 4.0) * 0.5 + 0.5;
+    float diagK = smoothstep(uYoke - 0.02, uYoke - 0.08, bp.y) * smoothstep(uHemY - 0.02, uHemY + 0.18, bp.y) * smoothstep(0.015, 0.09, abs(bp.x));
+    fold = mix(fold, diag, back * diagK * 0.9);
+    seamD = back * (seam * 0.3 + pleat * 0.18);
+  }
+  // vis7: bandana print (small pale dots, triplanar in bind space)
+  if (uPrint > 0.5 && uPrint < 1.5) {
+    vec3 q = bp * 90.0;
+    float dx = 1.0 - smoothstep(0.14, 0.24, length(fract(q.yz) - 0.5)), dy = 1.0 - smoothstep(0.14, 0.24, length(fract(q.xz) - 0.5)), dz = 1.0 - smoothstep(0.14, 0.24, length(fract(q.xy) - 0.5));
+    col = mix(col, uC2, (dx * w.x + dy * w.y + dz * w.z) * 0.55);
+  }
+  // vis7: knit cap: vertical ribs round the crown and a turned-up cuff (a smooth dome read as a helmet)
+  float knit = 0.0;
+  if (uPrint > 1.5) {
+    float ang = atan(bp.x, bp.z);
+    knit = sin(ang * 46.0) * 0.5 + 0.5;
+    float cuff = smoothstep(uYoke + 0.045, uYoke + 0.035, bp.y);
+    col *= mix(0.86 + 0.2 * knit, 0.78 + 0.12 * sin(bp.y * 900.0), cuff);
+  }
+  a6H = fold * 0.0045 * (uFoldK / 0.22) + (wv - 0.45) * 0.0006 - seamD * 0.004 + knit * 0.0012;
+  float shade = 0.88 + (wv - 0.45) * 0.4 + (fold - 0.5) * uFoldK - seamD;
   shade *= 1.0 + uLining * (1.0 - smoothstep(0.0, 0.03, vEdge)) * 0.2;
   // grime: hems, the seat and the knees go darker and browner; salt bleaching on the shoulders
   float grime = (1.0 - smoothstep(0.0, 0.05, vEdge)) * 0.35 + smoothstep(uHemY, uHemY - 0.35, bp.y) * 0.3;
@@ -383,7 +410,7 @@ vec3 a6Bump(vec3 p, vec3 n, float h, float fd) {
 }`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n normal = a6Bump(-vViewPosition, normal, a6H, faceDirection);');
   };
-  mat.customProgramCacheKey = () => 'a6-cloth';
+  mat.customProgramCacheKey = () => 'a6-cloth-v2'; // vis7
   return mat;
 }
 
@@ -577,7 +604,7 @@ export function dressCharacter(root: THREE.Object3D, look: Look): boolean {
     if (/beard|brow/i.test(h.name)) continue;
     const g = h.geometry; g.computeBoundingBox(); if (g.boundingBox!.max.y > J.Head.y + 0.12) hide(h);
   }
-  for (const h of hair) for (const mm of ([] as THREE.Material[]).concat(h.material)) (mm as THREE.MeshStandardMaterial).color?.set(look.hair);
+  for (const h of hair) for (const mm of ([] as THREE.Material[]).concat(h.material)) { (mm as THREE.MeshStandardMaterial).color?.set(look.hair); strandHair(mm as THREE.MeshStandardMaterial); } // vis7: strands
 
   const coat = look.coat != null;
   const armX = J.upperarm_l.x - 0.01;
@@ -590,7 +617,7 @@ export function dressCharacter(root: THREE.Object3D, look: Look): boolean {
     B.parent!.add(sm); st.added.push(sm);
   };
   const sk = `${look.sleeve.toFixed(2)}`;
-  add(shell(info, `shirt${sk}`, shirtF), clothMaterial({ color: look.shirt, color2: look.shirt2, stripes: look.stripes, armX, hemY: J.pelvis.y, lining: 1, weaveScale: 11, dirt: 0.8, elbow: J.lowerarm_l.x }), 'shirt');
+  add(shell(info, `shirt${sk}`, shirtF), clothMaterial({ color: look.shirt, color2: look.shirt2, stripes: look.stripes, armX, hemY: J.pelvis.y, lining: 1, weaveScale: 11, dirt: 0.8, elbow: J.lowerarm_l.x, yoke: J.neck_01.y - 0.11, foldK: 0.46 }), 'shirt'); // vis7: back yoke + folds
   add(shell(info, 'trousers', trouF), clothMaterial({ color: look.trousers, armX, hemY: J.calf_l.y + 0.1, weaveScale: 8, dirt: 1.2, knee: J.calf_l.y }), 'trousers');
   const fields: Field[] = [shirtF, trouF];
   if (coat) {
@@ -634,7 +661,7 @@ export function dressCharacter(root: THREE.Object3D, look: Look): boolean {
   // headwear
   if (look.head === 'bandana' || look.head === 'cap') {
     const cap = look.head === 'cap';
-    add(shell(info, cap ? 'cap' : 'bandana', scalpField(r, cap)), clothMaterial({ color: look.headCol, armX: 9, hemY: -9, weaveScale: cap ? 30 : 16, dirt: 0.3, lining: cap ? 0 : 0 }), cap ? 'cap' : 'bandana');
+    add(shell(info, cap ? 'cap' : 'bandana', scalpField(r, cap)), clothMaterial({ color: look.headCol, color2: cap ? look.headCol : 0xb9ab8c, print: cap ? 2 : 1, yoke: cap ? r.browY : -9, foldK: cap ? 0.22 : 0.4, armX: 9, hemY: -9, weaveScale: cap ? 30 : 16, dirt: 0.3, lining: cap ? 0 : 0 }), cap ? 'cap' : 'bandana');
     if (!cap) {
       const tm = clothlessMat(look.headCol);
       const back = new THREE.Vector3(0, J.Head.y + 0.07, -0.08);
@@ -662,6 +689,34 @@ export function dressCharacter(root: THREE.Object3D, look: Look): boolean {
   st.origMat = B.material;
   B.material = skinMaterial(B.material as THREE.MeshStandardMaterial, look, r);
   return true;
+}
+
+/**
+ * vis7: hair read as one glossy shell (a yellow helmet from behind). Break it into strands: fine streaks along the
+ * fall of the hair (bind-space, mostly vertical, combed back over the crown), darker roots, a soft sheen band, rough.
+ */
+function strandHair(m: THREE.MeshStandardMaterial): void {
+  if (!m || m.userData.vis7Strands) return; m.userData.vis7Strands = true;
+  m.roughness = 0.72; m.metalness = 0;
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vHairP;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvHairP = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vHairP;
+float vh7(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn7(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(vh7(i), vh7(i+vec2(1,0)), f.x), mix(vh7(i+vec2(0,1)), vh7(i+vec2(1,1)), f.x), f.y); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+{
+  // strands run down the sides / back and front-to-back over the crown: coordinate across the strands = azimuth
+  float az = atan(vHairP.x, vHairP.z);
+  vec2 q = vec2(az * 38.0, vHairP.y * 6.0);
+  float s1 = vn7(q * vec2(1.0, 1.0)), s2 = vn7(q * vec2(2.7, 1.6) + 7.0), s3 = vn7(q * vec2(6.0, 2.2) + 3.0);
+  float strand = s1 * 0.45 + s2 * 0.35 + s3 * 0.2;
+  float clump = smoothstep(0.25, 0.75, vn7(vec2(az * 9.0, vHairP.y * 2.0) + 11.0));
+  diffuseColor.rgb *= 0.55 + 0.75 * strand * (0.7 + 0.3 * clump);
+}`);
+  };
+  m.customProgramCacheKey = () => 'vis7-hair';
+  m.needsUpdate = true;
 }
 
 function beltMaterial(c: number): THREE.MeshStandardMaterial {
