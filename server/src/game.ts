@@ -35,6 +35,8 @@ import { Inventory, cleanStack, fitsEq, eqSlotFor, moveStack, slotFor, addTo, ad
 import { Combat } from './combat';
 import { RttMeter, PING_EVERY_TICKS } from './rtt'; // feel3
 import { makeContainer, makeSack, refill, revealDelayTicks, mulberry, RESPAWN_TICKS, type Container } from './loot';
+import { PirateDirector } from './ai/director'; // [bots]
+import type { PirateOptions } from './ai/config'; // [bots]
 
 export interface Profile {
   id: string; name: string; home: string;
@@ -69,10 +71,12 @@ export interface GameServerOptions {
   log?: (s: string) => void;
   /** Seed for loot rolls (tests). */
   seed?: number;
+  /** [bots] Pirate garrisons + patrol boats (server/src/ai). Off unless set. */
+  pirates?: boolean | Partial<PirateOptions>;
 }
 
 /** A bot / NPC brain: produce this tick's command (seq/tick are filled in). Round 3 pirates plug in here. */
-export type NpcBrain = (p: PlayerState, server: GameServer) => Omit<InputCmd, 'seq'>;
+export type NpcBrain = (p: PlayerState, server: GameServer) => Omit<InputCmd, 'seq'> | null; // [bots] null = asleep (no command)
 
 interface Session { conn: Conn; client: Client | null; lastHeard: number; open: boolean; }
 interface OpenExt { kind: 'cont' | 'sack' | 'hold' | 'stash'; id: number; }
@@ -100,7 +104,7 @@ interface Client {
   priv: GameEvent[];
   trip: ItemStack[];
   applied: number;
-  npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[] } | null;
+  npc: { brain: NpcBrain; spawn: [number, number, number]; kit: string[]; role?: string; noRespawn?: boolean } | null;
   /** Debug kit given on (re)spawn. */
   kit: string[] | null;
   /** feel3: server-measured round trip (lag-compensation cap). */
@@ -162,6 +166,8 @@ export class GameServer {
   private lootDirty = true;
   private lootSentTick = -999;
   private rng: () => number;
+  /** [bots] Pirate AI (null when disabled). */
+  readonly pirates: PirateDirector | null = null;
 
   constructor(private opts: GameServerOptions) {
     this.log = opts.log ?? (() => {});
@@ -169,10 +175,11 @@ export class GameServer {
     this.combat = new Combat(this.world, {
       damagePlayer: (v, d, by, head, from, w) => this.damagePlayer(v, d, by, head, from, w),
       damageBoat: (b, d, by) => this.damageBoat(b, d, by),
-      emit: (ev, x, z) => this.events.push({ ev, x, z }),
+      emit: (ev, x, z) => { this.events.push({ ev, x, z }); this.pirates?.onEvent(ev, x, z); }, // [bots] hearing
     });
     this.world.onFire = (p, cmd, ev) => this.combat.fire(p, cmd, ev);
     for (const spot of lootProvider().lootSpots()) { const c = makeContainer(this.nextContId++, spot, this.rng); this.containers.set(c.id, c); }
+    if (opts.pirates) this.pirates = new PirateDirector(this, opts.pirates === true ? {} : opts.pirates); // [bots]
   }
 
   get playerCount(): number { let n = 0; for (const c of this.clients.values()) if (!c.npc) n++; return n; }
@@ -211,12 +218,13 @@ export class GameServer {
   /** One fixed sim tick. */
   step(): void {
     const w = this.world;
+    this.pirates?.step(); // [bots]
     for (const c of this.clients.values()) {
       const p = w.players.get(c.pid); if (!p) continue;
       this.syncReserves(c, p);
       if (c.npc) {
         const cmd = c.npc.brain(p, this);
-        this.applyOne(c, p, { ...cmd, seq: c.lastSeq + 1, tick: w.tick });
+        if (cmd) this.applyOne(c, p, { ...cmd, seq: c.lastSeq + 1, tick: w.tick }); // [bots] null = sleeping
         continue;
       }
       c.credit = Math.min(CREDIT_CAP, c.credit + 1);
@@ -412,6 +420,7 @@ export class GameServer {
     this.sendS(s, { t: 'welcome', v: PROTOCOL_VERSION, id: pid, tick: this.world.tick, home: profile.home, seaState, profile: view, token: profile.token!, resumed: false });
     this.broadcastRoster(); this.sendLoot(c); this.pushInv(c);
     if (dbg?.dummy) this.addDummy(pid, dbg.dummy);
+    if (dbg?.patrol && typeof dbg.patrol === 'number') this.pirates?.debugPatrol(pid, Math.max(40, Math.min(300, dbg.patrol))); // [bots]
     this.log(`join #${pid} ${name} (${profile.id}) home=${profile.home}`);
   }
 
@@ -490,10 +499,10 @@ export class GameServer {
   }
 
   /** Add an NPC (bots, target dummies). Returns its player id. */
-  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = []): number {
+  addNpc(name: string, x: number, z: number, face: number, brain: NpcBrain, kit: string[] = [], opts: { role?: string; noRespawn?: boolean } = {}): number {
     const pid = this.nextPlayerId++;
     const c = this.newClient(pid, name, null);
-    c.npc = { brain, spawn: [x, 0, z], kit };
+    c.npc = { brain, spawn: [x, 0, z], kit, ...opts };
     const p = createPlayer(pid, x, z, face);
     c.npc.spawn[1] = p.y;
     this.world.players.set(pid, p); this.clients.set(pid, c);
@@ -514,6 +523,24 @@ export class GameServer {
     const x = wp[0] + Math.sin(yaw) * dist, z = wp[2] + Math.cos(yaw) * dist;
     let k = 0;
     return this.addNpc('Target', x, z, yaw + Math.PI, (q) => ({ mx: Math.sin(++k * 0.02) > 0 ? 0.6 : -0.6, mz: 0, yaw: q.face, pitch: 0, btn: 0 }), ['vest_scrap']);
+  }
+
+  // ───────────────────────── [bots] hooks for server/src/ai ─────────────────────────
+  /** Remove an NPC outright (pirates do not respawn individually). */
+  removeNpc(pid: number): void {
+    const c = this.clients.get(pid); if (!c?.npc) return;
+    this.world.removePlayer(pid); this.clients.delete(pid);
+    this.pirates?.onNpcRemoved(pid);
+    this.broadcastRoster();
+  }
+  isNpc(pid: number): boolean { return !!this.clients.get(pid)?.npc; }
+  /** Broadcast a world event (shouts) to players within interest range of (x, z). */
+  emitEvent(ev: GameEvent, x: number, z: number): void { this.events.push({ ev, x, z }); }
+  /** An ownerless boat with an empty hold (pirate patrols). */
+  spawnBoat(type: BoatType, x: number, z: number, yaw: number): BoatState {
+    const b = createBoat(this.nextBoatId++, type, x, z, yaw, this.world.time);
+    this.world.boats.set(b.id, b); this.holds.set(b.id, makeSlots(BOATS[type].hold));
+    return b;
   }
 
   private onSessionClose(s: Session): void {
@@ -548,6 +575,7 @@ export class GameServer {
   // ───────────────────────── combat outcomes ─────────────────────────
   private damagePlayer(victim: number, raw: number, by: number, head: boolean, from: Vec3, weapon: string): void {
     const w = this.world; const p = w.players.get(victim); if (!p || p.hp <= 0) return;
+    if (this.pirates?.friendly(victim, by)) return; // [bots] no pirate-on-pirate damage
     const dmg = Math.max(1, Math.round(raw * Combat.armorScale(p, head)));
     p.hp = Math.max(0, p.hp - dmg);
     const vc = this.clients.get(victim); const kill = p.hp <= 0;
@@ -555,6 +583,7 @@ export class GameServer {
     const ev: GameEvent = { e: 'hit', tgt: victim, by, dmg, head, kill, from: [Math.round(from[0] * 10) / 10, Math.round(from[1] * 10) / 10, Math.round(from[2] * 10) / 10], boat: false };
     this.clients.get(by)?.priv.push(ev);
     if (vc && by !== victim) vc.priv.push(ev);
+    this.pirates?.onDamage(victim, by, from); // [bots]
     if (kill) this.kill(victim, by, weapon);
   }
 
@@ -586,6 +615,7 @@ export class GameServer {
       if (g > -0.4) { p.y = g; p.mode = 'ground'; } else { p.y = -PLAYER.swimFloat; p.mode = 'swim'; }
     }
     const wp = playerWorldPos(p, w.boats);
+    if (c.npc) this.pirates?.onKilled(pid); // [bots] tier extras into the bag before it drops
     this.dropAll(c, p, `${c.name}'s body`);
     p.vx = p.vy = p.vz = 0; p.rel = 0; p.use = 0; p.useId = '';
     c.deadUntil = w.tick + RESPAWN_S * SIM_HZ; c.open = null; c.action = null; c.invDirty = true;
@@ -610,6 +640,7 @@ export class GameServer {
   private respawn(c: Client): void {
     c.deadUntil = 0;
     const w = this.world;
+    if (c.npc?.noRespawn) { this.removeNpc(c.pid); return; } // [bots]
     if (c.npc) {
       w.removePlayer(c.pid);
       const p = createPlayer(c.pid, c.npc.spawn[0], c.npc.spawn[2], 0); w.players.set(c.pid, p);
@@ -867,7 +898,7 @@ export class GameServer {
 
   // ───────────────────────── broadcast ─────────────────────────
   private broadcastRoster(): void {
-    const players = [...this.clients.values()].map((c) => ({ id: c.pid, name: c.name }));
+    const players = [...this.clients.values()].map((c) => ({ id: c.pid, name: c.name, ...(c.npc?.role ? { bot: c.npc.role } : {}) })); // [bots] role
     for (const c of this.clients.values()) this.send(c, { t: 'roster', players });
   }
   private sendLoot(c: Client): void { this.send(c, { t: 'loot', list: this.lootViews() }); }

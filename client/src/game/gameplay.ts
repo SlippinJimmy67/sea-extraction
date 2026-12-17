@@ -56,6 +56,8 @@ export interface GameplayHooks {
   /** World position of the local player's feet (render). */
   myPos: THREE.Vector3;
   waveT(): number;
+  /** [bots] Pirate callouts. */
+  shout?(e: Extract<GameEvent, { e: 'shout' }>): void;
 }
 
 export class Gameplay {
@@ -376,6 +378,7 @@ export class Gameplay {
       }
       case 'pickup': audio.play('sfx_pickup', { vol: 0.6 }); return;
       case 'reload': return;
+      case 'shout': this.hooks.shout?.(e); return; // [bots]
     }
   }
   private lastShotKey = ''; private frame = 0;

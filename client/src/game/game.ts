@@ -25,6 +25,7 @@ import type { Hud } from '../ui/hud';
 import { Gameplay } from './gameplay';
 import { canUseHands } from '@shared/sim/weapons';
 import { weaponOf } from '@shared/items';
+import { PirateFx, pirateAvatarKey, pirateLabel, stylePirate } from './pirates'; // [bots]
 
 
 export interface GameOptions {
@@ -46,7 +47,7 @@ export interface GameOptions {
 }
 
 interface RenderBoat { state: BoatState; view: BoatView; pose: Pose; }
-interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; }
+interface RenderPlayer { avatar: Avatar; tag: HTMLDivElement | null; mode: string; boat: number; local: boolean; bot?: string; }
 
 const tmp3: Vec3 = [0, 0, 0];
 const gd: [number, number, number] = [0, 0, 0];
@@ -74,6 +75,9 @@ export class Game {
   private fpsAcc = 0; private fpsN = 0; private fps = 0;
   readonly gameplay: Gameplay;
   private remoteStates = new Map<number, PlayerState>();
+  /** [bots] Pirate looks, callouts, scope glints. */
+  readonly pirates: PirateFx;
+  private clock = 0;
 
   constructor(private o: GameOptions) {
     this.net = new NetClient(o.transport, o.name, o.token, { debug: o.debug, reconnect: o.reconnect, onToken: o.onToken, timeout: o.transport.kind === 'ws' });
@@ -82,6 +86,7 @@ export class Game {
     this.tagLayer = document.createElement('div');
     this.tagLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
     o.hud.root.appendChild(this.tagLayer);
+    this.pirates = new PirateFx(o.hud.root); o.scene.add(this.pirates.root); // [bots]
     const self = this;
     this.gameplay = new Gameplay(this.net, this.rig, o.camera, o.scene, o.hud.root.parentElement ?? o.hud.root, o.hud, o.input, {
       avatar: (id) => this.players.get(id)?.avatar ?? null,
@@ -89,6 +94,7 @@ export class Game {
       remotePlayers: () => this.remoteStates.values(),
       myPos: this.myPos,
       waveT: () => this.displayT,
+      shout: (e) => this.pirates.shout(e, this.net.botRoles.get(e.id), this.players.get(e.id)?.avatar.object3d.position ?? null, this.myPos, this.net.myId), // [bots]
     });
     this.net.onFirstSnapshot = () => {
       const me = this.net.predictor?.me;
@@ -104,6 +110,7 @@ export class Game {
 
   dispose(): void {
     this.gameplay.dispose();
+    this.pirates.dispose(); // [bots]
     this.net.close();
     for (const b of this.boats.values()) b.view.dispose();
     for (const p of this.players.values()) { p.avatar.dispose(); p.tag?.remove(); }
@@ -115,6 +122,7 @@ export class Game {
     const net = this.net;
     input.tick?.(dt);
     net.update();
+    this.clock += dt; this.pirates.update(dt); // [bots]
     this.gameplay.tickFrame();
     const [ldx, ldy] = input.takeLook();
     const alive = (net.predictor?.me?.hp ?? 1) > 0;
@@ -282,8 +290,10 @@ export class Game {
 
   private placePlayer(id: number, p: PlayerState, platform: Pose | null, local: boolean, dt: number): void {
     let rp = this.players.get(id);
+    const bot = local ? undefined : this.net.botRoles.get(id); // [bots]
+    if (rp && rp.bot !== bot) { rp.avatar.dispose(); rp.tag?.remove(); this.players.delete(id); rp = undefined; }
     if (!rp) {
-      const avatar = createAvatar(id, local ? 'char_player' : undefined);
+      const avatar = createAvatar(id, local ? 'char_player' : bot ? pirateAvatarKey(bot) : undefined);
       this.root.add(avatar.object3d);
       let tag: HTMLDivElement | null = null;
       if (!local) {
@@ -291,7 +301,7 @@ export class Game {
         tag.style.cssText = "position:absolute;transform:translate(-50%,-100%);font:600 14px 'Barlow Condensed',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#ece6d6;text-shadow:0 1px 3px rgba(0,0,0,.8);white-space:nowrap;";
         this.tagLayer.appendChild(tag);
       }
-      const nrp: RenderPlayer = { avatar, tag, mode: p.mode, boat: p.boat, local };
+      const nrp: RenderPlayer = { avatar, tag, mode: p.mode, boat: p.boat, local, bot };
       avatar.onFootstep = () => this.footstep(nrp);
       rp = nrp; this.players.set(id, rp);
     }
@@ -327,16 +337,23 @@ export class Game {
       y: p.boat ? obj.position.y : p.y, onBoat: !!p.boat,
     });
     rp.avatar.update(dt);
+    if (bot) { // [bots] pirate gear + scope glint
+      stylePirate(obj, bot, this.clock);
+      v1.copy(obj.position); v1.y += p.crouch ? 1.15 : 1.6;
+      this.pirates.glint(id, bot, p, v1, platform ? platform.yaw : 0, this.o.camera);
+    }
     if (rp.tag) {
       v1.copy(obj.position); v1.y += 2.15;
       const d = v1.distanceTo(this.o.camera.position);
       v1.project(this.o.camera);
-      const vis = v1.z < 1 && d < 80 && Math.abs(v1.x) < 1.1 && Math.abs(v1.y) < 1.1 && p.hp > 0;
+      let vis = v1.z < 1 && d < 80 && Math.abs(v1.x) < 1.1 && Math.abs(v1.y) < 1.1 && p.hp > 0;
+      if (bot && vis) { v2.copy(obj.position); v2.y += 1.3; vis = this.pirates.aimedAt(this.o.camera, v2); } // [bots] pirates: only when aimed at
       rp.tag.style.display = vis ? 'block' : 'none';
       if (vis) {
         rp.tag.style.left = `${(v1.x * 0.5 + 0.5) * 100}%`; rp.tag.style.top = `${(-v1.y * 0.5 + 0.5) * 100}%`;
         rp.tag.style.opacity = String(Math.max(0.25, 1 - d / 80));
-        rp.tag.textContent = this.net.roster.get(id) ?? `#${id}`;
+        rp.tag.textContent = bot ? pirateLabel(bot) : this.net.roster.get(id) ?? `#${id}`;
+        if (bot) rp.tag.style.color = '#e0806a';
       }
     }
   }

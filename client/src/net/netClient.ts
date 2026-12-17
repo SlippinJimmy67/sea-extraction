@@ -38,6 +38,8 @@ export class NetClient {
   home = '';
   profile: ProfileView | null = null;
   roster = new Map<number, string>();
+  /** [bots] Pirate role per NPC id (from the roster). */
+  botRoles = new Map<number, string>();
   predictor: Predictor | null = null;
   readonly snaps = new SnapshotBuffer();
   rtt = 0;
@@ -146,6 +148,7 @@ export class NetClient {
         break;
       case 'roster':
         this.roster = new Map(m.players.map((p: RosterEntry) => [p.id, p.name]));
+        this.botRoles = new Map(m.players.filter((p: RosterEntry) => p.bot).map((p: RosterEntry) => [p.id, p.bot!])); // [bots]
         break;
       case 'pong':
         this.rtt = Math.max(0, this.now() - m.c);

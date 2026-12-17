@@ -41,6 +41,8 @@ export interface DebugJoin {
   lootAt?: string;
   /** Stand at this world pose [x, y (feet, snapped to the floor below), z, yaw] instead of the dock spawn. */
   at?: number[];
+  /** [bots] A pirate patrol boat appears this many metres away, hunting you. */
+  patrol?: number;
 }
 
 /** Inventory location. eq: 0 primary, 1 secondary, 2 melee, 3 armor, 4 helmet. ext: the open container/hold/stash. */
@@ -60,7 +62,7 @@ export type ClientMsg =
   | { t: 'spong'; n: number }
   | { t: 'inv'; op: InvOp };
 
-export interface RosterEntry { id: number; name: string; }
+export interface RosterEntry { id: number; name: string; /** [bots] Pirate role (deckhand | gunner | marksman | captain) for NPC pirates. */ bot?: string; }
 export interface ProfileView { id: string; name: string; home: string; stash: ItemStack[]; boats: BoatType[]; }
 
 export type ExtKind = 'cont' | 'sack' | 'hold' | 'stash';
@@ -84,7 +86,9 @@ export type GameEvent =
   | { e: 'proj'; pid: number; id: number; w: string; o: number[]; v: number[] }
   | { e: 'projEnd'; pid: number; h: number[]; k: HitKind; s: HitSurface; n: number[] }
   | { e: 'reveal'; rarity: string }
-  | { e: 'pickup'; id: string };
+  | { e: 'pickup'; id: string }
+  /** [bots] Pirate callout (k = kind: spot / hear / flank / reload / hurt / lost / giveup / hail / boatGiveup / charge / cover / stolen). */
+  | { e: 'shout'; id: number; k: string; t: string };
 
 export interface ActionView { kind: 'unload' | 'search'; p: number; }
 export interface TripSummary { items: ItemStack[]; value: number; stashValue: number; }
