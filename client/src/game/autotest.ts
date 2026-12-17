@@ -153,7 +153,7 @@ export function autotestPlan(name: string, boat: BoatType | null, game: () => Ga
     };
     case 'skiff': return { // the same upgraded skiff seen from the dock (plating, twin outboard, crates, jerrycans)
       debug: { prog: 'dockyard' },
-      steps: [{ dur: 1.0 }, { dur: 0.8, look: [-900, 200] }, { dur: 0.6 }],
+      steps: [{ dur: 1.0 }, { dur: 0.8, look: [-1250, 260] }, { dur: 0.6 }],
     };
     case 'raid': return { // raider on an online owner's plot: horn + grace (3 s in this preset), then hold E at the vault (bar)
       debug: { prog: 'raid' },

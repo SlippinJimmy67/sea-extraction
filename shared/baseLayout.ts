@@ -75,7 +75,7 @@ export function baseLayout(home: string): BaseLayout | null {
   const vault: PartPiece = { x: h.stash[0], y: h.stash[1], z: h.stash[2], yaw: yawOf(1, 0) };
   const bench: Station = { x: h.bench[0], y: h.bench[1], z: h.bench[2], yaw: h.bench[3] };
   // Dockyard board on the dock (dinghy side edge, shore half), radio board by the shack.
-  const dy = at(31, 18 + 1.55, h.dockEnd[1]); dy.yaw = yawOf(0, -s);
+  const dy = at(27.5, 18 + 1.55, h.dockEnd[1]); dy.yaw = yawOf(0, -s); // shore side of the net pile (x 31), clear of the spawn (x 36.5)
   const rd = at(-9.6, 1.6); rd.yaw = yawOf(1, 0.2 * s);
   const layout: BaseLayout = {
     home, cx: isl.x, cz: isl.z, walls, gate, tower, vault, bench, dockyard: dy, radio: rd,
