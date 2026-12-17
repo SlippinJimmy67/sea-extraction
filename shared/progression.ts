@@ -128,7 +128,7 @@ const k = (...p: [string, number][]): ItemStack[] => p.map(([id, n]) => ({ id, n
 /** Dockyard purchase path: raft (free) → skiff → (reinforced skiff via upgrades) → runner or trawler → tug. */
 export const BOAT_OFFERS: Record<Exclude<BoatType, 'raft'>, BoatOffer> = {
   skiff: { type: 'skiff', cost: k(['scrap', 20], ['plank', 12], ['engine_parts', 1]), needs: 'Driftwood Raft' },
-  runner: { type: 'runner', cost: k(['scrap', 50], ['engine_parts', 8], ['motor_kit', 1], ['electronics', 5], ['brass', 4]), needs: 'Reinforced Skiff · Brass bench' },
+  runner: { type: 'runner', cost: k(['scrap', 70], ['engine_parts', 16], ['motor_kit', 1], ['electronics', 10], ['brass', 8]), needs: 'Reinforced Skiff · Brass bench' },
   trawler: { type: 'trawler', cost: k(['plank', 40], ['scrap', 30], ['engine_parts', 3], ['cloth', 10]), needs: 'Reinforced Skiff · Brass bench' },
   tug: { type: 'tug', cost: k(['scrap', 60], ['engine_parts', 6], ['motor_kit', 2], ['brass', 6], ['rig_alloy', 2]), needs: 'Runner or Trawler · Rig-alloy bench' },
 };
