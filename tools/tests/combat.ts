@@ -1,0 +1,203 @@
+/**
+ * Combat: lag-compensated hits at 150 ms RTT (vs. no compensation), headshots, terrain blocking, hull damage,
+ * misfire rate, death → loot sack + respawn.
+ */
+import { Harness, openAll } from './_harness';
+import { BTN, SIM_DT, type PlayerState } from '../../shared/sim/types';
+import { INTERP_DELAY } from '../../client/src/net/netClient';
+import { aimRay, stepWeapon } from '../../shared/sim/weapons';
+import { playerWorldPos, createPlayer } from '../../shared/sim/player';
+import { traceRay, playerHitbox } from '../../shared/sim/hitscan';
+import { sampleHeight } from '../../shared/world';
+import { ITEMS } from '../../shared/items';
+import { RESPAWN_S } from '../../server/src/game';
+import { check, finish } from './_util';
+import type { Vec3 } from '../../shared/sim/math';
+
+console.log('combat');
+const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0];
+
+/** Find a spot `dist` m from the shooter with ground, dry feet and a clear line of sight. */
+function findRange(h: Harness, me: PlayerState, dist: number): { x: number; z: number; yaw: number } | null {
+  const wp = playerWorldPos(me, h.server.world.boats);
+  for (let k = 0; k < 64; k++) {
+    const a = me.face + Math.PI + (k % 2 ? 1 : -1) * Math.floor(k / 2) * 0.2;
+    const x = wp[0] + Math.sin(a) * dist, z = wp[2] + Math.cos(a) * dist;
+    const g = sampleHeight(x, z); if (g < 0.6 || Math.abs(g - wp[1]) > 3) continue;
+    const t = createPlayer(999, x, z);
+    const box = playerHitbox(t, h.server.world.boats);
+    const ox = wp[0], oy = wp[1] + 1.8, oz = wp[2];
+    const dx = box.bx - ox, dy = box.by - 0.3 - oy, dz = box.bz - oz; const L = Math.hypot(dx, dy, dz);
+    // Clear LOS along the whole strafe line too (±5 m sideways).
+    let clear = true;
+    for (const s of [-5, -2.5, 0, 2.5, 5]) {
+      const sx = x + Math.cos(a) * s, sz = z - Math.sin(a) * s;
+      if (Math.abs(sampleHeight(sx, sz) - g) > 1.2) { clear = false; break; }
+      const ddx = sx - ox, ddz = sz - oz, ddy = g + 1.0 - oy; const LL = Math.hypot(ddx, ddy, ddz);
+      const hit = traceRay(ox, oy, oz, ddx / LL, ddy / LL, ddz / LL, LL, { players: [], boats: [], waveT: 0 }, { noPlayers: true });
+      if (hit.kind !== 'none') { clear = false; break; }
+    }
+    if (clear && L > 0) return { x, z, yaw: Math.atan2(wp[0] - x, wp[2] - z) };
+  }
+  return null;
+}
+
+function lagRun(useVt: boolean): { shots: number; hits: number } {
+  const h = new Harness({ seed: 3 });
+  const s = h.client('shooter', { kit: ['rifle'] }, 9); // 150 ms RTT
+  openAll(); h.run(30);
+  const me0 = h.server.world.players.get(s.client.myId)!;
+  const spot = findRange(h, me0, 22);
+  if (!spot) { console.log('  (no clear range found)'); return { shots: 0, hits: 0 }; }
+  let k = 0;
+  const npc = h.server.addNpc('Target', spot.x, spot.z, spot.yaw, () => ({ mx: Math.floor(++k / 45) % 2 ? 1 : -1, mz: 0, yaw: spot.yaw, pitch: 0, btn: 0 }));
+  h.run(60);
+  let shots = 0, hits = 0;
+  s.client.predictor!.onLocalFire = (_p, _c, ev) => { if (ev.kind === 'shot') shots++; };
+  for (let i = 0; i < 60 * 45; i++) {
+    const c = s.client; const pred = c.predictor!; const me = pred.me!;
+    const renderT = c.serverTime() - INTERP_DELAY;
+    const tgt = c.snaps.sample(renderT).players.get(npc);
+    let yaw = me.yaw, pitch = 0;
+    if (tgt) {
+      const box = playerHitbox(tgt, pred.world.boats);
+      const cx = (box.ax + box.bx) / 2, cy = (box.ay + box.by) / 2, cz = (box.az + box.bz) / 2;
+      for (let it = 0; it < 3; it++) {
+        const q = { ...me, yaw, pitch, aim: true } as PlayerState; aimRay(q, pred.world.boats, O, D);
+        yaw = Math.atan2(cx - O[0], cz - O[2]); pitch = Math.atan2(cy - O[1], Math.hypot(cx - O[0], cz - O[2]));
+      }
+    }
+    const fire = i % 80 === 40 && i > 120 ? BTN.FIRE : 0;
+    c.pushCmd({ mx: 0, mz: 0, yaw, pitch, btn: BTN.AIM | fire | (me.mags[0] === 0 && i % 80 === 0 ? BTN.RELOAD : 0), slot: 0, ...(useVt ? { vt: renderT / SIM_DT } : {}) });
+    c.flush(); c.update();
+    h.step();
+    for (const e of c.takeEvents()) if (e.e === 'hit' && e.tgt === npc && e.by === c.myId) hits++;
+    const np = h.server.world.players.get(npc); if (np) np.hp = 100; // immortal target
+  }
+  return { shots, hits };
+}
+
+{
+  const a = lagRun(true);
+  check(a.shots >= 20 && a.hits / a.shots >= 0.9, `150 ms RTT, strafing target at 22 m, lag compensated: ${a.hits}/${a.shots} hits`);
+  const b = lagRun(false);
+  check(b.hits / Math.max(1, b.shots) < a.hits / Math.max(1, a.shots) - 0.3, `without the view time (no rewind) the same aim mostly misses: ${b.hits}/${b.shots}`);
+}
+
+// ---- Headshot, armor, terrain blocking ----
+{
+  const h = new Harness({ seed: 4 });
+  const s = h.client('marksman', { kit: ['revolver'] }, 0);
+  openAll(); h.run(30);
+  const me = h.server.world.players.get(s.client.myId)!;
+  const spot = findRange(h, me, 12)!;
+  const npc = h.server.addNpc('Target', spot.x, spot.z, spot.yaw, (q) => ({ mx: 0, mz: 0, yaw: q.face, pitch: 0, btn: 0 }));
+  h.run(30);
+  const dmgs: { dmg: number; head: boolean }[] = [];
+  const aimAt = (part: 'head' | 'body') => {
+    const pred = s.client.predictor!; const m = pred.me!; const tgt = h.server.world.players.get(npc)!;
+    const box = playerHitbox(tgt, h.server.world.boats);
+    const [tx, ty, tz] = part === 'head' ? [box.hx, box.hy, box.hz] : [(box.ax + box.bx) / 2, (box.ay + box.by) / 2, (box.az + box.bz) / 2];
+    let yaw = m.yaw, pitch = 0;
+    for (let it = 0; it < 3; it++) { aimRay({ ...m, yaw, pitch, aim: true }, pred.world.boats, O, D); yaw = Math.atan2(tx - O[0], tz - O[2]); pitch = Math.atan2(ty - O[1], Math.hypot(tx - O[0], tz - O[2])); }
+    return { yaw, pitch };
+  };
+  for (const part of ['body', 'head', 'body', 'head'] as const) {
+    for (let i = 0; i < 40; i++) {
+      const { yaw, pitch } = aimAt(part);
+      s.client.pushCmd({ mx: 0, mz: 0, yaw, pitch, btn: BTN.AIM | (i === 35 ? BTN.FIRE : 0), slot: 1, vt: s.client.serverTime() / SIM_DT - 6 }); s.client.flush(); h.step();
+      for (const e of s.client.takeEvents()) if (e.e === 'hit' && e.tgt === npc) dmgs.push({ dmg: e.dmg, head: e.head });
+      h.server.world.players.get(npc)!.hp = 100;
+    }
+  }
+  const heads = dmgs.filter((d) => d.head), bodies = dmgs.filter((d) => !d.head);
+  check(heads.length === 2 && bodies.length === 2, `2 head + 2 body hits registered (${heads.length}/${bodies.length})`);
+  if (heads.length && bodies.length) check(Math.abs(heads[0].dmg / bodies[0].dmg - ITEMS.revolver.weapon!.headMul) < 0.15, `headshot multiplier ×${(heads[0].dmg / bodies[0].dmg).toFixed(2)} (dmg ${heads[0].dmg} vs ${bodies[0].dmg})`);
+
+  // Terrain: a ray straight through The Hollow hits the island, not the target behind it.
+  const far = createPlayer(77, 300, 0); far.y = 0.5;
+  const box = playerHitbox(far, new Map());
+  const ox = -300, oy = 8, oz = 0; const dx = box.bx - ox, dy = (box.by - 0.4) - oy, dz = box.bz - oz; const L = Math.hypot(dx, dy, dz);
+  const hit = traceRay(ox, oy, oz, dx / L, dy / L, dz / L, L + 5, { players: [{ id: 77, box }], boats: [], waveT: 0 });
+  check(hit.kind === 'terrain', `shot across The Hollow is stopped by terrain (${hit.kind} at ${hit.t.toFixed(0)} m, surface ${hit.surface})`);
+}
+
+// ---- Hull damage + boat sinking spill ----
+{
+  const h = new Harness({ seed: 5 });
+  const s = h.client('raider', { kit: ['smg'], start: 'deck', boat: 'skiff' }, 0);
+  const v = h.client('victim', { start: 'deck', boat: 'raft' }, 0);
+  openAll(); h.run(30);
+  const w = h.server.world;
+  const me = w.players.get(s.client.myId)!; const vb = [...w.boats.values()].find((b) => b.owner === v.client.myId)!;
+  // Park the victim's raft 15 m off the shooter's port side; put loot in its hold.
+  const sb = w.boats.get(me.boat)!;
+  vb.x = sb.x + Math.sin(sb.yaw + Math.PI / 2) * 15; vb.z = sb.z + Math.cos(sb.yaw + Math.PI / 2) * 15; vb.vx = vb.vz = 0;
+  const hold = h.server.holds.get(vb.id)!; hold[0] = { id: 'brass', n: 5 };
+  // Empty the raft: the victim jumps into the water.
+  const vp = w.players.get(v.client.myId)!; vp.boat = 0; vp.x = vb.x + 30; vp.z = vb.z; vp.y = -1.2; vp.mode = 'swim';
+  const hull0 = vb.hull; let hullHits = 0;
+  for (let i = 0; i < 60 * 25 && w.boats.has(vb.id); i++) {
+    const pred = s.client.predictor!; const m = pred.me!; const tb = w.boats.get(vb.id);
+    let yaw = m.yaw, pitch = 0;
+    if (tb) for (let it = 0; it < 3; it++) { aimRay({ ...m, yaw, pitch, aim: true }, pred.world.boats, O, D); yaw = Math.atan2(tb.x - O[0], tb.z - O[2]); pitch = Math.atan2(tb.y + 0.1 - O[1], Math.hypot(tb.x - O[0], tb.z - O[2])); }
+    s.client.pushCmd({ mx: 0, mz: 0, yaw: yaw - (pred.world.boats.get(m.boat)?.yaw ?? 0), pitch, btn: BTN.AIM | BTN.FIRE | (m.mags[0] === 0 ? BTN.RELOAD : 0), slot: 0, vt: s.client.serverTime() / SIM_DT });
+    s.client.flush(); h.step();
+    for (const e of s.client.takeEvents()) if (e.e === 'hit' && e.boat && e.tgt === vb.id) hullHits++;
+    const inv = h.server.clientInventory(s.client.myId)!; if (inv.count('ammo_pistol') < 10) inv.bag[11] = { id: 'ammo_pistol', n: 60 };
+  }
+  check(hullHits > 5, `SMG fire chipped the raft's hull (${hullHits} hull hits, hull ${hull0} → ${w.boats.get(vb.id)?.hull ?? 0})`);
+  check(!w.boats.has(vb.id), 'raft sank at 0 hull');
+  const spill = [...h.server.containers.values()].find((k) => k.kind === 'sack' && k.name === 'Spilled cargo');
+  check(!!spill && spill.items.some((x) => x?.id === 'brass'), 'cargo hold spilled into a floating sack');
+}
+
+// ---- Misfire rate (cheap guns are unreliable) ----
+{
+  const p = createPlayer(5, 0, 0); p.eq = ['', 'pipe_pistol', '']; p.slot = 1; p.mags[1] = 4; p.res = { ammo_pistol: 1e6 };
+  let shots = 0, misfires = 0;
+  for (let i = 0; i < 60 * 600; i++) {
+    const ev = stepWeapon(p, { seq: i, mx: 0, mz: 0, yaw: 0, pitch: 0, btn: i % 2 ? BTN.FIRE : 0, slot: 1 }, i % 2 ? BTN.FIRE : 0);
+    p.btn = i % 2 ? BTN.FIRE : 0;
+    if (ev?.kind === 'shot') shots++; if (ev?.kind === 'misfire') misfires++;
+    if (p.mags[1] === 0 && p.rel === 0) p.mags[1] = 4;
+  }
+  const rate = misfires / (shots + misfires);
+  check(rate > 0.05 && rate < 0.12, `pipe pistol misfires ${(rate * 100).toFixed(1)}% of trigger pulls (≈ 1/12)`);
+}
+
+// ---- Death drops a sack with everything; respawn at the homestead ----
+{
+  const h = new Harness({ seed: 6 });
+  const a = h.client('killer', { kit: ['shotgun'] }, 0);
+  const b = h.client('dies', { kit: ['smg', 'revolver', 'vest_scrap', 'medkit'] }, 0);
+  openAll(); h.run(30);
+  const w = h.server.world;
+  const victim = w.players.get(b.client.myId)!; const killer = w.players.get(a.client.myId)!;
+  const carried = h.server.clientInventory(victim.id)!.all().map((s) => s.id).sort();
+  // Teleport the victim 4 m in front of the killer.
+  const kp = playerWorldPos(killer, w.boats);
+  victim.x = kp[0] + Math.sin(killer.face) * 4; victim.z = kp[2] + Math.cos(killer.face) * 4; victim.y = sampleHeight(victim.x, victim.z);
+  h.run(10);
+  let died = false; let deathAt = 0;
+  for (let i = 0; i < 60 * 6 && !died; i++) {
+    const pred = a.client.predictor!; const m = pred.me!; const vt = w.players.get(victim.id)!;
+    const box = playerHitbox(vt, w.boats); const tx = (box.ax + box.bx) / 2, ty = (box.ay + box.by) / 2, tz = (box.az + box.bz) / 2;
+    let yaw = m.yaw, pitch = 0;
+    for (let it = 0; it < 3; it++) { aimRay({ ...m, yaw, pitch, aim: true }, pred.world.boats, O, D); yaw = Math.atan2(tx - O[0], tz - O[2]); pitch = Math.atan2(ty - O[1], Math.hypot(tx - O[0], tz - O[2])); }
+    a.client.pushCmd({ mx: 0, mz: 0, yaw, pitch, btn: BTN.AIM | (i % 20 === 10 ? BTN.FIRE : 0), slot: 0, vt: a.client.serverTime() / SIM_DT });
+    a.client.flush(); h.step();
+    if (w.players.get(victim.id)!.hp <= 0) { died = true; deathAt = h.tick; }
+  }
+  check(died, 'coachgun killed the victim at 4 m');
+  const sack = [...h.server.containers.values()].find((k) => k.kind === 'sack' && k.name === "dies's body");
+  const dropped = sack ? sack.items.filter((s): s is NonNullable<typeof s> => !!s).map((s) => s.id).sort() : [];
+  check(!!sack && JSON.stringify(dropped) === JSON.stringify(carried), `death sack holds everything carried (${dropped.join(', ')})`);
+  check(h.server.clientInventory(victim.id)!.isEmpty(), 'victim inventory emptied');
+  h.run(RESPAWN_S * 60 + 5 - (h.tick - deathAt));
+  const rp = w.players.get(victim.id)!;
+  check(rp.hp === 100 && rp.eq.every((e) => e === ''), `respawned after ${RESPAWN_S} s with full health and nothing equipped`);
+  check((h.server.profileOf(victim.id)?.stash ?? []).some((s) => s.id === 'pipe_pistol'), 'stash holds a spare pipe pistol to gear up');
+}
+finish('combat');
+process.exit(process.exitCode ?? 0);

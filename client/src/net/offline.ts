@@ -10,7 +10,16 @@ class LocalStore implements PlayerStore {
     } catch { /* private mode etc. */ }
     return this.mem.get(id) ?? null;
   }
+  findByToken(token: string): Profile | null {
+    for (const p of this.mem.values()) if (p.token === token) return structuredClone(p);
+    try {
+      const id = localStorage.getItem(`saltwake.tok.${token}`);
+      if (id) return this.load(id);
+    } catch { /* ignore */ }
+    return null;
+  }
   save(p: Profile): void {
+    try { if (p.token) localStorage.setItem(`saltwake.tok.${p.token}`, p.id); } catch { /* ignore */ }
     this.mem.set(p.id, structuredClone(p));
     try { localStorage.setItem(`saltwake.profile.${p.id}`, JSON.stringify(p)); } catch { /* ignore */ }
   }

@@ -76,17 +76,44 @@ class AudioSystem {
   }
 
   /** One-shot sample, positional when pos is given. */
-  play(key: AssetKey, opts: { pos?: { x: number; y: number; z: number }; vol?: number; rate?: number; ref?: number } = {}): void {
+  play(key: AssetKey, opts: { pos?: { x: number; y: number; z: number }; vol?: number; rate?: number; ref?: number; maxDist?: number; delay?: number } = {}): void {
     if (!this.ctx || !this.master || this.ctx.state !== 'running') return;
     const b = this.buf(key); if (!b) return;
-    if (opts.pos) { const d = Math.hypot(opts.pos.x - this.camPos.x, opts.pos.y - this.camPos.y, opts.pos.z - this.camPos.z); if (d > 120) return; }
+    let d = 0;
+    if (opts.pos) { d = Math.hypot(opts.pos.x - this.camPos.x, opts.pos.y - this.camPos.y, opts.pos.z - this.camPos.z); if (d > (opts.maxDist ?? 120)) return; }
     const src = this.ctx.createBufferSource(); src.buffer = b; src.playbackRate.value = opts.rate ?? 1;
     const g = this.ctx.createGain(); g.gain.value = opts.vol ?? 1;
-    src.connect(g);
-    if (opts.pos) { const p = this.panner(opts.pos.x, opts.pos.y, opts.pos.z, opts.ref ?? 3); g.connect(p); p.connect(this.master); }
+    let head: AudioNode = src;
+    // Distant sounds lose their highs (gunfire across the water: a dull thump, the way you find a fight).
+    if (d > 60) { const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(500, 9000 - d * 22); src.connect(lp); head = lp; }
+    head.connect(g);
+    if (opts.pos) { const p = this.panner(opts.pos.x, opts.pos.y, opts.pos.z, opts.ref ?? 3, Math.max(140, opts.maxDist ?? 140)); g.connect(p); p.connect(this.master); }
     else g.connect(this.master);
-    src.start();
+    src.start(this.ctx.currentTime + (opts.delay ?? 0));
   }
+
+  /** Gunshot: positional, audible far away (low-passed with distance, delayed by the speed of sound). */
+  shot(key: AssetKey, pos: { x: number; y: number; z: number }, local: boolean): void {
+    const d = Math.hypot(pos.x - this.camPos.x, pos.y - this.camPos.y, pos.z - this.camPos.z);
+    if (local) this.play(key, { vol: 0.9, rate: 0.96 + Math.random() * 0.08 });
+    else this.play(key, { pos, vol: 1.3, ref: 10, maxDist: 900, rate: 0.95 + Math.random() * 0.1, delay: Math.min(1.5, d / 343) });
+  }
+
+  /** Supersonic crack of a bullet passing close by (synthesised: a filtered noise snap). */
+  crack(intensity = 1): void {
+    if (!this.ctx || !this.master || this.ctx.state !== 'running') return;
+    const ctx = this.ctx; const n = Math.floor(ctx.sampleRate * 0.06);
+    const b = ctx.createBuffer(1, n, ctx.sampleRate); const d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * 0.12));
+    const src = ctx.createBufferSource(); src.buffer = b;
+    const bp = ctx.createBiquadFilter(); bp.type = 'highpass'; bp.frequency.value = 1800;
+    const g = ctx.createGain(); g.gain.value = 0.55 * intensity;
+    const pan = ctx.createStereoPanner(); pan.pan.value = (Math.random() - 0.5) * 1.2;
+    src.connect(bp); bp.connect(g); g.connect(pan); pan.connect(this.master); src.start();
+  }
+
+  /** Preload combat sounds (call once a game starts). */
+  warmCombat(keys: AssetKey[]): void { for (const k of keys) this.buf(k); }
 
   ui(kind: 'click' | 'hover'): void { this.play(kind === 'click' ? 'sfx_ui_click' : 'sfx_ui_hover', { vol: kind === 'click' ? 0.6 : 0.25 }); }
 

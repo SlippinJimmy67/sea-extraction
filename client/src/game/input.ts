@@ -14,6 +14,12 @@ export interface InputSource {
   readonly active: boolean;
   /** Advance internal clock (scripts). */
   tick?(dt: number): void;
+  /** Selected hotbar slot (0..3) or undefined = keep. */
+  slot?(): number | undefined;
+  /** UI keys (Tab, F1, Escape while a panel is open): handled by the game, not sent to the sim. */
+  onUiKey?: ((code: string) => void) | null;
+  /** While a UI panel is open the mouse is free and gameplay input is suppressed. */
+  uiOpen?: boolean;
   dispose(): void;
 }
 
@@ -23,6 +29,9 @@ export class KeyboardMouseInput implements InputSource {
   private pulses = 0;
   private crouchToggle = false;
   private aim = false; private fire = false;
+  private selSlot: number | undefined = undefined;
+  onUiKey: ((code: string) => void) | null = null;
+  uiOpen = false;
   locked = false;
   /** Allow input without pointer lock (e.g. touchpads / debugging). */
   allowUnlocked = false;
@@ -35,8 +44,12 @@ export class KeyboardMouseInput implements InputSource {
     };
     on('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (e.code === 'Tab' || e.code === 'F1' || (this.uiOpen && (e.code === 'Escape' || e.code === 'KeyE'))) {
+        e.preventDefault(); if (!e.repeat) this.onUiKey?.(e.code); return;
+      }
       if (!this.active) return;
       if (e.repeat) return;
+      if (/^Digit[1-4]$/.test(e.code)) this.selSlot = +e.code.slice(5) - 1;
       this.keys.add(e.code);
       if (e.code === 'KeyE') this.pulses |= BTN.INTERACT;
       if (e.code === 'Space') { this.pulses |= BTN.JUMP; e.preventDefault(); }
@@ -53,6 +66,10 @@ export class KeyboardMouseInput implements InputSource {
     });
     on('mouseup', (e) => { if (e.button === 2) this.aim = false; if (e.button === 0) this.fire = false; });
     on('contextmenu', (e) => e.preventDefault());
+    on('wheel', (e) => {
+      if (!this.active) return;
+      const cur = this.selSlot ?? 1; this.selSlot = (cur + (e.deltaY > 0 ? 1 : 3)) % 4;
+    });
     const plc = () => {
       this.locked = document.pointerLockElement === this.canvas;
       if (!this.locked) { this.keys.clear(); this.aim = this.fire = false; }
@@ -61,7 +78,10 @@ export class KeyboardMouseInput implements InputSource {
     document.addEventListener('pointerlockchange', plc); this.off.push(() => document.removeEventListener('pointerlockchange', plc));
   }
 
-  get active(): boolean { return this.locked || this.allowUnlocked; }
+  get active(): boolean { return (this.locked || this.allowUnlocked) && !this.uiOpen; }
+  slot(): number | undefined { return this.selSlot; }
+  /** Sync the selection with the authoritative state (e.g. after respawn). */
+  setSlot(s: number): void { this.selSlot = s; }
 
   requestLock(): void {
     const el = this.canvas as HTMLElement & { requestPointerLock(o?: unknown): Promise<void> | void };
@@ -94,7 +114,13 @@ export class KeyboardMouseInput implements InputSource {
 }
 
 /** A timeline step for scripted input. `look` is pixels per second. */
-export interface ScriptStep { dur: number; mx?: number; mz?: number; btn?: number; tap?: number; look?: [number, number]; }
+export interface ScriptStep {
+  dur: number; mx?: number; mz?: number; btn?: number; tap?: number; look?: [number, number]; slot?: number;
+  /** Run once when the step starts (open UI, inventory ops...). */
+  run?: () => void;
+  /** Run every frame while the step is active (e.g. keep aiming at a target). */
+  each?: () => void;
+}
 
 /** Plays a fixed input timeline (in sim time) for headless screenshots/tests. */
 export class ScriptedInput implements InputSource {
@@ -109,11 +135,17 @@ export class ScriptedInput implements InputSource {
     this.t += dt; this.stepT += dt;
     const s = this.cur();
     if (s.look) { this.lookAcc[0] += s.look[0] * dt; this.lookAcc[1] += s.look[1] * dt; }
+    if (this.ran !== this.idx) { this.ran = this.idx; s.run?.(); }
+    s.each?.();
     if (this.stepT >= s.dur) {
       this.stepT = 0; this.idx++;
       if (this.idx >= this.steps.length) { this.done = true; this.idx = this.steps.length - 1; this.onDone(); }
     }
   }
+  private ran = -1;
+  private lastSlot: number | undefined;
+  slot(): number | undefined { const s = this.cur().slot; if (s !== undefined) this.lastSlot = s; return this.lastSlot; }
+  onUiKey: ((code: string) => void) | null = null;
   move() { const s = this.cur(); return { mx: s.mx ?? 0, mz: s.mz ?? 0 }; }
   buttons(): number { const s = this.cur(); let b = s.btn ?? 0; if (s.tap && this.tapped !== this.idx) b |= s.tap; return b; }
   consumePulses(): void { if (this.cur().tap) this.tapped = this.idx; }

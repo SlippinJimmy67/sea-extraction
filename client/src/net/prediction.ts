@@ -8,6 +8,8 @@
  */
 import { SimWorld } from '@shared/sim/world';
 import type { BoatState, InputCmd, PlayerState } from '@shared/sim/types';
+import { clonePlayer } from '@shared/sim/player';
+import type { FireEvent } from '@shared/sim/weapons';
 
 export interface SnapForPrediction { tick: number; ack: number; you: PlayerState | null; boats: BoatState[]; }
 
@@ -30,7 +32,13 @@ export class Predictor {
   corrections = 0;
   replayed = 0;
 
-  constructor(readonly myId: number) {}
+  /** Fires for fresh local commands only (never for replays): cosmetic muzzle flash / sound / recoil. */
+  onLocalFire: ((p: PlayerState, cmd: InputCmd, ev: FireEvent) => void) | null = null;
+  private fresh = false;
+
+  constructor(readonly myId: number) {
+    this.world.onFire = (p, cmd, ev) => { if (this.fresh && this.onLocalFire) this.onLocalFire(p, cmd, ev); };
+  }
 
   /** Id of the boat we are driving (predicted), or 0. */
   get drivenBoat(): number {
@@ -47,18 +55,19 @@ export class Predictor {
   /** Apply a freshly generated local command (also queue it for sending by the caller). */
   applyLocal(cmd: InputCmd): void {
     if (!this.me) return;
-    this.prevMe = { ...this.me };
+    this.prevMe = clonePlayer(this.me);
     const db = this.drivenBoat ? this.world.boats.get(this.drivenBoat) : undefined;
     this.prevBoat = db ? { ...db, seats: [...db.seats] } : null;
     this.pending.push(cmd);
     if (this.pending.length > 240) this.pending.shift();
-    this.stepOne(cmd);
+    this.fresh = true;
+    try { this.stepOne(cmd); } finally { this.fresh = false; }
   }
 
   /** Reconcile with an authoritative snapshot. */
   reconcile(s: SnapForPrediction): void {
     if (!s.you) return;
-    const old = this.me ? { ...this.me } : null;
+    const old = this.me ? clonePlayer(this.me) : null;
     const oldDriven = this.drivenBoat;
     const oldB = oldDriven ? this.world.boats.get(oldDriven) : undefined;
     const oldBoat = oldB ? { ...oldB } : null;
@@ -66,7 +75,7 @@ export class Predictor {
     this.world.tick = s.tick;
     this.world.boats.clear();
     for (const b of s.boats) this.world.boats.set(b.id, { ...b, seats: [...b.seats] });
-    this.me = { ...s.you };
+    this.me = clonePlayer(s.you);
     this.world.players.clear();
     this.world.players.set(this.me.id, this.me);
     this.pending = this.pending.filter((c) => c.seq > s.ack);
@@ -83,8 +92,8 @@ export class Predictor {
       if (err < 4) {
         this.meOffset.x += ex; this.meOffset.y += ey; this.meOffset.z += ez;
         if (this.prevMe && this.prevMe.boat === me.boat) { this.prevMe.x -= ex; this.prevMe.y -= ey; this.prevMe.z -= ez; }
-      } else { this.meOffset = zero(); this.prevMe = { ...me }; }
-    } else { this.meOffset = zero(); this.prevMe = { ...me }; this.lastCorrection = 0; }
+      } else { this.meOffset = zero(); this.prevMe = clonePlayer(me); }
+    } else { this.meOffset = zero(); this.prevMe = clonePlayer(me); this.lastCorrection = 0; }
 
     const driven = this.drivenBoat;
     const nb = driven ? this.world.boats.get(driven) : undefined;

@@ -10,7 +10,8 @@
  */
 import * as THREE from 'three';
 import { loadAsset, type LoadedModel } from '../assets/loader';
-import type { AssetKey } from '../assets/manifest';
+import { MANIFEST, type AssetKey, type WeaponMeta } from '../assets/manifest';
+import { weaponOf } from '@shared/items';
 import type { PlayerMode } from '@shared/sim/types';
 import { PlaceholderAvatar, AVATAR_STYLES, type AvatarState } from './avatar';
 
@@ -24,6 +25,11 @@ export interface AvatarPose {
   /** Look pitch (rad, + up). */
   pitch: number;
   seat?: SeatPose;
+  /** Item id of the weapon in hand ('' = holstered / meds). */
+  weapon?: string;
+  dead?: boolean;
+  /** Upper-body action overlay. */
+  act?: 'reload' | 'heal' | null;
 }
 export interface Avatar {
   readonly object3d: THREE.Object3D;
@@ -31,6 +37,12 @@ export interface Avatar {
   update(dt: number): void;
   /** Called on each foot plant while walking/running (0 = left, 1 = right). */
   onFootstep: ((foot: number) => void) | null;
+  /** World position of the held weapon's muzzle (false if no weapon is shown). */
+  muzzleWorld(out: THREE.Vector3): boolean;
+  /** Procedural recoil kick of the held weapon (0..1). */
+  kick(amount: number): void;
+  /** Fade the character (ADS: keep it from blocking the view). */
+  setOpacity(a: number): void;
   dispose(): void;
 }
 
@@ -82,7 +94,6 @@ class CharacterAvatar implements Avatar {
   private holder = new THREE.Group();
   private placeholder: PlaceholderAvatar | null;
   private model: LoadedModel | null = null;
-  private weapon: THREE.Object3D | null = null;
   private mixer: THREE.AnimationMixer | null = null;
   private actions = new Map<string, THREE.AnimationAction>();
   private base = '';
@@ -96,15 +107,23 @@ class CharacterAvatar implements Avatar {
   private stepPhase = 0;
   private calib: Calib | null = null;
   private disposed = false;
+  private hand: THREE.Object3D | null = null;
+  private weaponId = '';
+  private weapons = new Map<string, { obj: THREE.Object3D; muzzle: THREE.Object3D | null; support: THREE.Object3D | null; meta: WeaponMeta | null } | null>();
+  private kickT = 0;
+  private overlay: THREE.AnimationAction | null = null;
+  private overlayName = '';
+  private opacity = 1;
+  private bones: { ua: THREE.Object3D; la: THREE.Object3D; h: THREE.Object3D } | null = null;
 
   constructor(id: number, key: AssetKey) {
     this.object3d.add(this.holder);
     this.placeholder = new PlaceholderAvatar(AVATAR_STYLES[id % AVATAR_STYLES.length]);
     this.holder.add(this.placeholder.object3d);
-    Promise.all([loadAsset(key), loadAsset('wpn_pipe_pistol')]).then(([m, w]) => this.attach(m, w.root), (e) => console.warn('[avatar] load failed', key, e));
+    loadAsset(key).then((m) => this.attach(m), (e) => console.warn('[avatar] load failed', key, e));
   }
 
-  private attach(m: LoadedModel, weapon: THREE.Object3D): void {
+  private attach(m: LoadedModel): void {
     if (this.disposed) return;
     this.model = m;
     this.calib = calibs.get(m.key) ?? calibrate(m);
@@ -112,11 +131,12 @@ class CharacterAvatar implements Avatar {
     this.placeholder?.dispose(); this.placeholder = null;
     this.holder.add(m.root);
     this.mixer = new THREE.AnimationMixer(m.root);
-    const hand = m.root.getObjectByName('hand_r');
-    if (hand) {
-      weapon.position.copy(this.calib.gripPos); weapon.quaternion.copy(this.calib.gripQuat); weapon.scale.setScalar(this.calib.gripScale);
-      hand.add(weapon); this.weapon = weapon;
-    }
+    this.hand = m.root.getObjectByName('hand_r') ?? null;
+    const ua = m.root.getObjectByName('upperarm_l'), la = m.root.getObjectByName('lowerarm_l'), h = m.root.getObjectByName('hand_l');
+    if (ua && la && h) this.bones = { ua, la, h };
+    m.root.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { const mat = mm.material as THREE.Material; mm.material = mat.clone(); } });
+    const wid = this.weaponId; this.weaponId = '\u0000'; this.showWeapon(wid);
+    if (this.opacity < 1) { const a = this.opacity; this.opacity = 1; this.setOpacity(a); }
     const up = upperBones(m.root);
     for (const name of ['aimDown', 'aim', 'aimUp']) {
       const c = m.clip(name); if (!c) continue;
@@ -152,7 +172,9 @@ class CharacterAvatar implements Avatar {
     return a;
   }
 
-  setPose(p: AvatarPose): void { this.pose = p; this.placeholder?.setState(legacyState(p)); this.placeholder?.setMoveSpeed(p.speed); this.placeholder?.setAimPitch(p.pitch); this.placeholder?.setCrouch(p.crouch); }
+  setPose(p: AvatarPose): void {
+    if ((p.weapon ?? '') !== this.weaponId) this.showWeapon(p.weapon ?? '');
+    this.pose = p; this.placeholder?.setState(legacyState(p)); this.placeholder?.setMoveSpeed(p.speed); this.placeholder?.setAimPitch(p.pitch); this.placeholder?.setCrouch(p.crouch); }
 
   update(dt: number): void {
     const p = this.pose;
@@ -171,10 +193,14 @@ class CharacterAvatar implements Avatar {
     if (this.placeholder) { this.placeholder.update(dt); return; }
     if (!this.mixer || !this.model) return;
 
-    const aiming = p.aim && (p.mode === 'ground' || p.mode === 'air') && !p.crouch;
+    const longGun = !!weaponOf(this.weaponId)?.twoHanded;
+    const armed = !!this.weaponId && weaponOf(this.weaponId)?.cls !== 'melee';
+    const aiming = !p.dead && armed && (p.aim || longGun) && (p.mode === 'ground' || p.mode === 'air') && !p.crouch && !p.act;
     let timeScale = 1;
     let name: string; let part: 'lower' | undefined; let fade = 0.2; let once = false; let startAt = 0;
-    if (p.mode === 'seat') {
+    if (p.dead) {
+      name = 'death'; once = true; fade = 0.15;
+    } else if (p.mode === 'seat') {
       name = p.seat === 'drive' ? 'drive' : p.seat === 'sit' ? 'sit' : p.seat === 'helm' ? 'railIdle' : 'idle';
       fade = 0.25;
       const off = this.calib?.pelvis[name];
@@ -194,6 +220,7 @@ class CharacterAvatar implements Avatar {
     else if (p.speed < 5.4) { name = 'run'; timeScale = clamp(p.speed / CLIP_SPEED.run, 0.7, 1.5); }
     else { name = 'sprint'; timeScale = clamp(p.speed / CLIP_SPEED.sprint, 0.8, 1.4); }
     if (aiming && name !== 'aimIdle' && p.mode === 'ground') part = 'lower';
+    if (aiming && !p.aim && name === 'aimIdle') { name = 'idle'; part = 'lower'; } // long gun at low ready: legs idle, arms hold it
     const a = this.setBase(name, part, fade, once, startAt);
     if (a) a.timeScale = timeScale;
 
@@ -202,7 +229,20 @@ class CharacterAvatar implements Avatar {
     const up = clamp(p.pitch / 0.75, 0, 1), down = clamp(-p.pitch / 0.75, 0, 1);
     const ws = [down, 1 - up - down, up];
     this.aimActs.forEach((act, i) => act.setEffectiveWeight(this.aimW * ws[i]));
-    if (this.weapon) this.weapon.visible = p.mode !== 'swim' && p.mode !== 'seat';
+    const wv = this.weapons.get(this.weaponId);
+    if (wv) wv.obj.visible = p.mode !== 'swim' && p.mode !== 'seat' && !p.dead && p.act !== 'heal';
+    // Low ready for long guns when not aiming: aim pose pitched down.
+    if (aiming && !p.aim) { const dn = 0.55; this.aimActs.forEach((act, i) => act.setEffectiveWeight(this.aimW * [dn, 1 - dn, 0][i])); }
+    // Upper-body overlays: reload / bandage.
+    const ov = p.dead ? '' : p.act === 'reload' ? 'reload' : p.act === 'heal' ? 'consume' : '';
+    if (ov !== this.overlayName) {
+      this.overlay?.fadeOut(0.15); this.overlay = null; this.overlayName = ov;
+      if (ov && this.model) {
+        const c = this.model.clip(ov);
+        if (c && this.mixer) { const a = this.mixer.clipAction(subClip(c, 'upper', upperBones(this.model.root))); a.reset(); a.setLoop(THREE.LoopRepeat, Infinity); a.setEffectiveWeight(1); a.fadeIn(0.15); a.play(); this.overlay = a; }
+      }
+    }
+    if (this.overlay) this.aimActs.forEach((act) => act.setEffectiveWeight(0));
 
     // Footsteps: two plants per locomotion cycle.
     if (a && /^(walk|run|sprint|crouchWalk)/.test(this.base) && p.mode === 'ground') {
@@ -212,6 +252,55 @@ class CharacterAvatar implements Avatar {
       this.stepPhase = ph;
     }
     this.mixer.update(dt);
+    // Procedural recoil on the weapon, then left hand onto the foregrip for long guns.
+    this.kickT = Math.max(0, this.kickT - dt * 7);
+    if (wv && this.calib) {
+      wv.obj.position.copy(this.calib.gripPos);
+      wv.obj.quaternion.copy(this.calib.gripQuat);
+      if (this.kickT > 0) { const k = this.kickT * this.kickT; wv.obj.rotateX(-0.22 * k); wv.obj.translateZ(-0.05 * k); }
+      if (wv.obj.visible && longGun && wv.support && this.bones && !this.overlay) {
+        this.model!.root.updateMatrixWorld(true);
+        solveTwoBone(this.bones.ua, this.bones.la, this.bones.h, wv.support.getWorldPosition(ikT));
+      }
+    }
+  }
+
+  private showWeapon(id: string): void {
+    if (id === this.weaponId) return;
+    const prev = this.weapons.get(this.weaponId); if (prev) prev.obj.removeFromParent();
+    this.weaponId = id;
+    if (!id || !this.hand || !this.calib) return;
+    const have = this.weapons.get(id);
+    if (have) { this.hand.add(have.obj); return; }
+    if (have === null) return; // loading
+    const key = weaponOf(id)?.model as AssetKey | undefined; if (!key || !MANIFEST[key]) return;
+    this.weapons.set(id, null);
+    loadAsset(key).then((w) => {
+      if (this.disposed) return;
+      const meta = (MANIFEST[key].meta?.type === 'weapon' ? MANIFEST[key].meta : null) as WeaponMeta | null;
+      const obj = w.root; obj.scale.setScalar(this.calib!.gripScale);
+      const muzzle = w.markers.muzzle ?? null; const support = w.markers.support ?? null;
+      this.weapons.set(id, { obj, muzzle, support, meta });
+      if (this.weaponId === id && this.hand) this.hand.add(obj);
+    }, (e) => console.warn('[avatar] weapon load failed', key, e));
+  }
+
+  muzzleWorld(out: THREE.Vector3): boolean {
+    const wv = this.weapons.get(this.weaponId);
+    if (!wv || !wv.obj.visible || !wv.obj.parent) return false;
+    if (wv.muzzle) { wv.muzzle.getWorldPosition(out); return true; }
+    if (wv.meta) { out.set(wv.meta.muzzle[0], wv.meta.muzzle[1], wv.meta.muzzle[2]); wv.obj.localToWorld(out); return true; }
+    return false;
+  }
+  kick(amount: number): void { this.kickT = Math.min(1, this.kickT + amount); }
+  setOpacity(a: number): void {
+    if (Math.abs(a - this.opacity) < 0.01) return;
+    this.opacity = a;
+    this.model?.root.traverse((o) => {
+      const m = o as THREE.Mesh; if (!m.isMesh) return;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      mat.transparent = a < 0.999; mat.opacity = a; mat.depthWrite = a > 0.6;
+    });
   }
 
   dispose(): void {
@@ -231,6 +320,36 @@ function legacyState(p: AvatarPose): AvatarState {
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+
+const ikT = new THREE.Vector3(), ikA = new THREE.Vector3(), ikB = new THREE.Vector3(), ikC = new THREE.Vector3(), ikB2 = new THREE.Vector3();
+const ikQ = new THREE.Quaternion(), ikQ2 = new THREE.Quaternion(), ikV1 = new THREE.Vector3(), ikV2 = new THREE.Vector3();
+/** Rotate `bone` (world space) so its child at `from` points toward `to`. */
+function aimBone(bone: THREE.Object3D, pivot: THREE.Vector3, from: THREE.Vector3, to: THREE.Vector3): void {
+  ikV1.subVectors(from, pivot).normalize(); ikV2.subVectors(to, pivot).normalize();
+  if (ikV1.lengthSq() < 1e-8 || ikV2.lengthSq() < 1e-8) return;
+  ikQ.setFromUnitVectors(ikV1, ikV2);
+  bone.getWorldQuaternion(ikQ2); ikQ2.premultiply(ikQ);
+  const parentQ = bone.parent!.getWorldQuaternion(new THREE.Quaternion()).invert();
+  bone.quaternion.copy(parentQ.multiply(ikQ2));
+  bone.updateMatrixWorld(true);
+}
+/** Analytic two-bone IK (upper arm, forearm, hand) keeping the current bend plane. */
+function solveTwoBone(ua: THREE.Object3D, la: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3): void {
+  ua.getWorldPosition(ikA); la.getWorldPosition(ikB); hand.getWorldPosition(ikC);
+  const l1 = ikA.distanceTo(ikB), l2 = ikB.distanceTo(ikC);
+  const toT = ikV1.subVectors(target, ikA); let d = toT.length(); if (d < 1e-4) return;
+  if (d > l1 + l2 + 0.12) return; // out of reach: leave the animated arm alone
+  d = Math.min(d, l1 + l2 - 1e-3);
+  const dir = toT.clone().normalize();
+  const pole = ikV2.subVectors(ikB, ikA); pole.addScaledVector(dir, -pole.dot(dir));
+  if (pole.lengthSq() < 1e-8) pole.set(0, -1, 0);
+  pole.normalize();
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d); const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  ikB2.copy(ikA).addScaledVector(dir, a).addScaledVector(pole, h);
+  aimBone(ua, ikA, ikB.clone(), ikB2);
+  la.getWorldPosition(ikB); hand.getWorldPosition(ikC);
+  aimBone(la, ikB, ikC.clone(), target);
+}
 
 /**
  * Pose the model in the level aim clip and measure (a) where the grip must sit in hand_r space so the pistol's

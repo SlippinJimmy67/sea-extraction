@@ -26,6 +26,8 @@ export const PLAYER = {
   swimEnter: 1.2, swimExit: 1.0, swimEnterWet: 1.0, swimFloat: 1.2,
   turnRate: 11,
   hp: 100,
+  /** Walk speed while bandaging / using a medkit. */
+  useWalk: 1.8,
 } as const;
 
 /** Read-only view of the world the player step needs. */
@@ -37,7 +39,13 @@ export function createPlayer(id: number, x: number, z: number, face = 0): Player
   return {
     id, x, y: sampleHeight(x, z), z, vx: 0, vy: 0, vz: 0, face, yaw: face, pitch: 0,
     mode: 'ground', boat: 0, seat: -1, crouch: false, sprint: false, aim: false, btn: 0, coyote: 0, hp: PLAYER.hp,
+    slot: 1, eq: ['', '', ''], mags: [0, 0, 0], res: {}, cool: 0, rel: 0, swap: 0, use: 0, useId: '', shots: 0, bloom: 0, armor: '', helmet: '',
   };
+}
+
+/** Deep-enough copy of a player state (arrays / reserve map are not shared). */
+export function clonePlayer(p: PlayerState): PlayerState {
+  return { ...p, eq: [...p.eq], mags: [...p.mags], res: { ...p.res } };
 }
 
 const tmp: Vec3 = [0, 0, 0];
@@ -60,6 +68,7 @@ function moveHorizontal(p: PlayerState, cmd: InputCmd, speedMul: number): void {
   if (p.mode === 'swim') { speed = p.sprint ? PLAYER.swimSprint : PLAYER.swim; accel = PLAYER.swimAccel; }
   else {
     speed = p.crouch ? PLAYER.crouch : p.aim ? PLAYER.aimWalk : p.sprint && mz > 0.3 ? PLAYER.sprint : PLAYER.walk;
+    if (p.use > 0) speed = Math.min(speed, PLAYER.useWalk);
     accel = p.mode === 'air' ? PLAYER.airAccel : (mx !== 0 || mz !== 0) ? PLAYER.groundAccel : PLAYER.groundDecel;
   }
   speed *= speedMul;
@@ -293,7 +302,7 @@ export function stepPlayer(world: PlayerWorld, p: PlayerState, cmd: InputCmd, t:
   if (p.hp <= 0) return;
   p.aim = (cmd.btn & BTN.AIM) !== 0 && p.mode !== 'swim';
   p.crouch = (cmd.btn & BTN.CROUCH) !== 0 && (p.mode === 'ground' || p.mode === 'air');
-  p.sprint = (cmd.btn & BTN.SPRINT) !== 0 && !p.aim && !p.crouch;
+  p.sprint = (cmd.btn & BTN.SPRINT) !== 0 && !p.aim && !p.crouch && p.use <= 0;
   if (edge & BTN.INTERACT) interact(p);
 
   const b = p.boat ? world.boats.get(p.boat) : undefined;

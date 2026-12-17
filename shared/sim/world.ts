@@ -11,6 +11,7 @@ import { SIM_DT, type BoatState, type InputCmd, type PlayerState } from './types
 import { stepPlayer, detachFromBoat } from './player';
 import { stepBoat, collideBoats } from './boat';
 import { doInteract, leaveSeat } from './interact';
+import { stepWeapon, type FireEvent } from './weapons';
 
 export class SimWorld {
   tick = 0;
@@ -20,11 +21,16 @@ export class SimWorld {
   get time(): number { return this.tick * SIM_DT; }
 
   private interactHook = (p: PlayerState) => doInteract(this, p);
+  /** Called when a player's weapon fires / clicks / swings (server: hit trace; client: cosmetic effects). */
+  onFire: ((p: PlayerState, cmd: InputCmd, ev: FireEvent) => void) | null = null;
 
-  /** Apply one input command to a player (phase 1). */
+  /** Apply one input command to a player (phase 1): movement, then the weapon state machine. */
   applyCmd(p: PlayerState, cmd: InputCmd): void {
     const tick = typeof cmd.tick === 'number' && Number.isFinite(cmd.tick) ? Math.max(this.tick - 120, Math.min(this.tick + 120, cmd.tick)) : this.tick;
+    const prevBtn = p.btn;
     stepPlayer(this, p, cmd, tick * SIM_DT, this.interactHook);
+    const ev = stepWeapon(p, cmd, cmd.btn & ~prevBtn);
+    if (ev && this.onFire) this.onFire(p, cmd, ev);
   }
 
   /** Step boats (phase 2+3) and advance the clock. `only` restricts stepping (client prediction). */
