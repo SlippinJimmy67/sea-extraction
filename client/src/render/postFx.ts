@@ -11,6 +11,7 @@ import {
   BloomEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect, SMAAEffect, SMAAPreset,
 } from 'postprocessing';
 import { SKY_GLSL, type AtmosphereUniforms } from './sky';
+import { perf } from './perf'; // perf6
 
 export type Quality = 'low' | 'medium' | 'high';
 
@@ -141,6 +142,10 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0, stencilBuffer: true });
   const renderPass = new RenderPass(scene, camera);
   renderPass.clearPass.stencil = true; // the hull water masks must not accumulate across frames
+  { // perf6: GPU probes: scene pass (includes the shadow map render), then everything after it counts as post
+    const orig = renderPass.render.bind(renderPass);
+    renderPass.render = (...a: Parameters<typeof orig>) => { perf.begin('scene'); orig(...a); perf.end('scene'); perf.begin('post'); };
+  }
   const atmosphere = new AtmosphereEffect(atmo);
   const atmoPass = new EffectPass(camera, atmosphere);
   const bloom = new BloomEffect({ mipmapBlur: true, luminanceThreshold: 1.1, luminanceSmoothing: 0.35, intensity: 0.55, radius: 0.72, levels: 7 });
@@ -178,7 +183,7 @@ export function createPostFx(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
       const far = pc.far ?? 6000; const rim = Math.min(far * 0.92, 20000);
       (U.get('uFarFade')!.value as THREE.Vector2).set(rim * 0.45, rim * 0.97);
     },
-    render(dt) { composer.render(dt); },
+    render(dt) { composer.render(dt); perf.end('post'); }, // perf6
     resize(w, h) { composer.setSize(w, h); },
   };
   fx.setQuality(quality);

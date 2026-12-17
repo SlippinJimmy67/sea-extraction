@@ -33,6 +33,7 @@ import { LoadingScreen } from './ui/loading';
 import { preload } from './assets/loader';
 import { CRITICAL_ASSETS } from './game/assetsCritical';
 import { audio } from './audio/audio';
+import { PerfHost, BENCH } from './render/perfHost'; // perf6
 let reverbZone: 'open' | 'interior' | 'cave' = 'open';
 import { BOAT_TYPES, type BoatType } from '@shared/boats';
 import type { DebugJoin } from '@shared/protocol';
@@ -83,7 +84,7 @@ let menuCam = true;
 
 const autotest = params.get('autotest');
 const boatParam = params.get('boat') as BoatType | null;
-const debugCam = params.get('debugcam') === '1';
+const debugCam = params.get('debugcam') === '1' || BENCH; // perf6: ?bench=1 drives a detached camera
 const offline = params.get('offline') === '1';
 const serverUrl = params.get('server');
 
@@ -136,7 +137,7 @@ function startGame(transport: Transport, debug?: DebugJoin, scripted?: ScriptedI
   const server = transport.kind === 'ws' ? transport.label : 'local';
   game = new Game({
     scene, camera, env, transport, name: settings.name, token: autotest ? '' : loadToken(server), debug, input, hud, debugCam,
-    onReady: () => { if (!scripted) markReady(); },
+    onReady: () => { if (!scripted) markReady(); if (BENCH) void world.ready.then(() => setTimeout(() => perfHost.startBench(), 1000)); }, // perf6
     reconnect: transport.kind === 'ws' ? () => new WsTransport(transport.label) : undefined,
     onToken: autotest ? undefined : (t) => saveToken(server, t),
   });
@@ -192,13 +193,13 @@ function enterMode(): void {
       startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), plan.debug, script);
     }
   } else if (gameParams) {
-    const debug: DebugJoin = {
+    const debug: DebugJoin = BENCH ? { boat: 'skiff', start: 'sea', patrol: 90 } : { // perf6: bench scene
       boat: boatParam && BOAT_TYPES.includes(boatParam) ? boatParam : undefined,
       start: (params.get('start') as DebugJoin['start']) ?? undefined,
       near: params.get('near') ?? undefined,
     };
     startGame(serverUrl ? new WsTransport(serverUrl) : new LoopbackTransport(getOfflineServer(), num('lag', 0)), debug);
-    if (debugCam) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
+    if (debugCam && !BENCH) { setupOrbit(); if (!hasCamPose) controls!.target.set(0, 10, 0); }
   } else {
     menu.show(true); audio.setMusic('menu'); // polish5
   }
@@ -215,9 +216,12 @@ boot().then(enterMode, (e) => { console.error('[boot] failed', e); enterMode(); 
 // ---- Frame loop ----
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); env.resize(innerWidth, innerHeight); });
 const timer = new THREE.Timer();
+// perf6: frame timing, ?perf=1 / F3 overlay, ?bench=1
+const perfHost = new PerfHost({ renderer, scene, env, world, camera, game: () => game, preset: () => env.quality, scale: () => 1, gpuName: () => '' });
 let elapsed = 0;
 let firstFrame = true;
 renderer.setAnimationLoop((now) => {
+  perfHost.frameStart(now); // perf6
   timer.update(now); const dt = Math.min(timer.getDelta(), 0.1); elapsed += dt;
   if (game) {
     game.update(dt);
@@ -233,6 +237,7 @@ renderer.setAnimationLoop((now) => {
   }
   controls?.update();
   avatarLab?.update(dt);
+  perfHost.beforeEnv(dt); // perf6
   const t = game ? game.waveTime : elapsed;
   env.update(dt, t, camera); world.update(dt, camera); env.setCave(world.caveFactor); // cave4
   { const cf = world.caveFactor; const z = cf > 0.6 ? 'cave' : cf > 0.25 ? 'interior' : 'open'; if (z !== reverbZone) { reverbZone = z; audio.setReverbZone(z); } }
@@ -243,6 +248,7 @@ renderer.setAnimationLoop((now) => {
     console.info('[frame stats]', JSON.stringify({ calls: r.calls, tris: r.triangles, cave: world.caveStats(), caveK: +world.caveFactor.toFixed(2), cam: camera.position.toArray().map((v) => +v.toFixed(1)) }));
   }
   audio.update(dt, camera, game);
+  perfHost.frameEnd(dt); // perf6
   if (firstFrame && booted) {
     firstFrame = false;
     if (!game && !autotest) markReady(); // menu / environment-only views / loading screen shot

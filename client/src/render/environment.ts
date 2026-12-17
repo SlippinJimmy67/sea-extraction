@@ -15,6 +15,7 @@ import { bakeWaterDepth } from './waterDepth';
 import { createWakeSystem } from './waterWakes';
 import { makeFoamTexture, makeRippleNormalTexture } from './waterTextures';
 import { createPostFx, type Quality } from './postFx';
+import { perf } from './perf'; // perf6
 
 export type { Quality } from './postFx';
 
@@ -153,6 +154,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   }, preset().ocean);
   scene.add(ocean.mesh); scene.add(wakes.spray);
   ocean.setShadowLight(sun);
+  ocean.mesh.onBeforeRender = () => perf.begin('ocean'); ocean.mesh.onAfterRender = () => perf.end('ocean'); // perf6
 
   let currentCam: THREE.Camera | null = null;
   const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, quality);
@@ -306,7 +308,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
         env.addWake(b.x + b.dx * 4, b.z + b.dz * 4, b.dx, b.dz, demo.speed, demo.width, 8);
       }
       flushWakes(t);
-      wakes.update(realDt, renderer, camera);
+      perf.begin('wakes'); wakes.update(realDt, renderer, camera); perf.end('wakes'); // perf6
       ocean.update(t, camera);
       updateShadowFrustum(camera);
       underwater = camera.position.y < waveHeight(camera.position.x, camera.position.z, t) + 0.05;
