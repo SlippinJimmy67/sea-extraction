@@ -5,6 +5,12 @@
  */
 import { EVENT_COLOR, FLARE, type WorldEventView, type RadioCall } from '@shared/events';
 
+/** vis7: "south-west of The Hollow" -> "SW of The Hollow" (event cards are 292 px wide). */
+const POINTS: Record<string, string> = { 'north': 'N', 'north-east': 'NE', 'east': 'E', 'south-east': 'SE', 'south': 'S', 'south-west': 'SW', 'west': 'W', 'north-west': 'NW' };
+export function shortWhere(w: string): string {
+  return w.replace(/^(north-east|north-west|south-east|south-west|north|south|east|west) of /i, (_m, p: string) => `${POINTS[p.toLowerCase()]} of `);
+}
+
 const CSS = `
 .ev-panel { position: absolute; top: 46px; right: 22px; width: 292px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; transition: top .35s; }
 .ev-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; box-sizing: border-box; width: 100%; align-items: center; column-gap: 9px; padding: 6px 10px 6px 9px; background: var(--panel); border-left: 2px solid var(--c, var(--rust));
@@ -14,6 +20,7 @@ const CSS = `
 .ev-row.flare i, .ev-row.squall i { border-radius: 50%; transform: none; }
 .ev-row b { display: block; font-size: 16px; font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-row small { display: block; font-size: 12px; font-weight: 600; letter-spacing: .14em; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-row > div:nth-child(2) small { white-space: normal; line-height: 1.25; } /* vis7: a long place wraps to a second line, never ellipsized */
 .ev-row .t { text-align: right; font-variant-numeric: tabular-nums; }
 .ev-row .t b { font-size: 18px; } .ev-row .t small { letter-spacing: .1em; }
 .ev-row.urgent .t b { color: #e8a05a; }
@@ -102,7 +109,8 @@ export class EventsPanel {
       }
       const tm = eventTimer(e, t); const d = Math.hypot(e.x - px, e.z - pz);
       const urgent = (e.kind === 'barge' && e.state === 'sinking') || (e.kind === 'buoy' && e.state === 'active' && e.t1 - t < 30);
-      const sub = e.kind === 'flare' ? `${e.who ?? 'Someone'} · ${e.where}` : e.kind === 'drop' && e.state === 'claimed' && e.who !== 'wash' ? `Taken by ${e.who} · ${e.where}` : e.where;
+      const where = shortWhere(e.where); // vis7: compass-point short form on the card ("SW of The Hollow"); radio keeps the long form
+      const sub = e.kind === 'flare' ? `${e.who ?? 'Someone'} · ${where}` : e.kind === 'drop' && e.state === 'claimed' && e.who !== 'wash' ? `Taken by ${e.who} · ${where}` : where;
       const time = !tm ? '' : e.kind === 'flare' ? `${Math.floor(tm[1])} s ago` : mmss(tm[1]);
       set(r.name, e.name); set(r.sub, sub); set(r.time, time); set(r.lab, `${tm ? tm[0] : ''} · ${dist(d)}`);
       r.row.classList.toggle('urgent', urgent); r.row.classList.toggle('dim', e.state === 'claimed' && e.who !== 'wash');
