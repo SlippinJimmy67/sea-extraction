@@ -7,7 +7,7 @@
  *             ?quality=low|medium|high (default medium), ?wakedemo=1 (fake boat circling to show wakes).
  */
 import * as THREE from 'three';
-import { waveHeight } from '@shared/waves';
+import { waveHeight, gerstner } from '@shared/waves';
 import { createAtmosphereUniforms, setAtmosphereForSun, createSkyMesh } from './sky';
 import { createOcean, type OceanQuality } from './ocean';
 import { bakeWaterDepth } from './waterDepth';
@@ -23,8 +23,12 @@ export interface Environment {
   update(dt: number, t: number, camera: THREE.Camera): void;
   render(camera: THREE.Camera): void;
   resize(w: number, h: number): void;
-  /** Register a moving boat for this frame (call every frame per boat). dir need not be normalised. width = hull beam (m). */
-  addWake(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number): void;
+  /**
+   * Register a moving boat for this frame (call every frame per boat). (x,z) = the water particle under the bow
+   * (Lagrangian, i.e. horizontal Gerstner displacement removed), dir need not be normalised, width ≈ 0.75 × beam (m),
+   * length = hull length (m; default ≈ 3.9 × width). The stern wash is laid down where the stern is.
+   */
+  addWake(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number, length?: number): void;
   setQuality(q: Quality): void;
   readonly quality: Quality;
   /** 0..1 fraction of the day (0.25 sunrise, 0.5 noon, 0.75 sunset). */
@@ -88,6 +92,7 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
     rippleNormal: makeRippleNormalTexture(renderer), foam: makeFoamTexture(renderer), envMap: cubeRT.texture,
   }, preset().ocean);
   scene.add(ocean.mesh);
+  ocean.setShadowLight(sun);
 
   let currentCam: THREE.Camera | null = null;
   const post = createPostFx(renderer, scene, new THREE.PerspectiveCamera(), atmo, quality);
@@ -165,6 +170,23 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
   let underwater = false;
   let lastT = 0;
 
+  // Boats are registered during the game update, before env.update() knows this frame's wave time: queue them, then
+  // find the stern's water particle (re-displace the bow, step back one hull length, invert the displacement there).
+  type PendingWake = { x: number; z: number; dx: number; dz: number; speed: number; width: number; length: number };
+  const pending: PendingWake[] = [];
+  const gd: [number, number, number] = [0, 0, 0];
+  function flushWakes(t: number) {
+    for (const w of pending) {
+      const l = Math.hypot(w.dx, w.dz) || 1; const dx = w.dx / l, dz = w.dz / l;
+      gerstner(w.x, w.z, t, gd);
+      const swx = w.x + gd[0] - dx * w.length, swz = w.z + gd[2] - dz * w.length;
+      let sx = swx, sz = swz;
+      for (let i = 0; i < 3; i++) { gerstner(sx, sz, t, gd); sx = swx - gd[0]; sz = swz - gd[2]; }
+      wakes.add(w.x, w.z, dx, dz, w.speed, w.width, w.length, sx, sz);
+    }
+    pending.length = 0;
+  }
+
   const env: Environment = {
     sunDir, sun,
     get quality() { return quality; },
@@ -180,14 +202,16 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
           demoPrewarmed = true;
           const steps = 360; const h = 1 / 30;
           for (let i = steps; i > 0; i--) {
-            const b = demoBoat(t - i * h); wakes.add(b.x + b.dx * 3, b.z + b.dz * 3, b.dx, b.dz, demo.speed, demo.width); wakes.update(h, renderer, camera); wakes.endFrame();
+            const b = demoBoat(t - i * h);
+            wakes.add(b.x + b.dx * 4, b.z + b.dz * 4, b.dx, b.dz, demo.speed, demo.width, 8, b.x - b.dx * 4, b.z - b.dz * 4); wakes.update(h, renderer, camera); wakes.endFrame();
           }
         }
         const b = demoBoat(t);
         const y = waveHeight(b.x, b.z, t);
         demoHull.position.set(b.x, y, b.z); demoHull.rotation.set(0, Math.atan2(b.dx, b.dz), 0);
-        env.addWake(b.x + b.dx * 3, b.z + b.dz * 3, b.dx, b.dz, demo.speed, demo.width);
+        env.addWake(b.x + b.dx * 4, b.z + b.dz * 4, b.dx, b.dz, demo.speed, demo.width, 8);
       }
+      flushWakes(t);
       wakes.update(realDt, renderer, camera);
       ocean.update(t, camera);
       updateShadowFrustum(camera);
@@ -201,7 +225,9 @@ export function createEnvironment(renderer: THREE.WebGLRenderer, scene: THREE.Sc
       wakes.endFrame();
     },
     resize(w, h) { post.resize(w, h); },
-    addWake(x, z, dirX, dirZ, speed, width) { wakes.add(x, z, dirX, dirZ, speed, width); },
+    addWake(x, z, dirX, dirZ, speed, width, length) {
+      if (pending.length < 16) pending.push({ x, z, dx: dirX, dz: dirZ, speed, width, length: length ?? width * 3.9 });
+    },
     setQuality(q) { if (q !== quality) { quality = q; applyQuality(); } },
     setTimeOfDay(v) { tod = THREE.MathUtils.clamp(v, 0, 1); applyTimeOfDay(); },
   };

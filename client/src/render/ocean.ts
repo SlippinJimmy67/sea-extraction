@@ -16,7 +16,7 @@ import { WAVES, GRAVITY, seaState, getShoalGrid, SHOAL_N, SHOAL_CELL, SHOAL_ORIG
 import type { AtmosphereUniforms } from './sky';
 import { SKY_GLSL } from './sky';
 import type { WaterDepthMap } from './waterDepth';
-import { MAX_WAKE_BOATS, type WakeSystem } from './waterWakes';
+import { MAX_WAKE_BOATS, WAKE_FRESH_TAU, type WakeSystem } from './waterWakes';
 
 const NW = WAVES.length;
 export { SHOAL_DEPTH } from '@shared/waves';
@@ -77,6 +77,8 @@ export interface Ocean {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   update(t: number, camera: THREE.Camera): void;
+  /** Sample this light's shadow map on the water (darkens and kills the sun glitter in island / boat shadows). */
+  setShadowLight(light: THREE.DirectionalLight | null): void;
   setQuality(q: OceanQuality): void;
   setEnvMap(tex: THREE.CubeTexture | THREE.Texture): void;
 }
@@ -123,6 +125,9 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
     uRipple: { value: opts.rippleNormal }, uFoamTex: { value: opts.foam },
     uDepthTex: { value: opts.depth.texture }, uDepthOrigin: { value: opts.depth.origin }, uDepthSize: { value: opts.depth.size },
     uWakeTex: { value: opts.wakes.texture() }, uWakeOrigin: { value: opts.wakes.origin }, uWakeSize: { value: opts.wakes.worldSize },
+    uWakeRes: { value: opts.wakes.resolution },
+    uSunShadow: { value: null as THREE.Texture | null }, uShadowMatrix: { value: new THREE.Matrix4() },
+    uShadowTexel: { value: new THREE.Vector2(1 / 2048, 1 / 2048) }, uShadowOn: { value: 0 },
     uBoats: { value: opts.wakes.boats }, uBoats2: { value: opts.wakes.boats2 }, uBoatCount: opts.wakes.boatCount,
     uDeep: { value: new THREE.Color(0.006, 0.032, 0.062) },
     uScatter: { value: new THREE.Color(0.02, 0.17, 0.17) },
@@ -167,7 +172,8 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
       const float G = ${GRAVITY.toFixed(4)};
       uniform samplerCube uEnv; uniform sampler2D uRipple; uniform sampler2D uFoamTex;
       uniform sampler2D uDepthTex; uniform vec2 uDepthOrigin; uniform float uDepthSize;
-      uniform sampler2D uWakeTex; uniform vec2 uWakeOrigin; uniform float uWakeSize;
+      uniform sampler2D uWakeTex; uniform vec2 uWakeOrigin; uniform float uWakeSize; uniform float uWakeRes;
+      uniform sampler2DShadow uSunShadow; uniform mat4 uShadowMatrix; uniform vec2 uShadowTexel; uniform float uShadowOn;
       uniform vec4 uBoats[${MAX_WAKE_BOATS}]; uniform vec4 uBoats2[${MAX_WAKE_BOATS}]; uniform int uBoatCount;
       uniform vec3 uDeep, uScatter, uShallowTint, uSand, uFoamColor; uniform vec3 uAbsorb; uniform float uDebug;
       varying vec3 vWorld; varying vec2 vBase; varying float vSpacing; varying float vShoal;
@@ -203,10 +209,28 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         n = normalize(n - vec3(sl.x, 0.0, sl.y));
       }
       vec3 rippleN(vec2 uv){ vec3 t = texture2D(uRipple, uv).xyz*2.0 - 1.0; return t; }
+      float fbmT(vec2 uv){ return texture2D(uFoamTex, uv).g; }
+
+      // Sun shadow on the water (islands, boats): 5-tap PCF on the directional light's depth map. 1 = lit.
+      float sunShadow(vec3 wp, float dist){
+        if(uShadowOn < 0.5) return 1.0;
+        vec4 sc = uShadowMatrix * vec4(wp, 1.0);
+        vec3 c = sc.xyz / sc.w;
+        if(c.x <= 0.0 || c.y <= 0.0 || c.x >= 1.0 || c.y >= 1.0 || c.z >= 1.0) return 1.0;
+        float z = c.z - 0.0015;
+        vec2 tx = uShadowTexel * 1.6;
+        float s = texture(uSunShadow, vec3(c.xy, z))*0.36
+          + texture(uSunShadow, vec3(c.xy + vec2(tx.x, tx.y), z))*0.16 + texture(uSunShadow, vec3(c.xy + vec2(-tx.x, tx.y), z))*0.16
+          + texture(uSunShadow, vec3(c.xy + vec2(tx.x, -tx.y), z))*0.16 + texture(uSunShadow, vec3(c.xy - tx, z))*0.16;
+        // fade out at the shadow frustum border so its edge never shows on the sea
+        vec2 e = min(c.xy, 1.0 - c.xy);
+        float edge = smoothstep(0.0, 0.08, min(e.x, e.y));
+        return mix(1.0, s, edge);
+      }
 
       void main(){
         vec3 toCam = cameraPosition - vWorld; float dist = length(toCam); vec3 V = toCam/dist;
-        float foot = max(fwidth(vBase.x) + fwidth(vBase.y), 0.01);
+        float foot = max(fwidth(vBase.x) + fwidth(vBase.y), 0.01);   // metres of water per pixel
         vec3 Nm; float jac;
         gerstnerShade(vBase, foot, vShoal, Nm, jac);
 
@@ -216,56 +240,114 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         float terrainH = dt.r; float shoreDist = dt.g;
         float depth = vWorld.y - terrainH;               // vertical water column
         float shallow = 1.0 - smoothstep(0.0, 9.0, depth);
+        // large-scale breakup noise in world space (static): shallows, surf and reef patches
+        float nBig = fbmT(vWorld.xz*0.0031 + vec2(0.31, 0.77));
+        float nMid = fbmT(vWorld.xz*0.013 + vec2(0.53, 0.11));
 
-        // --- detail ripples (two scrolling layers), fade with distance ---
+        // --- detail ripples: three scrolling layers, each faded by its own pixel footprint (no sub-pixel streaks) ---
         float dfade = 1.0 - smoothstep(40.0, 600.0, dist);
         vec2 p = vBase;
+        float f1 = 1.0 - smoothstep(0.7, 2.6, foot);
+        float f2 = 1.0 - smoothstep(0.22, 0.8, foot);
+        float f3 = 1.0 - smoothstep(0.06, 0.22, foot);
         vec3 r1 = rippleN(p*0.045 + vec2(0.021, 0.008)*uTime);
         vec3 r2 = rippleN(p*0.11 + vec2(-0.013, 0.027)*uTime);
         vec3 r3 = rippleN(p*0.31 + vec2(0.035, -0.02)*uTime);
-        vec2 rip = (r1.xy*0.55 + r2.xy*0.45 + r3.xy*0.3*(1.0 - smoothstep(20.0, 120.0, dist)));
+        vec2 rip = r1.xy*0.55*f1 + r2.xy*0.42*f2 + r3.xy*0.22*f3;
+        // slope variance the faded layers would have added -> widens the sun lobe instead (Toksvig-style)
+        float lostVar = 0.55*0.55*(1.0 - f1) + 0.42*0.42*(1.0 - f2) + 0.22*0.22*(1.0 - f3);
         // wind patches ("cat's paws"): large-scale variation between glassy and ruffled water
         float wpatch = texture2D(uFoamTex, vBase*0.0021 + vec2(0.0011, 0.0004)*uTime).g;
         wpatch = smoothstep(0.25, 0.75, wpatch*0.7 + texture2D(uFoamTex, vBase*0.0007 - vec2(0.0003, 0.0002)*uTime).g*0.6 - 0.05);
-        float ripStrength = mix(0.16, 0.42, dfade) * (0.65 + 0.35*uSeaState) * (1.0 - shallow*0.4) * mix(0.45, 1.25, wpatch);
+        // grazing view: ripples reflect wildly different sky directions per pixel -> calm them
+        float grazeK = mix(0.4, 1.0, smoothstep(0.04, 0.3, V.y));
+        float ripStrength = mix(0.13, 0.26, dfade) * (0.7 + 0.3*uSeaState) * (1.0 - shallow*0.45) * mix(0.55, 1.15, wpatch) * grazeK;
 
-        // --- wakes ---
+        // --- wakes: accumulated trail (stern wash) ---
         vec2 wuv = (vBase - uWakeOrigin)/uWakeSize;
-        float wedge = smoothstep(0.0, 0.08, wuv.x)*smoothstep(1.0, 0.92, wuv.x)*smoothstep(0.0, 0.08, wuv.y)*smoothstep(1.0, 0.92, wuv.y);
+        float wedge = smoothstep(0.0, 0.06, wuv.x)*smoothstep(1.0, 0.94, wuv.x)*smoothstep(0.0, 0.06, wuv.y)*smoothstep(1.0, 0.94, wuv.y);
         vec4 wk = texture2D(uWakeTex, wuv) * wedge;
-        float wTex = 1.0/512.0;
-        float wgx = texture2D(uWakeTex, wuv + vec2(wTex, 0.0)).g - texture2D(uWakeTex, wuv - vec2(wTex, 0.0)).g;
-        float wgz = texture2D(uWakeTex, wuv + vec2(0.0, wTex)).g - texture2D(uWakeTex, wuv - vec2(0.0, wTex)).g;
-        float wakeFoam = wk.r;
-        float wakeRough = wk.g;
-        float kelvin = 0.0; vec2 kelvinSlope = vec2(0.0);
+        float wTex = 1.5/uWakeRes;
+        float wakeFoam = wk.r, wakeRough = wk.g, wakeFresh = wk.b;
+        vec2 wGrad = vec2(0.0); float wakeVis = 0.0; float wakeAge = 99.0;
+        if(wakeFresh > 0.0005 || wakeRough > 0.004){
+          vec4 wx1 = texture2D(uWakeTex, wuv + vec2(wTex, 0.0)), wx0 = texture2D(uWakeTex, wuv - vec2(wTex, 0.0));
+          vec4 wz1 = texture2D(uWakeTex, wuv + vec2(0.0, wTex)), wz0 = texture2D(uWakeTex, wuv - vec2(0.0, wTex));
+          wGrad = vec2(wx1.g - wx0.g, wz1.g - wz0.g);
+          // trail direction from the freshness gradient (points toward the boat)
+          vec2 fg = vec2(wx1.b - wx0.b, wz1.b - wz0.b);
+          vec2 tdir = dot(fg, fg) > 1e-10 ? normalize(fg) : vec2(1.0, 0.0);
+          wakeAge = -log(max(wakeFresh, 1e-4)) * ${WAKE_FRESH_TAU.toFixed(2)};
+          // streaks: noise stretched along the trail, sampled in 4 fixed orientations and blended by the trail
+          // direction (a per-pixel rotated frame would swirl wherever the direction field bends)
+          vec2 q = vBase;
+          float sAcc = 0.0, wAcc = 0.0;
+          for(int k=0;k<4;k++){
+            float ang = float(k)*0.785398;
+            vec2 ax = vec2(cos(ang), sin(ang)); vec2 ay = vec2(-ax.y, ax.x);
+            float al = dot(tdir, ax); float wgt = pow(al*al, 12.0) + 1e-4;
+            vec2 qq = vec2(dot(q, ax), dot(q, ay));
+            float s = fbmT(vec2(qq.x*0.006, qq.y*0.21) + float(k)*0.29)*0.62 + fbmT(vec2(qq.x*0.02, qq.y*0.6) + float(k)*0.17)*0.38;
+            sAcc += s*wgt; wAcc += wgt;
+          }
+          float streak = clamp((sAcc/wAcc - 0.3)/0.38, 0.0, 1.0);
+          float bubbles = texture2D(uFoamTex, vBase*0.23).r;
+          // young foam is a solid churned mass; with age it tears into streaks and lace, then dissolves
+          float cover = clamp(wakeFoam*1.2, 0.0, 1.0) * (1.0 - smoothstep(4.0, 8.0, wakeAge));
+          // solid for the first ~1 s behind the transom, then torn by the streak noise
+          float solid = 1.0 - smoothstep(0.2, 1.0, wakeAge);
+          float thr = 1.0 - cover*mix(0.8, 1.15, solid);
+          float n = streak*0.8 + bubbles*0.2;
+          wakeVis = smoothstep(thr - 0.03, thr + 0.1, n) * smoothstep(0.02, 0.2, cover);
+          // churned texture inside the white: brighter boils, darker bubbly gaps
+          float churn = texture2D(uFoamTex, vBase*0.5 + vec2(uTime*0.03, 0.0)).r;
+          wakeVis *= mix(0.62, 1.0, smoothstep(0.2, 0.7, churn*0.6 + streak*0.4)) * mix(0.8, 1.0, solid);
+          // aerated water between the streaks
+          wakeRough *= 1.0 - smoothstep(6.0, 10.0, wakeAge)*0.6;
+        }
+
+        // --- wakes: hull-attached parts (bow wave along the hull, stem spray, thin Kelvin arms) ---
+        float kelvin = 0.0; vec2 kelvinSlope = vec2(0.0); float bowFoam = 0.0;
         for(int i=0;i<${MAX_WAKE_BOATS};i++){
           if(i >= uBoatCount) break;
           vec4 b = uBoats[i]; vec4 b2 = uBoats2[i];
           vec2 rel = vBase - b.xy; vec2 dir = b.zw; vec2 perp = vec2(-dir.y, dir.x);
-          float behind = -dot(rel, dir); float lat = dot(rel, perp);
-          float spd = clamp(b2.x/8.0, 0.0, 1.4); float wdt = b2.y;
-          float L = wdt*10.0 + b2.x*3.5;
-          if(behind > -wdt*0.6 && behind < L){
-            float armX = abs(lat) - wdt*0.45 - max(behind, 0.0)*0.36;
-            float spread = 0.3 + max(behind,0.0)*0.045;
+          float behind = -dot(rel, dir); float lat = dot(rel, perp); float alat = abs(lat);
+          float spd = clamp(b2.x/7.0, 0.0, 1.3); float hb = b2.y/1.5; float Lh = b2.z;
+          float L = hb*14.0 + b2.x*4.5;   // ~4-5 s of travel
+          if(behind > -hb*1.5 && behind < L && alat < hb*2.0 + behind*0.5){
+            // bow wave: water pushed off the stem, curling along the hull sides and peeling away from them
+            float hw = hb*sqrt(clamp(behind/(0.35*Lh), 0.0, 1.0));
+            float bowD = alat - hw - 0.12 - max(behind, 0.0)*0.08;
+            float bowRidge = exp(-bowD*bowD/(0.05 + behind*0.02)) * smoothstep(-hb*0.6, 0.0, behind) * (1.0 - smoothstep(Lh*0.25, Lh*1.15, behind));
+            float stem = exp(-pow(behind/(hb*0.7), 2.0)) * exp(-alat*alat/(hb*hb*0.8));
+            float bn = texture2D(uFoamTex, vec2(behind*0.21, alat*0.6) + b.xy*0.01 - vec2(uTime*0.35, 0.0)).g;
+            bowFoam = max(bowFoam, (bowRidge*smoothstep(0.25, 0.6, bn + 0.15) + stem*0.8) * smoothstep(0.1, 0.6, spd));
+            // Kelvin arms: two thin cusp lines at ~19.5 deg, starting at the bow shoulders
+            float armX = alat - hb*0.9 - max(behind, 0.0)*0.354;
+            float spread = 0.12 + max(behind, 0.0)*0.01;
             float arm = exp(-armX*armX/(spread*spread));
-            float fadeL = 1.0 - smoothstep(L*0.15, L, behind);
-            float k = arm*fadeL*spd*(1.0 - smoothstep(0.0, L, behind)*0.6);
-            // ripples trailing inside the arms
-            float inner = smoothstep(0.0, -2.0, armX) * fadeL * spd;
-            float chev = sin(behind*1.6 - abs(lat)*1.1) * 0.5 + 0.5;
-            kelvin += k*0.55 + inner*chev*0.035;
-            kelvinSlope += perp*sign(lat)*(-armX/spread)*arm*fadeL*spd*0.35;
-            // bow spray
-            float bow = exp(-pow(behind/(wdt*0.5), 2.0)) * smoothstep(wdt*0.9, wdt*0.4, abs(lat));
-            kelvin += bow*spd*0.6;
+            float fadeL = 1.0 - smoothstep(L*0.2, L, behind);
+            // the arm crest is made of short feathered wavelets (echelon), not a continuous line
+            // whitecapping only on the young part of the arm, torn into short feathered dashes (each one a breaking
+            // diverging wavelet); further back only the ridge remains (normal perturbation below)
+            float feather = smoothstep(0.35, 0.9, sin(behind*1.1 + alat*1.6) * 0.5 + 0.5);
+            float an = fbmT(vec2(behind*0.09, alat*0.5) + b.xy*0.003 + float(i)*0.13);
+            float bub = texture2D(uFoamTex, vBase*0.27).r;
+            float young = 1.0 - smoothstep(Lh*0.8, Lh*1.2 + b2.x*1.8, behind);
+            float armAmt = arm * min(spd, 1.0) * young * smoothstep(Lh*0.3, Lh*0.9, behind);
+            float armFoam = smoothstep(0.5, 0.75, armAmt * (feather*0.6 + an*0.55 + bub*0.25));
+            kelvin = max(kelvin, armFoam*0.8);
+            // the arms' wave (normal only) and the transverse waves trailing inside them
+            kelvinSlope += perp*sign(lat)*(-armX/spread)*arm*fadeL*spd*0.22;
+            float inner = smoothstep(0.0, -2.0, armX) * fadeL * spd * smoothstep(0.0, Lh, behind);
+            kelvinSlope += dir * cos(behind*1.25) * inner * 0.06;
           }
         }
 
         // --- combined normal ---
-        vec3 N = normalize(Nm + vec3(rip.x, 0.0, rip.y)*ripStrength + vec3(wgx, 0.0, wgz)*-3.0 + vec3(kelvinSlope.x, 0.0, kelvinSlope.y));
-        N = normalize(N + vec3(rip.x, 0.0, rip.y)*wakeRough*0.6);
+        vec3 N = normalize(Nm + vec3(rip.x, 0.0, rip.y)*ripStrength + vec3(wGrad.x, 0.0, wGrad.y)*-0.5 + vec3(kelvinSlope.x, 0.0, kelvinSlope.y));
+        N = normalize(N + vec3(r2.x*f2 + r1.x*0.5, 0.0, r2.y*f2 + r1.y*0.5)*wakeRough*0.18);
 
         // --- underside (camera underwater) ---
         if(!gl_FrontFacing){
@@ -285,15 +367,18 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
           return;
         }
 
+        float shadow = sunShadow(vWorld, dist);
+
         // Far away a pixel covers many facets: use a flattened normal for fresnel/reflection so swell lines don't
         // turn into high-contrast stripes from altitude.
         vec3 Nr = normalize(mix(N, vec3(0.0, 1.0, 0.0), smoothstep(120.0, 1400.0, dist)*0.65));
         float NdV = max(dot(Nr, V), 0.0);
         float F = 0.02 + 0.98*pow(1.0 - NdV, 5.0);
-        F = mix(F, min(F, 0.6), smoothstep(400.0, 2500.0, dist) * 0.0);
+        // a rough near-field surface never reaches mirror fresnel at grazing (less lacquered)
+        F = min(F, 0.75);
         // reflection
         vec3 R = reflect(-V, Nr); R.y = abs(R.y) + 0.01; R = normalize(R);
-        vec3 refl = textureCube(uEnv, R).rgb * 0.88;
+        vec3 refl = textureCube(uEnv, R).rgb * 0.86;
         // soften reflection towards the far field to avoid aliasing sparkle in the reflected clouds
         refl = mix(refl, hazeColor(R), smoothstep(300.0, 2500.0, dist)*0.6);
 
@@ -304,24 +389,31 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         // light passing through the backs of waves toward the viewer
         vec3 Lh = normalize(vec3(-L.x, 0.0, -L.z));
         float back = pow(max(dot(V, Lh)*0.5 + 0.5, 0.0), 3.0);
-        float sss = crest * (back*1.4 + 0.25) * (0.6 + 0.4*max(dot(N, -Lh), 0.0)) ;
+        float sss = crest * (back*1.4 + 0.25) * (0.6 + 0.4*max(dot(N, -Lh), 0.0)) * (0.35 + 0.65*shadow);
         vec3 ambientWater = uSkyZenith*0.06 + uSkyHorizon*0.04;
         vec3 body = uDeep*(0.6 + 0.4*sunUp) + ambientWater + uScatter * sss * (uSunColor.g*0.09 + 0.03);
 
-        // --- shallow water: look through to a sandy seabed ---
-        if(depth < 14.0){
-          float pathLen = depth / max(NdV, 0.25) + 0.15;
+        // --- shallow water: look through to the seabed ---
+        if(depth < 16.0){
+          // the colour follows a noise-perturbed depth (sand bars, channels) and reef/weed patches, so the shallows
+          // read as bathymetry rather than perfect contour rings
+          float dC = max(depth + (nBig - 0.5)*3.2*smoothstep(0.6, 3.0, depth) + (nMid - 0.5)*0.9*smoothstep(0.3, 1.5, depth), 0.02);
+          float pathLen = dC / max(NdV, 0.25) + 0.2;
           vec3 trans = exp(-uAbsorb * pathLen);
           vec2 bedUV = vWorld.xz - N.xz*min(depth, 3.0)*0.6;
           float c1 = texture2D(uFoamTex, bedUV*0.09 + vec2(0.017, 0.011)*uTime).b;
           float c2 = texture2D(uFoamTex, bedUV*0.071 - vec2(0.012, 0.019)*uTime).b;
-          float caustic = (min(c1, c2)*2.0 + c1*c2*1.2) * (1.0 - smoothstep(30.0, 160.0, dist));
-          caustic *= smoothstep(0.0, 0.8, depth) * (1.0 - smoothstep(4.0, 12.0, depth));
+          float caustic = (min(c1, c2)*2.0 + c1*c2*1.2) * (1.0 - smoothstep(25.0, 120.0, dist)) * 0.4;
+          caustic *= smoothstep(0.2, 1.2, depth) * (1.0 - smoothstep(4.0, 10.0, depth)) * shadow;
           float nl = clamp(uSunDir.y*1.2 + 0.2, 0.0, 1.0);
-          vec3 bed = uSand * (uSunColor*nl*0.26 + uSkyZenith*0.35 + uSkyHorizon*0.12) * (1.0 + caustic*uSunColor.g*0.3);
-          vec3 inscatter = uShallowTint * (uSunColor*0.06 + uSkyZenith*0.25 + uSkyHorizon*0.08);
+          // seabed albedo: sand (capped at 0.8 x beach sand), darker weed/reef patches in deeper water
+          float reef = smoothstep(0.56, 0.68, fbmT(vWorld.xz*0.0095 + vec2(0.71, 0.29))) * smoothstep(1.2, 3.5, depth);
+          float ripple = fbmT(vWorld.xz*0.07)*0.25 + 0.875;
+          vec3 bedAlb = mix(uSand*0.8*ripple, vec3(0.10, 0.13, 0.07), reef*0.75);
+          vec3 bed = bedAlb * (uSunColor*nl*0.26*(0.3 + 0.7*shadow) + uSkyZenith*0.35 + uSkyHorizon*0.12) * (1.0 + caustic*uSunColor.g*0.3);
+          vec3 inscatter = uShallowTint * (uSunColor*0.05*(0.4 + 0.6*shadow) + uSkyZenith*0.25 + uSkyHorizon*0.08);
           vec3 shallowCol = bed*trans + inscatter*(1.0 - trans.g);
-          float w = 1.0 - smoothstep(4.0, 14.0, depth);
+          float w = 1.0 - smoothstep(5.0, 16.0, dC);
           body = mix(body, shallowCol, w);
         }
 
@@ -330,12 +422,13 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         // --- sun glitter ---
         vec3 H = normalize(L + V);
         float NdH = max(dot(N, H), 0.0);
-        float rough = 0.06 + smoothstep(50.0, 1500.0, dist)*0.08;
+        float rough = 0.07 + smoothstep(50.0, 1500.0, dist)*0.07 + lostVar*0.09;
         float a2 = rough*rough; float dd = NdH*NdH*(a2 - 1.0) + 1.0;
         float D = a2 / (3.14159*dd*dd);
-        float spec = D * F * max(dot(N, L), 0.0) * 0.25;
-        float sparkle = pow(NdH, 1800.0) * 14.0 * dfade;
-        vec3 specCol = uSunColor * (spec + sparkle) * (1.0 - uNight);
+        float spec = D * F * max(dot(N, L), 0.0) * 0.22;
+        // sparkle only where the fine ripples are actually resolved (else it is sub-pixel aliasing)
+        float sparkle = pow(NdH, 1800.0) * 12.0 * dfade * (0.25 + 0.75*f2);
+        vec3 specCol = uSunColor * (spec + sparkle) * (1.0 - uNight) * shadow;
 
         // --- foam ---
         vec2 fuv = vBase*0.11 + vec2(0.008, 0.004)*uTime;
@@ -343,32 +436,45 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
         vec4 ft2 = texture2D(uFoamTex, vBase*0.043 - vec2(0.006, 0.01)*uTime);
         float pattern = ft.r*0.65 + ft2.r*0.55;
         vec2 wd = uWaves[0].xy; vec2 wp = vec2(dot(vBase, wd), dot(vBase, vec2(-wd.y, wd.x)));
-        float streak = texture2D(uFoamTex, vec2(wp.x*0.03, wp.y*0.12) + vec2(0.0, 0.01)*uTime).r;
+        float streakW = texture2D(uFoamTex, vec2(wp.x*0.03, wp.y*0.12) + vec2(0.0, 0.01)*uTime).r;
         float crestFoam = smoothstep(0.72 - 0.1*(1.0 - uSeaState), 0.52, jac + (ft2.g - 0.5)*0.22) * (0.35 + 0.65*uSeaState);
-        // shoreline: solid edge foam + lines that roll in towards the beach
+        float crestVis = smoothstep(0.35, 0.95, pattern) * crestFoam*0.7*smoothstep(0.3, 0.8, streakW);
+
+        // shoreline surf: foam lines that roll in toward the beach (sharp breaking front, a dissolving tail behind
+        // it), a thin swash lip right at the waterline and lacy residue between, all broken up along the shore.
         float sd = shoreDist;
-        float edgeFoam = (1.0 - smoothstep(0.0, 0.55 + ft2.g*0.9, depth)) ;
-        float phase = sd/7.0 + uTime*0.16 + ft2.g*0.6;
-        float line = pow(abs(sin(phase*3.14159)), 18.0) * (1.0 - smoothstep(2.0, 22.0, sd)) * smoothstep(-0.5, 1.5, sd);
-        line *= smoothstep(0.35, 0.65, ft2.g + 0.25);
-        float shoreFoam = clamp(edgeFoam + line*0.9, 0.0, 1.0);
-        // solid foam: shore break + fresh wake core; lacy foam: crests, ageing wake, kelvin arms
-        float solidAmt = clamp(shoreFoam + max(wakeFoam - 0.35, 0.0)*1.6, 0.0, 1.5);
-        float foam = smoothstep(0.15, 0.8, solidAmt * (pattern*0.9 + 0.35));
-        foam = max(foam, smoothstep(0.85, 1.3, solidAmt)*0.85);
-        float lacyAmt = clamp(crestFoam*0.7*smoothstep(0.3, 0.8, streak) + wakeFoam*0.9 + kelvin, 0.0, 1.2);
-        float lace = smoothstep(0.35, 0.95, pattern) * lacyAmt;
-        lace = max(lace, smoothstep(0.55, 1.0, lacyAmt*(0.5 + pattern*0.6)));
-        foam = max(foam, clamp(lace, 0.0, 0.95));
+        float surfZone = smoothstep(-0.5, 1.0, sd) * (1.0 - smoothstep(5.0, 11.0 + nBig*10.0, sd)) * (1.0 - smoothstep(1.6, 3.5, depth));
+        float sPhase = sd/7.0 + uTime*0.12 + nBig*2.5 + nMid*0.8;
+        float sx = fract(sPhase);
+        float sFront = smoothstep(0.0, 0.02, sx) * exp(-sx*16.0);
+        float sTail = smoothstep(0.0, 0.04, sx) * exp(-sx*5.0);
+        // which stretch of coast is breaking right now varies along the shore and from wave to wave
+        float setN = smoothstep(0.3, 0.7, fbmT(vWorld.xz*0.008 + vec2(uTime*0.004, floor(sPhase)*0.37)));
+        float lace = fbmT(vWorld.xz*0.11 + vec2(floor(sPhase)*0.21, 0.0));
+        float laceF = fbmT(vWorld.xz*0.37 + vec2(0.0, floor(sPhase)*0.13));
+        float laceN = lace*0.6 + laceF*0.4;
+        // the front is a mostly continuous breaking line; the tail behind it tears into lace and holes
+        float surf = sFront * smoothstep(0.3, 0.5, laceN + 0.12) + sTail * smoothstep(0.56, 0.72, laceN) * 0.8;
+        surf *= surfZone * (0.35 + 0.65*setN);
+        // swash lip: the foamy edge where the water meets the sand (moves with the shoaled waves)
+        float lipW = 0.04 + nMid*0.1;
+        float lip = (1.0 - smoothstep(0.0, lipW, depth)) * smoothstep(0.35, 0.55, laceN + 0.1);
+        float residue = smoothstep(0.64, 0.8, laceN) * (1.0 - smoothstep(0.0, 0.7, depth)) * 0.5;
+        float shoreVis = clamp(max(max(surf, lip), residue), 0.0, 1.0);
+
+        float foam = max(max(crestVis, shoreVis), max(wakeVis, max(kelvin, bowFoam)));
+        foam = clamp(foam, 0.0, 0.97);
         foam *= 1.0 - smoothstep(600.0, 2000.0, dist)*0.7;
-        vec3 foamLit = uFoamColor * (uSunColor*max(dot(N, L), 0.0)*0.28 + uSkyZenith*0.5 + uSkyHorizon*0.4);
-        // a faint "aerated" lightening around foam
-        col += uScatter * (wakeRough*0.4 + crestFoam*0.2) * (uSunColor.g*0.2 + 0.05);
+        vec3 foamLit = uFoamColor * (uSunColor*max(dot(N, L), 0.0)*0.28*shadow + uSkyZenith*0.5 + uSkyHorizon*0.4);
+        // aerated water: lighter, greener body around foam (trail, crests, surf)
+        col += uScatter * (wakeRough*0.25 + crestFoam*0.2 + surfZone*0.12) * (uSunColor.g*0.2 + 0.05);
         col = mix(col + specCol, foamLit, foam);
 
         if(uDebug == 1.0) col = vec3(foam);
         if(uDebug == 2.0) col = refl*F;
         if(uDebug == 3.0) col = body;
+        if(uDebug == 4.0) col = vec3(wk.rgb);
+        if(uDebug == 5.0) col = vec3(shadow);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -380,6 +486,7 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
   mesh.frustumCulled = false; mesh.name = 'ocean';
   mesh.renderOrder = -10;
   let angular = quality.angular;
+  let shadowLight: THREE.DirectionalLight | null = null;
   return {
     mesh, material,
     update(t, camera) {
@@ -389,7 +496,18 @@ export function createOcean(opts: OceanOptions, quality: OceanQuality): Ocean {
       uniforms.uRadius.value = Math.min(far * 0.92, 20000);
       uniforms.uAngStep.value = (Math.PI * 2) / angular;
       uniforms.uWakeTex.value = opts.wakes.texture(); uniforms.uWakeSize.value = opts.wakes.worldSize;
+      uniforms.uWakeRes.value = opts.wakes.resolution;
+      // the shadow map texture is (re)created by the renderer; bind whatever it currently is (matrix updated by three
+      // during the shadow pass of this very frame, which runs before the ocean draws)
+      const sh = shadowLight?.castShadow ? shadowLight.shadow : null;
+      const depthTex = sh?.map?.depthTexture ?? null;
+      uniforms.uShadowOn.value = depthTex ? 1 : 0;
+      if (sh && depthTex) {
+        uniforms.uSunShadow.value = depthTex; uniforms.uShadowMatrix.value = sh.matrix;
+        uniforms.uShadowTexel.value.set(1 / sh.mapSize.x, 1 / sh.mapSize.y);
+      }
     },
+    setShadowLight(l) { shadowLight = l; },
     setQuality(q) {
       geo.dispose(); geo = buildPolarGrid(q.angular, q.rings); mesh.geometry = geo; angular = q.angular;
     },

@@ -18,7 +18,7 @@ export const WAVES: Wave[] = [
 ];
 export const GRAVITY = 9.81;
 /** Global sea-state multiplier (0 calm .. 1.5 rough). */
-export let seaState = 0.85;
+export let seaState = 0.6;
 export function setSeaState(v: number) { seaState = v; }
 
 // ───────────────────────── shoaling ─────────────────────────

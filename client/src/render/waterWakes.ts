@@ -1,24 +1,32 @@
 /**
  * OWNER: rendering worker.
  * Boat wakes.
- *  - A camera-centred, world-aligned foam accumulation render target (ping-pong, half float). Every frame the old
- *    foam is scrolled with the window, spread (diffusion) and decayed; then each addWake() call stamps a turbulent
- *    capsule covering the path the boat travelled this frame. This gives persistent trails behind boats.
- *  - The boat list of the current frame is also exposed as uniforms so the ocean shader can draw the boat-relative
- *    Kelvin "V" arms analytically.
+ *  - A camera-centred, world-aligned accumulation render target (ping-pong, half float). Every frame the old content is
+ *    scrolled with the window, diffused a little (the trail widens) and decayed; then each boat stamps the strip its
+ *    STERN swept this frame. Channels:
+ *      R = foam density (narrow propwash core + two thin hull-side wash lines), decays in ~3 s
+ *      G = disturbed / aerated water (wider, rougher normals, lighter colour), decays slower
+ *      B = freshness: 1 where a stern just passed, exp-decaying. age = -ln(B)*FRESH_TAU, and its gradient points
+ *          along the trail toward the boat, which the ocean shader uses to stretch the foam into streaks.
+ *  - The boat list of the current frame is also exposed as uniforms so the ocean shader can draw the hull-attached
+ *    parts analytically: bow wave / stem foam along the hull sides and the two thin diverging Kelvin arms.
  */
 import * as THREE from 'three';
 
 export const MAX_WAKE_BOATS = 8;
+/** Seconds: freshness (B channel) e-folding time. The ocean shader converts B back to an age with this. */
+export const WAKE_FRESH_TAU = 3.0;
 
 export interface WakeSystem {
   texture: () => THREE.Texture;
   origin: THREE.Vector2; // world xz of texture uv (0,0)
   worldSize: number;
-  boats: THREE.Vector4[]; // xz pos, xz dir
-  boats2: THREE.Vector4[]; // speed, width, 0, 0
+  resolution: number;
+  boats: THREE.Vector4[]; // xz bow pos, xz dir
+  boats2: THREE.Vector4[]; // speed, width (≈0.75 beam), hull length, 0
   boatCount: { value: number };
-  add(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number): void;
+  /** x,z = bow (Lagrangian), sx,sz = stern (Lagrangian). */
+  add(x: number, z: number, dirX: number, dirZ: number, speed: number, width: number, length: number, sx: number, sz: number): void;
   update(dt: number, renderer: THREE.WebGLRenderer, camera: THREE.Camera): void;
   /** Called after the frame is rendered: clears this frame's boat list. */
   endFrame(): void;
@@ -42,30 +50,36 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quadGeo = new THREE.PlaneGeometry(2, 2);
   const fadeMat = new THREE.ShaderMaterial({
-    uniforms: { uPrev: { value: null as THREE.Texture | null }, uShift: { value: new THREE.Vector2() }, uDecay: { value: 0.98 }, uSpread: { value: 0.1 }, uTexel: { value: 1 / res } },
+    uniforms: {
+      uPrev: { value: null as THREE.Texture | null }, uShift: { value: new THREE.Vector2() },
+      uDecay: { value: new THREE.Vector3(0.98, 0.99, 0.99) }, uSpread: { value: 0.1 }, uTexel: { value: 1 / res },
+    },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: /* glsl */`
-      uniform sampler2D uPrev; uniform vec2 uShift; uniform float uDecay; uniform float uSpread; uniform float uTexel;
+      uniform sampler2D uPrev; uniform vec2 uShift; uniform vec3 uDecay; uniform float uSpread; uniform float uTexel;
       varying vec2 vUv;
       vec4 tap(vec2 uv){ return (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? vec4(0.0) : texture2D(uPrev, uv); }
       void main(){
         vec2 uv = vUv + uShift;
         vec4 c = tap(uv);
         vec4 n = (tap(uv + vec2(uTexel, 0.0)) + tap(uv - vec2(uTexel, 0.0)) + tap(uv + vec2(0.0, uTexel)) + tap(uv - vec2(0.0, uTexel))) * 0.25;
-        c = mix(c, n, uSpread);
-        // foam (r) decays faster than the disturbed surface (g)
-        gl_FragColor = vec4(c.r * uDecay, c.g * pow(uDecay, 0.5), 0.0, 1.0);
+        // foam & disturbance spread sideways (the trail widens); freshness only a little (keeps a clean age gradient)
+        c.rg = mix(c.rg, n.rg, uSpread);
+        c.b = mix(c.b, n.b, uSpread*0.35);
+        vec3 o = c.rgb * uDecay;
+        gl_FragColor = vec4(o.r < 0.004 ? 0.0 : o.r, o.g < 0.004 ? 0.0 : o.g, o.b < 0.0005 ? 0.0 : o.b, 1.0);
       }`,
     depthTest: false, depthWrite: false,
   });
   const fadeScene = new THREE.Scene(); fadeScene.add(new THREE.Mesh(quadGeo, fadeMat));
 
-  // Stamps: instanced unit quads, oriented & sized in the vertex shader.
+  // Stamps: instanced unit quads, oriented & sized in the vertex shader. One per boat per frame, covering the strip the
+  // stern swept since last frame (plus a little overlap so there are no gaps at low frame rates).
   const stampGeo = new THREE.InstancedBufferGeometry();
   stampGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
   stampGeo.setIndex([0, 1, 2, 0, 2, 3]);
-  const iA = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STAMPS * 4), 4); // x, z, dirX, dirZ
-  const iB = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STAMPS * 4), 4); // length, width, strength, seed
+  const iA = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STAMPS * 4), 4); // stern x, z, dirX, dirZ
+  const iB = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STAMPS * 4), 4); // seg length, half beam, strength, seed
   iA.setUsage(THREE.DynamicDrawUsage); iB.setUsage(THREE.DynamicDrawUsage);
   stampGeo.setAttribute('iA', iA); stampGeo.setAttribute('iB', iB); stampGeo.instanceCount = 0;
   const stampMat = new THREE.ShaderMaterial({
@@ -75,10 +89,10 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
       varying vec2 vLocal; varying vec4 vB;
       void main(){
         vec2 dir = iA.zw; vec2 perp = vec2(-dir.y, dir.x);
-        float len = iB.x; float w = iB.y;
-        // quad spans from bow-ish (+0.3w ahead) to len behind, half-width w*0.75
-        float along = mix(w*0.3, -len - w*0.6, position.y*0.5+0.5);
-        float across = position.x * w * 0.85;
+        float len = iB.x; float hb = iB.y;
+        // from just ahead of the stern (under the hull) to len behind it; 1.7 half beams to each side
+        float along = mix(hb*0.8, -len - hb*0.4, position.y*0.5 + 0.5);
+        float across = position.x * hb * 1.7;
         vec2 p = iA.xy + dir*along + perp*across;
         vLocal = vec2(across, -along); vB = iB;
         vec2 ndc = (p - uOrigin)/uSize*2.0 - 1.0;
@@ -86,18 +100,19 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
       }`,
     fragmentShader: /* glsl */`
       varying vec2 vLocal; varying vec4 vB;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
       void main(){
-        float len = vB.x, w = vB.y, s = vB.z;
-        float a = vLocal.y; // distance behind the bow, can be < 0 just ahead
-        float halfW = w*0.5*(0.65 + 0.35*clamp(a/(w*2.0), 0.0, 1.0));
-        float lat = abs(vLocal.x);
-        float core = 1.0 - smoothstep(halfW*0.35, halfW, lat);
-        float edge = smoothstep(halfW*0.55, halfW*0.85, lat) * (1.0 - smoothstep(halfW*0.85, halfW*1.6, lat));
-        float ends = smoothstep(-w*0.3, w*0.1, a);
-        float foam = (core*0.9 + edge*0.6) * ends * s;
-        float dist = (1.0 - smoothstep(halfW*0.6, halfW*1.7, lat)) * ends * s;
-        gl_FragColor = vec4(foam, dist, 0.0, 1.0);
+        float len = vB.x, hb = vB.y, s = vB.z;
+        float a = vLocal.y;                    // metres behind the stern (negative = under the hull)
+        float x = abs(vLocal.x) / hb;          // lateral, in half beams
+        float ends = smoothstep(-hb*0.8, 0.0, a) * (1.0 - smoothstep(len, len + hb*0.4, a));
+        // propwash: narrow churned core right behind the transom
+        float core = exp(-x*x/0.16);
+        // hull-side wash: two thin lines where the water that flowed along the hull rejoins
+        float side = exp(-pow((x - 0.95)/0.1, 2.0));
+        float foam = max(core, side*0.42) * s;
+        float dist = (1.0 - smoothstep(0.7, 1.6, x)) * max(s, 0.35);
+        float fresh = 1.0 - smoothstep(1.1, 1.65, x);
+        gl_FragColor = vec4(foam, dist, fresh, 1.0) * ends;
       }`,
     transparent: true, depthTest: false, depthWrite: false,
     blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
@@ -108,46 +123,49 @@ export function createWakeSystem(res = 512, worldSize = 320): WakeSystem {
   const boats = Array.from({ length: MAX_WAKE_BOATS }, () => new THREE.Vector4());
   const boats2 = Array.from({ length: MAX_WAKE_BOATS }, () => new THREE.Vector4());
   const boatCount = { value: 0 };
-  type Req = { x: number; z: number; dx: number; dz: number; speed: number; width: number };
+  type Req = { x: number; z: number; dx: number; dz: number; speed: number; hb: number };
   const reqs: Req[] = [];
   let lastDt = 1 / 60;
+  const fwd = new THREE.Vector3();
 
   const sys: WakeSystem = {
     texture: () => rtA.texture,
-    origin, get worldSize() { return W; },
+    origin, get worldSize() { return W; }, get resolution() { return R; },
     boats, boats2, boatCount,
-    add(x, z, dirX, dirZ, speed, width) {
+    add(x, z, dirX, dirZ, speed, width, length, sx, sz) {
       const l = Math.hypot(dirX, dirZ) || 1;
-      if (reqs.length < MAX_STAMPS) reqs.push({ x, z, dx: dirX / l, dz: dirZ / l, speed: Math.max(0, speed), width: Math.max(0.5, width) });
+      const hb = Math.max(0.4, width / 1.5); // width is ~0.75 beam
+      if (reqs.length < MAX_STAMPS && speed > 0.4) reqs.push({ x: sx, z: sz, dx: dirX / l, dz: dirZ / l, speed, hb });
       const n = boatCount.value;
       if (n < MAX_WAKE_BOATS && speed > 0.3) {
-        boats[n].set(x, z, dirX / l, dirZ / l); boats2[n].set(speed, Math.max(0.5, width), 0, 0); boatCount.value = n + 1;
+        boats[n].set(x, z, dirX / l, dirZ / l); boats2[n].set(speed, Math.max(0.5, width), length, 0); boatCount.value = n + 1;
       }
     },
     update(dt, renderer, camera) {
       lastDt = Math.max(1e-4, dt);
       const texel = W / R;
       // window centre slightly ahead of the camera along its view (wakes behind the camera are mostly irrelevant)
-      const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
+      camera.getWorldDirection(fwd);
       const fl = Math.hypot(fwd.x, fwd.z) || 1;
       const cx = camera.position.x + (fwd.x / fl) * W * 0.18, cz = camera.position.z + (fwd.z / fl) * W * 0.18;
       origin.set(Math.round((cx - W / 2) / texel) * texel, Math.round((cz - W / 2) / texel) * texel);
-      const shift = firstFrame ? new THREE.Vector2(10, 10) : origin.clone().sub(prevOrigin).divideScalar(W);
+      const shiftX = firstFrame ? 10 : (origin.x - prevOrigin.x) / W, shiftY = firstFrame ? 10 : (origin.y - prevOrigin.y) / W;
       firstFrame = false; prevOrigin.copy(origin);
       const prevTarget = renderer.getRenderTarget(); const prevAuto = renderer.autoClear;
       renderer.autoClear = false;
       // 1) scroll + spread + decay into rtB
-      fadeMat.uniforms.uPrev.value = rtA.texture; fadeMat.uniforms.uShift.value.copy(shift);
-      fadeMat.uniforms.uDecay.value = Math.exp(-lastDt / 6.0); // integration: shorter trails (11 s left a wide sheet)
-      fadeMat.uniforms.uSpread.value = Math.min(1, lastDt * 1.0); fadeMat.uniforms.uTexel.value = 1 / R;
+      fadeMat.uniforms.uPrev.value = rtA.texture; fadeMat.uniforms.uShift.value.set(shiftX, shiftY);
+      (fadeMat.uniforms.uDecay.value as THREE.Vector3).set(Math.exp(-lastDt / 2.6), Math.exp(-lastDt / 4.5), Math.exp(-lastDt / WAKE_FRESH_TAU));
+      // diffusion scaled so the trail widens by ~2-3 m over its life regardless of texture resolution
+      fadeMat.uniforms.uSpread.value = Math.min(1, lastDt * 0.9 * (0.8 / texel) ** 2); fadeMat.uniforms.uTexel.value = 1 / R;
       renderer.setRenderTarget(rtB); renderer.render(fadeScene, quadCam);
       // 2) stamps
       if (reqs.length) {
         for (let i = 0; i < reqs.length; i++) {
           const q = reqs[i];
-          const len = q.speed * lastDt + q.width * 0.4;
-          const strength = THREE.MathUtils.clamp(q.speed / 7, 0, 1);
-          iA.setXYZW(i, q.x, q.z, q.dx, q.dz); iB.setXYZW(i, len, q.width, strength, Math.random());
+          const len = q.speed * lastDt * 1.15 + texel;
+          const strength = THREE.MathUtils.clamp(q.speed / 6, 0.12, 1);
+          iA.setXYZW(i, q.x, q.z, q.dx, q.dz); iB.setXYZW(i, len, q.hb, strength, Math.random());
         }
         iA.needsUpdate = true; iB.needsUpdate = true; stampGeo.instanceCount = reqs.length;
         stampMat.uniforms.uSize.value = W;
