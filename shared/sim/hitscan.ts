@@ -45,14 +45,16 @@ export interface TraceWorld {
 const tmp: Vec3 = [0, 0, 0];
 
 /** Body heights (feet-relative) by posture. */
+/** play7: posture heights into a scratch object (no allocation per hitbox). */
+const PS = { body0: 0, body1: 0, head: 0 };
 function posture(p: PlayerState, boats: Map<number, BoatState>): { body0: number; body1: number; head: number } {
-  if (p.mode === 'swim') return { body0: 0.6, body1: 1.15, head: 1.42 };
+  if (p.mode === 'swim') { PS.body0 = 0.6; PS.body1 = 1.15; PS.head = 1.42; return PS; }
   if (p.mode === 'seat') {
     const b = boats.get(p.boat); const s = b ? BOATS[b.type].seats[p.seat] : undefined;
-    if (s?.pose === 'sit') return { body0: SIT_DROP + 0.1, body1: SIT_DROP + 0.55, head: SIT_DROP + 0.85 };
+    if (s?.pose === 'sit') { PS.body0 = SIT_DROP + 0.1; PS.body1 = SIT_DROP + 0.55; PS.head = SIT_DROP + 0.85; return PS; }
   }
-  if (p.crouch) return { body0: 0.3, body1: 0.78, head: 1.12 };
-  return { body0: 0.35, body1: 1.24, head: 1.6 };
+  if (p.crouch) { PS.body0 = 0.3; PS.body1 = 0.78; PS.head = 1.12; return PS; }
+  PS.body0 = 0.35; PS.body1 = 1.24; PS.head = 1.6; return PS;
 }
 
 /** World-space hitbox for a player state. */
@@ -60,10 +62,13 @@ export function playerHitbox(p: PlayerState, boats: Map<number, BoatState>, out?
   const o = out ?? { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, r: 0.28, hx: 0, hy: 0, hz: 0, hr: 0.17 };
   const ps = posture(p, boats);
   const b = p.boat ? boats.get(p.boat) : undefined;
-  const at = (dy: number): Vec3 => b ? localToWorld(b, p.x, p.y + dy, p.z, tmp) : (tmp[0] = p.x, tmp[1] = p.y + dy, tmp[2] = p.z, tmp);
-  at(ps.body0); o.ax = tmp[0]; o.ay = tmp[1]; o.az = tmp[2];
-  at(ps.body1); o.bx = tmp[0]; o.by = tmp[1]; o.bz = tmp[2];
-  at(ps.head); o.hx = tmp[0]; o.hy = tmp[1]; o.hz = tmp[2];
+  if (b) {
+    localToWorld(b, p.x, p.y + ps.body0, p.z, tmp); o.ax = tmp[0]; o.ay = tmp[1]; o.az = tmp[2];
+    localToWorld(b, p.x, p.y + ps.body1, p.z, tmp); o.bx = tmp[0]; o.by = tmp[1]; o.bz = tmp[2];
+    localToWorld(b, p.x, p.y + ps.head, p.z, tmp); o.hx = tmp[0]; o.hy = tmp[1]; o.hz = tmp[2];
+  } else {
+    o.ax = p.x; o.ay = p.y + ps.body0; o.az = p.z; o.bx = p.x; o.by = p.y + ps.body1; o.bz = p.z; o.hx = p.x; o.hy = p.y + ps.head; o.hz = p.z;
+  }
   o.r = 0.28; o.hr = 0.17;
   return o;
 }

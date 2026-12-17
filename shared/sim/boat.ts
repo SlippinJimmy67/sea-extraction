@@ -62,7 +62,8 @@ export function stepBoat(b: BoatState, t: number): void {
   let fy = 0, tauP = 0, tauR = 0, wet = 0, ground = 0, groundMaxStep = 0, waterSum = 0;
   const fx = Math.sin(b.yaw), fzv = Math.cos(b.yaw);
   const spread = Math.min(def.length * 0.16, 1.4);
-  for (const [lx, lz] of pts) {
+  for (let pi = 0; pi < n; pi++) { // play7: index loop (no iterator / destructuring garbage)
+    const lx = pts[pi][0], lz = pts[pi][1];
     localToWorld(b, lx, -def.draft, lz, tmp);
     const px = tmp[0], py = tmp[1], pz = tmp[2];
     const vyp = b.vy - b.wPitch * lz + b.wRoll * lx;

@@ -55,16 +55,18 @@ const STEP = 0.35;
  * Ray (o + d t, t in [0, maxT], d need not be unit) vs the cave roof. Marches in 0.35 m steps inside the cave bounds
  * and refines by bisection. Writes roofHit and returns true on a hit.
  */
+let CT0 = 0, CT1 = 0;
+function clipAxis(o: number, d: number, lo: number, hi: number): boolean {
+  if (Math.abs(d) < 1e-12) return o >= lo && o <= hi;
+  let a = (lo - o) / d, b = (hi - o) / d; if (a > b) { const q = a; a = b; b = q; }
+  if (a > CT0) CT0 = a; if (b < CT1) CT1 = b; return CT0 <= CT1;
+}
 export function rayCaveRoof(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxT: number): boolean {
   // clip to the cave box (x, z) and the height band the roof can occupy
-  let t0 = 0, t1 = maxT;
-  const clip = (o: number, d: number, lo: number, hi: number): boolean => {
-    if (Math.abs(d) < 1e-12) return o >= lo && o <= hi;
-    let a = (lo - o) / d, b = (hi - o) / d; if (a > b) { const q = a; a = b; b = q; }
-    if (a > t0) t0 = a; if (b < t1) t1 = b; return t0 <= t1;
-  };
-  if (!clip(ox, dx, CAVE_X0, CAVE_X1 - 1) || !clip(oz, dz, CAVE_Z0, CAVE_Z1 - 1) || !clip(oy, dy, -8, 130)) return false;
-  const len = Math.hypot(dx, dy, dz); if (len < 1e-12) return false;
+  CT0 = 0; CT1 = maxT; // play7: module-level clip state (the closure allocated a context on every bullet / LOS ray)
+  if (!clipAxis(ox, dx, CAVE_X0, CAVE_X1 - 1) || !clipAxis(oz, dz, CAVE_Z0, CAVE_Z1 - 1) || !clipAxis(oy, dy, -8, 130)) return false;
+  const t0 = CT0, t1 = CT1;
+  const len = Math.sqrt(dx * dx + dy * dy + dz * dz); if (len < 1e-12) return false;
   const dt = STEP / len;
   let prev = t0; let prevY = oy + dy * t0;
   if (solid(ox + dx * t0, prevY, oz + dz * t0)) {
