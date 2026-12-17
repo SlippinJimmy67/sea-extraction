@@ -257,7 +257,7 @@ export class Game {
         const st = this.boats.get(me.boat)?.state;
         target = { kind: 'boat', pos: v2.set(bp.x, bp.y, bp.z), length: def.length, deckY: def.deckY, speed: st ? Math.hypot(st.vx, st.vz) : 0, boatYaw: bp.yaw, driving: me.seat === 0 };
       } else {
-        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch || me.hp <= 0, swim: me.mode === 'swim', aim: me.aim && me.hp > 0 };
+        target = { kind: 'foot', pos: v2.copy(this.myPos), crouch: me.crouch || me.hp <= 0, swim: me.mode === 'swim', aim: me.aim && me.hp > 0, boatLen: me.boat ? BOATS[this.boats.get(me.boat)?.state.type ?? 'skiff']?.length : undefined }; // play7: boatLen
       }
       this.rig.update(dt, target, T);
     }

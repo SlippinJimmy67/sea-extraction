@@ -32,6 +32,8 @@ import type { Hud, HudHotbarSlot, HudWeapon } from '../ui/hud';
 import type { InputSource } from './input';
 import { ProgressionClient } from './progression';
 import { cameraProxyCollider } from './cameraProxies';
+import { collidersNear, type Collider } from '@shared/scatter'; // play7: camera vs trunks
+import { BOATS } from '@shared/boats'; // play7: outboard keep-out
 import { PromptHighlight } from './highlight'; // prog3: crafting / dockyard / contracts / raids
 
 const O: Vec3 = [0, 0, 0], D: Vec3 = [0, 0, 0], PD: Vec3 = [0, 0, 0];
@@ -103,7 +105,7 @@ export class Gameplay {
     this.inv.stashExtra = (foot) => this.prog.stashFooter(foot); // prog3: raid log in the stash screen
     audio.warmCombat(COMBAT_SFX);
     // Camera: boats + static structures block the boom.
-    rig.colliders.push(this.boatCollider(), this.staticCollider(), cameraProxyCollider()); // first15: + timber braces / rig cross-braces
+    rig.colliders.push(this.boatCollider(), this.staticCollider(), cameraProxyCollider(), this.trunkCollider()); // first15: + timber braces / rig cross-braces; play7: + trunks
     this.fx.shellFloor = (x, y, z) => this.floorAt(x, y, z);
     this.fx.onShellLand = (p, kind, surface) => audio.shell(p, kind, surface);
     net.onWelcome = () => { this.loot.setHome(net.home); };
@@ -443,6 +445,53 @@ export class Gameplay {
           if (h && (best === null || h.t < best)) best = h.t;
         }
         return best;
+      },
+      // play7: outboards on the transom of small motor boats (above the hull box rayBoat tests) keep out of the frame.
+      clearance: (x, y, z, target) => {
+        let m = Infinity; const me = this.net.predictor?.me;
+        for (const b of this.hooks.boats()) {
+          const def = BOATS[b.type]; if (!def.motor || def.length > 8.5) continue;
+          if (target.kind === 'boat' && me && b.id === me.boat) continue;
+          const dx = x - b.x, dz = z - b.z; if (dx * dx + dz * dz > 100) continue;
+          const c = Math.cos(b.yaw), sn = Math.sin(b.yaw);
+          const lx = dx * c - dz * sn, lz = dx * sn + dz * c, ly = y - b.y;
+          const mz = -def.length / 2 - 0.15, my = def.freeboard + 0.4;
+          m = Math.min(m, Math.hypot(lx, (ly - my) * 1.2, lz - mz) - 0.7);
+        }
+        return m;
+      },
+    };
+  }
+  /**
+   * play7: tree trunks / boulders (scatter cylinders) for the camera: a hard ray test along the boom and a soft
+   * keep-out so a palm beside the camera doesn't fill a quarter of the screen.
+   */
+  private trunkCollider(): CameraCollider {
+    const near: Collider[] = [];
+    const TRUNK = new Set(['palm', 'jungle_tree', 'mangrove', 'boulder']);
+    return {
+      raycast: (ox, oy, oz, dx, dy, dz, maxD) => {
+        collidersNear(ox + dx * maxD * 0.5, oz + dz * maxD * 0.5, maxD * 0.5 + 1, near);
+        let best: number | null = null;
+        for (const c of near) {
+          if (!TRUNK.has(c.kind)) continue;
+          const fx = ox - c.x, fz = oz - c.z; const A = dx * dx + dz * dz; if (A < 1e-9) continue;
+          const B = 2 * (fx * dx + fz * dz), C = fx * fx + fz * fz - (c.r + 0.1) * (c.r + 0.1);
+          const disc = B * B - 4 * A * C; if (disc < 0) continue;
+          const t = (-B - Math.sqrt(disc)) / (2 * A); if (t < 0 || t > maxD) continue;
+          const y = oy + dy * t; if (y < c.y0 || y > c.y1) continue;
+          if (best === null || t < best) best = t;
+        }
+        return best;
+      },
+      clearance: (x, y, z) => {
+        collidersNear(x, z, 2, near);
+        let m = Infinity;
+        for (const c of near) {
+          if (!TRUNK.has(c.kind) || y < c.y0 - 0.5 || y > c.y1 + 0.5) continue;
+          m = Math.min(m, Math.hypot(x - c.x, z - c.z) - c.r);
+        }
+        return m;
       },
     };
   }

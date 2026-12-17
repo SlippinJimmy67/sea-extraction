@@ -113,6 +113,19 @@ export function baseBlockerBoxes(home: string, parts: Record<BasePart, number>):
       out.push({ x: L.gate.x + ox * c, y: L.gate.y + hy, z: L.gate.z - ox * sn, hx: 0.6, hy, hz: 0.2, yaw: L.gate.yaw, surface: gl >= 3 ? 'metal' : 'wood' });
     }
   }
+  // play7: the vault shell (back + side walls + roof, front open; dims match client/src/game/baseView.ts buildVault) is
+  // solid: you stand in its doorway to reach the chest instead of walking into a kiosk lower than your head, and the
+  // camera boom stops at its walls.
+  const vl = parts.vault ?? 0;
+  if (vl > 0) {
+    const v = L.vault; const w = 1.7 + vl * 0.12, d = 1.35 + vl * 0.08, h = 1.35 + vl * 0.12, t = 0.12;
+    const c = Math.cos(v.yaw), sn = Math.sin(v.yaw);
+    const box = (lx: number, ly: number, lz: number, hx: number, hy: number, hz: number) =>
+      out.push({ x: v.x + lx * c + lz * sn, y: v.y + ly, z: v.z - lx * sn + lz * c, hx, hy, hz, yaw: v.yaw, surface: vl >= 3 ? 'metal' : 'wood' });
+    box(0, h / 2, -d / 2 + t / 2, w / 2, h / 2, t / 2); // back
+    for (const sx of [-1, 1]) box(sx * (w / 2 - t / 2), h / 2, t / 2, t / 2, h / 2, (d - t) / 2); // sides
+    box(0, h + 0.07, 0.02, w / 2 + 0.11, 0.07, d / 2 + 0.12); // roof
+  }
   return out;
 }
 
@@ -124,7 +137,7 @@ export function baseBlockerBoxes(home: string, parts: Record<BasePart, number>):
  * through the gate or over the beach where the wall ring has gaps at the waterline).
  */
 export function syncBaseColliders(home: string, parts: Record<BasePart, number>): void {
-  const key = `${parts.walls ?? 0}:${parts.gate ?? 0}`;
+  const key = `${parts.walls ?? 0}:${parts.gate ?? 0}:${parts.vault ?? 0}`; // play7: + vault
   const cols: StaticCollider[] = baseBlockerBoxes(home, parts).map((b) => ({
     shape: 'box', x: b.x, z: b.z, rot: b.yaw ?? 0, hx: b.hx, hz: b.hz, y0: b.y - b.hy, y1: b.y + b.hy,
     walk: false, mat: b.surface === 'metal' ? 'metal' : 'wood', poi: `base:${home}`,
